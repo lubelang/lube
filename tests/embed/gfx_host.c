@@ -14,7 +14,7 @@
 static const char *SCRIPT =
     "import gfx.*\n"
     "fn show(w) { for e in w.events() { print(' ', e) } }\n"
-    "let w = window(8, 6, 'Hosted', 2)\n"
+    "imut w = window(8, 6, 'Hosted', 2)\n"
     "w.set_fps(0)\n"
     "w.clear(rgb(10, 20, 30))\n"
     "w.set_pixel(4, 3, color('white'))\n"
@@ -31,17 +31,17 @@ static const char *SCRIPT =
     "print('back, a key no one knows, a long text:')\n"
     "show(w)\n"
     "print('5000 at once:')\n"
-    "let many = w.events()\n"
+    "imut many = w.events()\n"
     "print(len(many), many[0].x, many[len(many) - 1].x)\n"
     "print('controllers:')\n"
     "show(w)\n"
-    "let p = w.pad(0)\n"
+    "imut p = w.pad(0)\n"
     "print(w.pads(), p.connected, p.name, p.a, p.b, p.start, p.left_x, round(p.left_y * 1000) / 1000, p.right_x, p.right_y,\n"
     "      p.left_trigger, p.right_trigger)\n"
     "print(w.pad(2))\n"
     "print('controllers: let go of, past their ends, and one gone:')\n"
     "show(w)\n"
-    "let q = w.pad(0)\n"
+    "imut q = w.pad(0)\n"
     "print(w.pads(), q.a, round(q.left_x * 1000) / 1000, round(q.left_y * 1000) / 1000, q.right_x, q.right_y, q.left_trigger,\n"
     "      q.right_trigger, w.pad(1).connected, w.pad(3).name)\n"
     "print('closed by the host:')\n"
@@ -49,7 +49,7 @@ static const char *SCRIPT =
     "print(w.is_open(), w)\n"
     "w.present()\n"
     "print(w.events())\n"
-    "let again = window(2, 2)\n"  /* (another: the host still showing it) */
+    "imut again = window(2, 2)\n"  /* (another: the host still showing it) */
     "print(again.events())\n"
     "again.close()\n";
 
@@ -214,7 +214,7 @@ int main(void) {
     vm = lube_open();
     status = lube_run(vm,
                       "import gfx\n"
-                      "let w = gfx.window(3, 3)\n"
+                      "imut w = gfx.window(3, 3)\n"
                       "w.present()\n"
                       "print(w.events(), w.is_open())\n"
                       "w.close()\n",

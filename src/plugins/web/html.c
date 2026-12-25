@@ -121,20 +121,31 @@ static LubeValue make_node(LubeVM *vm, const char *tag, const char *fn, int argc
     size_t nkeys = lube->list_len(keys);
     for (size_t i = 0; i < nkeys; i++) {  /* checked before anything is made */
         const char *name = lube->str(lube->list_get(keys, i), NULL);
+        if (!name) {
+            LubeValue e = lube->error(vm, "%s(): attribute names must be text", fn);
+            lube->release(keys);
+            return e;
+        }
         LubeValue v = lube->nothing();
         lube->object_get(vm, attrs, name, &v);
         int k = lube->kind(v);
         const char *why = NULL;
+        char low[48];
         if (!good_name(name, 1)) why = "is not an attribute's name";
-        else if (!strncmp(name, "on", 2) && !in_list(EVENTS, name + 2))
-            why = "is not an event a handler can take (click, dblclick, input, change, submit, keydown, keyup, focus, "
-                  "blur, mouseenter, mouseleave)";
-        else if (!strncmp(name, "on", 2) && !is_function(v))
-            why = "takes a handler (a function), never code: the page runs no code written inline";
-        else if (!strncmp(name, "data-on-", 8) || !strncmp(name, "data-lube", 9)) why = "is the page script's own";
-        else if (!strcmp(name, "srcdoc")) why = "is refused: it is a page of HTML, unescaped";
-        else if (strncmp(name, "on", 2) && k != LUBE_STR && k != LUBE_NUMBER && k != LUBE_BOOL && k != LUBE_NOTHING)
-            why = "takes text, a Number, a Bool or nothing";
+        else {
+            size_t j = 0;
+            for (; name[j]; j++) low[j] = (char)(name[j] >= 'A' && name[j] <= 'Z' ? name[j] + 32 : name[j]);
+            low[j] = 0;
+            if (!strncmp(low, "on", 2) && !in_list(EVENTS, low + 2))
+                why = "is not an event a handler can take (click, dblclick, input, change, submit, keydown, keyup, focus, "
+                      "blur, mouseenter, mouseleave)";
+            else if (!strncmp(low, "on", 2) && !is_function(v))
+                why = "takes a handler (a function), never code: the page runs no code written inline";
+            else if (!strncmp(low, "data-on-", 8) || !strncmp(low, "data-lube", 9)) why = "is the page script's own";
+            else if (!strcmp(low, "srcdoc")) why = "is refused: it is a page of HTML, unescaped";
+            else if (strncmp(low, "on", 2) && k != LUBE_STR && k != LUBE_NUMBER && k != LUBE_BOOL && k != LUBE_NOTHING)
+                why = "takes text, a Number, a Bool or nothing";
+        }
         if (why) {
             LubeValue e = lube->error(vm, "%s(): the attribute '%s' %s", fn, name, why);
             lube->release(keys);
@@ -274,9 +285,13 @@ static void render(Render *r, LubeValue v, int depth);
 static void render_attrs(Render *r, const Node *n) {
     for (int i = 0; i < n->nattrs && !r->failed; i++) {
         const char *name = n->attrs[i].name;
+        char low[48];
+        size_t j = 0;
+        for (; name[j]; j++) low[j] = (char)(name[j] >= 'A' && name[j] <= 'Z' ? name[j] + 32 : name[j]);
+        low[j] = 0;
         LubeValue v = n->attrs[i].value;
         int k = lube->kind(v);
-        if (!strncmp(name, "on", 2)) {
+        if (!strncmp(low, "on", 2)) {
             if (!r->key) {
                 render_fail(r, "<%s %s=...>: a handler works only in a page (app.page)", n->tag, name);
                 return;
@@ -289,11 +304,11 @@ static void render_attrs(Render *r, const Node *n) {
             char id[17];
             handler_id(r->key, r->nh, id);
             r->handlers[r->nh++] = lube->retain(v);
-            buf_fmt(&r->out, " data-on-%s=\"%s\"", name + 2, id);
+            buf_fmt(&r->out, " data-on-%s=\"%s\"", low + 2, id);
             continue;
         }
         if (k == LUBE_NOTHING || (k == LUBE_BOOL && !lube->truthy(v))) continue;
-        if (!strcmp(name, "style") && !r->inline_styles) {
+        if (!strcmp(low, "style") && !r->inline_styles) {
             render_fail(r, "<%s style=...>: the page's CSP blocks inline styles: use a class and a stylesheet "
                            "(app.page(..., {styles: [...]})), or App({policy: {inline_styles: true}})", n->tag);
             return;
@@ -311,7 +326,7 @@ static void render_attrs(Render *r, const Node *n) {
         } else {
             s = lube->str(v, &len);
         }
-        if (in_list(URL_ATTRS, name) && !url_ok(s, len)) s = "about:invalid#refused", len = strlen(s);
+        if (in_list(URL_ATTRS, low) && !url_ok(s, len)) s = "about:invalid#refused", len = strlen(s);
         buf_add(&r->out, "=\"", 2);
         buf_escape(&r->out, s, len);
         buf_add(&r->out, "\"", 1);

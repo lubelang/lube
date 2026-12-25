@@ -24,6 +24,11 @@ static int options_in(LubeVM *vm, const char *fname, int argc, const LubeValue *
     int ok = 1;
     for (size_t k = 0; ok && k < lube->list_len(keys); k++) {
         const char *key = lube->str(lube->list_get(keys, k), NULL), *s = names;
+        if (!key) {
+            *err = lube->error(vm, "%s(): option names must be strings", fname);
+            ok = 0;
+            break;
+        }
         size_t len = strlen(key);
         for (;;) {
             size_t n = strcspn(s, "|");

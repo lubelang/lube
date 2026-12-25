@@ -13,12 +13,6 @@
 static uint32_t crc_table[256];
 
 static uint32_t crc32_of(const unsigned char *p, size_t n, uint32_t crc) {
-    if (!crc_table[1])
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t c = i;
-            for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            crc_table[i] = c;
-        }
     crc = ~crc;
     for (size_t i = 0; i < n; i++) crc = crc_table[(crc ^ p[i]) & 255] ^ (crc >> 8);
     return ~crc;
@@ -157,22 +151,28 @@ static void inflate_block_stored(Inflate *s) {
     while (len-- && !s->bad) put_byte(s, s->in[s->pos++]);
 }
 
-static void inflate_block_fixed(Inflate *s) {
-    static Huffman lencode, distcode;
-    static int built;
-    if (!built) {  /* (the same tables for every image: made once; harmless if two threads both make them) */
-        short lengths[288];
-        int i = 0;
-        for (; i < 144; i++) lengths[i] = 8;
-        for (; i < 256; i++) lengths[i] = 9;
-        for (; i < 280; i++) lengths[i] = 7;
-        for (; i < 288; i++) lengths[i] = 8;
-        build_huffman(&lencode, lengths, 288);
-        for (i = 0; i < 30; i++) lengths[i] = 5;
-        build_huffman(&distcode, lengths, 30);
-        built = 1;
+static Huffman fixed_lencode, fixed_distcode;
+
+/* Initializes the shared CRC and fixed-Huffman tables once on plugin load (thread-safe across isolates). */
+static void png_init(void) {
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        crc_table[i] = c;
     }
-    inflate_codes(s, &lencode, &distcode);
+    short lengths[288];
+    int i = 0;
+    for (; i < 144; i++) lengths[i] = 8;
+    for (; i < 256; i++) lengths[i] = 9;
+    for (; i < 280; i++) lengths[i] = 7;
+    for (; i < 288; i++) lengths[i] = 8;
+    build_huffman(&fixed_lencode, lengths, 288);
+    for (i = 0; i < 30; i++) lengths[i] = 5;
+    build_huffman(&fixed_distcode, lengths, 30);
+}
+
+static void inflate_block_fixed(Inflate *s) {
+    inflate_codes(s, &fixed_lencode, &fixed_distcode);
 }
 
 static void inflate_block_dynamic(Inflate *s) {
@@ -514,13 +514,18 @@ static const char *png_decode(const unsigned char *p, size_t n, Canvas *c) {
     static const int PX[7] = {0, 4, 0, 2, 0, 1, 0}, PY[7] = {0, 0, 4, 0, 2, 0, 1};
     static const int DX[7] = {8, 8, 4, 4, 2, 2, 1}, DY[7] = {8, 8, 8, 4, 4, 2, 2};
     int passes = interlace ? 7 : 1;
-    size_t total = 0;
+    uint64_t total64 = 0;
     for (int k = 0; k < passes; k++) {
         uint32_t pw = interlace ? (w - (uint32_t)PX[k] + (uint32_t)DX[k] - 1) / (uint32_t)DX[k] : w;
         uint32_t ph = interlace ? (h - (uint32_t)PY[k] + (uint32_t)DY[k] - 1) / (uint32_t)DY[k] : h;
         if (interlace && (w <= (uint32_t)PX[k] || h <= (uint32_t)PY[k])) continue;
-        total += (((size_t)pw * (size_t)bits + 7) / 8 + 1) * ph;
+        total64 += (((uint64_t)pw * (uint64_t)bits + 7) / 8 + 1) * (uint64_t)ph;
     }
+    if (total64 > SIZE_MAX / 2) {  /* LCOV_EXCL_START: 32-bit overflow */
+        free(idat.data);
+        return "too big (overflows memory size)";
+    }  /* LCOV_EXCL_STOP */
+    size_t total = (size_t)total64;
     if (total / 1032 > idat.len) {  /* (deflate makes at most 1032 bytes from one: not before allocating it all) */
         free(idat.data);
         return "a damaged PNG image (its compressed pixels)";
@@ -539,7 +544,7 @@ static const char *png_decode(const unsigned char *p, size_t n, Canvas *c) {
             if (interlace && (w <= (uint32_t)PX[k] || h <= (uint32_t)PY[k])) continue;
             int pw = interlace ? (int)((w - (uint32_t)PX[k] + (uint32_t)DX[k] - 1) / (uint32_t)DX[k]) : (int)w;
             int ph = interlace ? (int)((h - (uint32_t)PY[k] + (uint32_t)DY[k] - 1) / (uint32_t)DY[k]) : (int)h;
-            size_t stride = ((size_t)pw * (size_t)bits + 7) / 8;
+            size_t stride = (size_t)(((uint64_t)pw * (uint64_t)bits + 7) / 8);
             if (!unfilter(r, ph, stride, bpp)) {
                 why = "a damaged PNG image (a row's filter)";
                 break;

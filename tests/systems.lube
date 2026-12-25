@@ -1,0 +1,415 @@
+// Comprehensive systems-level programming tests:
+// bitwise/wrapping/saturating math, unsafe blocks, mem, ffi, sys, sync.
+import mem
+import ffi
+import sys
+import sync
+import fs
+
+// === 1. Bitwise operators, precedence, wrapping, saturating, bit casts ===
+imut u32a = uint32(0xdeadbeef)
+imut u32b = uint32(0x00ff00ff)
+assert((u32a & u32b) == uint32(0x00ad00ef))
+assert((u32a ^ u32b) == uint32(0xde52be10))
+assert(u32a.bor(u32b) == uint32(0xdeffbeff))
+assert((u32a | bor(u32b)) == uint32(0xdeffbeff))
+assert(~uint8(0) == uint8(255))
+assert(~uint8(0x0f) == uint8(0xf0))
+assert((uint32(1) << 16) == uint32(65536))
+assert((uint32(0x80000000) >> 31) == uint32(1))
+assert((int8(-8) >> 1) == int8(-4))
+assert((int8(-1) >> 7) == int8(-1))
+// Precedence: bitwise binds tighter than comparison (no C footgun!)
+assert((u32a & 0xff == 0xef) == true)
+assert((u32a & 0x10 == 0) == true)
+
+mut bw = uint32(0xf0)
+bw &= 0x0f
+assert(bw == uint32(0))
+bw ^= 0x55
+assert(bw == uint32(0x55))
+bw <<= 4
+assert(bw == uint32(0x550))
+bw >>= 2
+assert(bw == uint32(0x154))
+
+// Plain Number bitwise
+assert((0xff & 0x0f) == 15)
+assert((0x0f ^ 0xff) == 240)
+assert(bor(0xf0, 0x0f) == 255)
+assert((1 << 10) == 1024)
+assert((1024 >> 3) == 128)
+assert(~0 == -1)
+
+// Rotates, bit counts, bswap
+assert(rotl(uint8(0x81), 1) == uint8(0x03))
+assert(rotr(uint8(0x81), 1) == uint8(0xc0))
+assert(rotl(uint32(0x12345678), 8) == uint32(0x34567812))
+assert(rotr(uint32(0x12345678), 8) == uint32(0x78123456))
+assert(popcount(uint32(0xff00ff00)) == 16)
+assert(popcount(uint64("18446744073709551615")) == 64)
+assert(clz(uint8(1)) == 7)
+assert(clz(uint8(0)) == 8)
+assert(ctz(uint32(16)) == 4)
+assert(ctz(uint32(0)) == 32)
+assert(bswap(uint16(0x1234)) == uint16(0x3412))
+assert(bswap(uint32(0x12345678)) == uint32(0x78563412))
+assert(bswap(uint64("72623859790382856")) == uint64("578437695752307201"))
+
+// Wrapping & saturating arithmetic
+assert(uint8(250).wrapping_add(10) == uint8(4))
+assert(uint8(5).wrapping_sub(10) == uint8(251))
+assert(uint8(20).wrapping_mul(20) == uint8(144))
+assert(int8(-128).wrapping_neg() == int8(-128))
+assert(uint8(250).saturating_add(10) == uint8(255))
+assert(uint8(5).saturating_sub(10) == uint8(0))
+assert(uint8(20).saturating_mul(20) == uint8(255))
+assert(int8(100).saturating_add(50) == int8(127))
+assert(int8(-100).saturating_sub(50) == int8(-128))
+assert(int8(-100).saturating_mul(2) == int8(-128))
+
+// Float bit casts
+assert(bit_cast_u32(1.0) == uint32(0x3f800000))
+assert(bit_cast_f32(uint32(0x3f800000)) == 1.0)
+assert(bit_cast_f64(bit_cast_u64(-42.5)) == -42.5)
+
+// Shift range error checks
+try { imut _ = uint8(1) << 8; assert(false) } catch e { assert(contains(e, "out of range")) }
+try { imut _ = uint8(1) >> -1; assert(false) } catch e { assert(contains(e, "negative")) }
+print("1. bitwise ok")
+
+// === 2. unsafe { ... } scoping, unwinding, and function boundary ===
+fn try_alloc_without_unsafe() {
+    imut p = mem.alloc(8)
+    return p
+}
+try { mem.alloc(8); assert(false) } catch e { assert(contains(e, "unsafe")) }
+// Calling a safe helper from inside unsafe does NOT leak unsafe into the callee
+unsafe {
+    try { try_alloc_without_unsafe(); assert(false) } catch e { assert(contains(e, "unsafe")) }
+}
+// Unwinding via throw inside unsafe restores safe state in catch and after
+try {
+    unsafe { throw "boom" }
+} catch e {
+    try { mem.alloc(8); assert(false) } catch e2 { assert(contains(e2, "unsafe")) }
+}
+// Breaking out of a loop from inside unsafe restores safe state
+while true {
+    unsafe { break }
+}
+try { mem.alloc(8); assert(false) } catch e { assert(contains(e, "unsafe")) }
+// unsafe expression form + nesting
+imut expr_val = unsafe {
+    mut p = mem.alloc(8)
+    p.write_u32(0, 123456)
+    imut r = unsafe { p.read_u32(0) }
+    p.free()
+    r
+}
+assert(expr_val == uint32(123456))
+print("2. unsafe scoping ok")
+
+// === 3. mem plugin: Ptr, Buffer, Slice, Arena, Struct, StructView ===
+assert(mem.ptr_size() >= 4)
+assert(mem.page_size() >= 4096)
+assert(mem.endian() == "little" or mem.endian() == "big")
+assert(mem.null().is_null() == true)
+assert(mem.null().addr() == uint64(0))
+
+unsafe {
+    mut p = mem.calloc(4, 8)
+    assert(not p.is_null())
+    assert(p.read_u64(0) == uint64(0))
+    p.write_i8(0, -5)
+    p.write_u16(2, 0x1234, true)
+    p.write_i32(4, -99999)
+    p.write_i64(8, -123456789012345)
+    p.write_f32(16, 2.5)
+    p.write_f64(24, 3.1415926535)
+    assert(p.read_i8(0) == int8(-5))
+    assert(p.read_u16(2, true) == uint16(0x1234))
+    assert(p.read_i32(4) == int32(-99999))
+    assert(p.read_i64(8) == int64("-123456789012345"))
+    assert(p.read_f32(16) == 2.5)
+    assert(p.read_f64(24) == 3.1415926535)
+
+    p = mem.realloc(p, 64)
+    p.write_cstr(32, "systems!")
+    imut p2 = p + 32
+    assert((p2 - p) == int64(32))
+    assert(p2.diff(p) == int64(32))
+    assert(p2.read_cstr(0) == "systems!")
+    assert((p2 - 32) == p)
+
+    mut q = mem.alloc(16)
+    mem.copy(q, p2, 9)
+    assert(mem.cmp(q, p2, 9) == 0)
+    mem.set(q, 0x41, 4)
+    assert(q.read_bytes(0, 4) == Bytes("AAAA"))
+    mem.zero(q, 4)
+    assert(q.read_u32(0) == uint32(0))
+    // Non-owned pointer cannot be freed
+    try { p2.free(); assert(false) } catch e { assert(contains(e, "not owned")) }
+    q.free()
+    // Double free is caught cleanly
+    try { q.free(); assert(false) } catch e { assert(contains(e, "null or already freed")) }
+    p.free()
+}
+
+// Safe zero-copy Buffer & Slice
+mut buf = mem.Buffer(32)
+assert(len(buf) == 32)
+buf.set_u32(0, 0x11223344, true)
+buf[4] = 0xab
+mut sl = buf.slice(0, 8)
+assert(len(sl) == 8)
+assert(sl[0] == 0x11 and sl[3] == 0x44 and sl[4] == 0xab)
+imut sl2 = buf[0..4]
+assert(len(sl2) == 4 and sl2.get_u32(0, true) == uint32(0x11223344))
+// Mutating through slice mutates buffer in place (zero-copy)
+sl[5] = 0xcd
+assert(buf[5] == 0xcd)
+buf.write_bytes(8, "hello")
+assert(buf.read_bytes(8, 5) == Bytes("hello"))
+mut buf2 = mem.Buffer(8)
+assert(buf2.copy_from(buf, 0, 8, 5) == 5)
+assert(buf2.read_bytes(0, 5) == Bytes("hello"))
+
+// Arena with safe generation-checked slices
+mut arena = mem.Arena(256)
+mut as1 = arena.slice(16)
+as1.set_i64(0, 987654321)
+assert(as1.get_i64(0) == int64(987654321))
+assert(arena.used() >= 16)
+unsafe {
+    imut ap = arena.alloc(16, 16)
+    assert((ap.addr() & uint64(15)) == uint64(0))
+    ap.write_u32(0, 42)
+    assert(ap.read_u32(0) == uint32(42))
+}
+arena.reset()
+assert(arena.used() == 0)
+try { imut _ = as1.get_i64(0); assert(false) } catch e { assert(contains(e, "invalidated")) }
+
+// Fixed-layout C Struct & StructView
+imut Point = mem.Struct([["x", "i32"], ["y", "i32"]])
+imut Packet = mem.Struct([
+    ["tag", "u8"],
+    ["id", "u32"],
+    ["pos", Point],
+    ["pad", "u8", 4],
+    ["active", "bool"]
+])
+assert(Point.size == 8 and Point.align == 4)
+assert(Packet.offset("id") == 4)  // natural 4-byte alignment padding after u8
+imut Packed = mem.Struct([["tag", "u8"], ["id", "u32"]], {packed: true})
+assert(Packed.size == 5 and Packed.align == 1 and Packed.offset("id") == 1)
+
+imut pk_bytes = Packet.pack({tag: 7, id: 1001, pos: {x: -3, y: 9}, pad: [1, 2, 3, 4], active: true})
+assert(len(pk_bytes) == Packet.size)
+imut pk_obj = Packet.unpack(pk_bytes)
+assert(pk_obj.tag == uint8(7) and pk_obj.id == uint32(1001))
+assert(pk_obj.pos.x == int32(-3) and pk_obj.pos.y == int32(9))
+assert(pk_obj.pad[2] == uint8(3) and pk_obj.active == true)
+
+mut sbuf = mem.Buffer(Packet.size)
+mut view = Packet.view(sbuf)
+view["tag"] = 99
+view["id"] = 555
+view["active"] = true
+assert(view["tag"] == uint8(99) and view["id"] == uint32(555) and view["active"] == true)
+assert(Packet.unpack(sbuf).id == uint32(555))
+print("3. mem ok")
+
+// === 4. ffi plugin ===
+assert(ffi.sizeof("ptr") == mem.ptr_size())
+assert(ffi.sizeof("u64") == 8 and ffi.alignof("i32") == 4)
+assert(len(ffi.strerror(2)) > 0)
+try { ffi.open(); assert(false) } catch e { assert(contains(e, "unsafe")) }
+unsafe {
+    imut libc = ffi.open()
+    imut c_strlen = libc.fn("strlen", "size", ["cstr"])
+    imut c_abs = libc.fn("abs", "i32", ["i32"])
+    imut c_hypot = libc.fn("hypot", "f64", ["f64", "f64"])
+    imut c_ldexp = libc.fn("ldexp", "f64", ["f64", "i32"])
+    imut c_memcmp = libc.fn("memcmp", "i32", ["ptr", "ptr", "size"])
+    imut c_strtod = libc.fn("strtod", "f64", ["cstr", "ptr"])
+    imut c_getpid = libc.fn("getpid", "i32", [])
+    assert(c_strlen.call("hello lube") == uint64(10))
+    assert(c_abs.call(-77) == int32(77))
+    assert(c_hypot.call(3.0, 4.0) == 5.0)
+    assert(c_ldexp.call(1.5, 4) == 24.0)
+    assert(c_memcmp.call(Bytes("xyz"), Bytes("xyz"), 3) == int32(0))
+    assert(c_strtod.call("2.75", 0) == 2.75)
+    assert(c_getpid.call() == sys.pid())
+    mut cs = ffi.cstr("dynamic")
+    assert(c_strlen.call(cs) == uint64(7))
+    cs.free()
+}
+print("4. ffi ok")
+
+// === 5. sys plugin ===
+assert(sys.platform() in ["macos", "linux", "windows", "unix"])
+assert(sys.arch() in ["arm64", "x86_64", "x86", "arm", "riscv", "unknown"])
+assert(sys.pid() > 0 and sys.ppid() > 0 and len(sys.cwd()) > 0 and len(sys.hostname()) > 0)
+imut t0 = sys.clock_ns()
+sys.sleep_ns(1000000)
+imut t1 = sys.clock_ns()
+assert(t1 > t0 and sys.wall_ns() > uint64(1000000000))
+
+sys.set_env("LUBE_TEST_ENV_VAR", "val123")
+assert(sys.has_env("LUBE_TEST_ENV_VAR") and sys.env("LUBE_TEST_ENV_VAR") == "val123")
+assert(sys.env_all()["LUBE_TEST_ENV_VAR"] == "val123")
+sys.unset_env("LUBE_TEST_ENV_VAR")
+assert(not sys.has_env("LUBE_TEST_ENV_VAR") and sys.env("LUBE_TEST_ENV_VAR", "def") == "def")
+
+// Subprocess run & spawn
+imut r1 = sys.run(["/bin/echo", "sys-ok"])
+assert(r1.code == 0 and trim(r1.stdout) == "sys-ok")
+imut r2 = sys.run(["/bin/cat"], {stdin: "roundtrip"})
+assert(r2.code == 0 and r2.stdout == "roundtrip")
+imut proc = sys.spawn(["/bin/cat"])
+assert(proc.pid > 0)
+proc.write("streamed")
+proc.close_stdin()
+assert(proc.read() == "streamed")
+assert(proc.wait() == 0)
+
+// Pipe + poll + Fd
+imut pfd = sys.pipe()
+imut pr = pfd[0]; imut pw = pfd[1]
+assert(pw.write("ping") == 4)
+imut pev = sys.poll([pr], 100)
+assert(len(pev) == 1 and pev[0].readable == true)
+assert(pr.read(4) == Bytes("ping"))
+pr.close(); pw.close()
+assert(not pr.is_open)
+
+// Temp file: open_fd, stat, chmod, symlink, readlink, realpath, mmap_file
+imut tmp_base = "/tmp/lube_sys_test_{sys.pid()}"
+imut tmp_file = "{tmp_base}.dat"
+imut tmp_link = "{tmp_base}.lnk"
+imut fd = sys.open_fd(tmp_file, "w+", 0x180)
+assert(fd.write("0123456789abcdef") == 16)
+fd.sync()
+assert(fd.seek(4, "start") == int64(4))
+assert(fd.read(4) == Bytes("4567"))
+fd.truncate(12)
+fd.close()
+
+imut st = sys.stat(tmp_file)
+assert(st.size == int64(12) and st.is_file and not st.is_dir and not st.is_link)
+sys.chmod(tmp_file, 0x1a4)
+sys.symlink(tmp_file, tmp_link)
+assert(sys.lstat(tmp_link).is_link)
+assert(sys.readlink(tmp_link) == tmp_file)
+assert(len(sys.realpath(tmp_link)) > 0)
+
+mut fmm = sys.mmap_file(tmp_file, {writable: true, shared: true})
+assert(len(fmm) == 12 and fmm.read_bytes(0, 4) == Bytes("0123"))
+fmm.write_bytes(0, "ABCD")
+fmm.sync()
+fmm.close()
+assert(read_file(tmp_file) == "ABCD456789ab")
+fs.remove_file(tmp_link)
+fs.remove_file(tmp_file)
+
+// Anonymous mmap + unsafe ptr + cross-isolate share
+fn mmap_worker(m) {
+    m.set_u32(0, 0x12345678)
+    return m.get_u32(0)
+}
+mut amm = sys.mmap(4096)
+assert(spawn(mmap_worker, amm).join() == uint32(0x12345678))
+assert(amm.get_u32(0) == uint32(0x12345678))
+unsafe { assert(amm.ptr().read_u32(0) == uint32(0x12345678)) }
+amm.close()
+
+// Signals
+sys.signal_trap(sys.SIGUSR1)
+sys.kill(sys.pid(), sys.SIGUSR1)
+assert(sys.signal_poll(sys.SIGUSR1) == 1)
+assert(sys.signal_poll(sys.SIGUSR1) == 0)
+print("5. sys ok")
+
+// === 6. sync plugin (multi-threaded shared memory across isolates) ===
+fn sync_worker(id, ctr, sbuf, mu, rw, bar, wg) {
+    bar.wait()
+    for i in 0..250 {
+        ctr.add(1)
+        sbuf.atomic_add_i64(0, 2)
+        sbuf.atomic_add_u32(16, 1)
+    }
+    mu.with(fn() {
+        imut cur = sbuf.atomic_load_i64(8)
+        sbuf.atomic_store_i64(8, cur + id)
+    })
+    rw.with_read(fn() => sbuf[32])
+    rw.with_write(fn() { mut sb = sbuf; sb[32 + id] = id })
+    sync.fence()
+    sync.yield()
+    wg.done()
+}
+
+imut ctr = sync.AtomicInt(0)
+imut ab = sync.AtomicBool(false)
+imut sbuf = sync.SharedBuf(64)
+imut mu = sync.Mutex()
+imut rw = sync.RwLock()
+imut bar = sync.Barrier(4)
+imut wg = sync.WaitGroup(4)
+
+imut ws = [
+    spawn(sync_worker, 1, ctr, sbuf, mu, rw, bar, wg),
+    spawn(sync_worker, 2, ctr, sbuf, mu, rw, bar, wg),
+    spawn(sync_worker, 3, ctr, sbuf, mu, rw, bar, wg),
+    spawn(sync_worker, 4, ctr, sbuf, mu, rw, bar, wg)
+]
+wg.wait()
+for w in ws { w.join() }
+
+assert(ctr.load() == int64(1000))
+assert(sbuf.atomic_load_i64(0) == int64(2000))
+assert(sbuf.atomic_load_i64(8) == int64(10))
+assert(sbuf.atomic_load_u32(16) == uint32(1000))
+assert(sbuf[33] == 1 and sbuf[34] == 2 and sbuf[35] == 3 and sbuf[36] == 4)
+
+// AtomicInt extra ops & AtomicBool
+assert(ctr.cas(1000, 1050) == true and ctr.cas(1000, 0) == false)
+assert(ctr.sub(50) == int64(1050) and ctr.load() == int64(1000))
+assert(ctr.min(500) == int64(1000) and ctr.load() == int64(500))
+assert(ctr.max(900) == int64(500) and ctr.load() == int64(900))
+assert(ab.cas(false, true) == true and ab.load() == true and ab.swap(false) == true and ab.load() == false)
+
+// Exception-safe Mutex.with unlocks on throw
+try {
+    mu.with(fn() { throw "fail inside lock" })
+} catch e {
+    assert(e == "fail inside lock")
+}
+assert(mu.try_lock() == true)
+mu.unlock()
+
+// CondVar producer-consumer across isolates
+fn cv_producer(m, c, ready) {
+    m.lock()
+    ready.store(true)
+    c.notify_one()
+    m.unlock()
+}
+imut cmu = sync.Mutex()
+imut ccv = sync.CondVar()
+imut cready = sync.AtomicBool(false)
+imut ch = spawn(cv_producer, cmu, ccv, cready)
+cmu.lock()
+while not cready.load() { ccv.wait(cmu) }
+cmu.unlock()
+ch.join()
+assert(cready.load() == true)
+
+// SharedBuf alignment & unsafe ptr check
+try { imut _ = sbuf.atomic_load_i64(3); assert(false) } catch e { assert(contains(e, "aligned")) }
+try { imut _ = sbuf.ptr(); assert(false) } catch e { assert(contains(e, "unsafe")) }
+unsafe { assert(not sbuf.ptr().is_null()) }
+print("6. sync ok")

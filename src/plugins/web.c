@@ -226,6 +226,7 @@ typedef struct {
 } App;
 
 static LubeType *AppType;
+static LubeLock *web_lock;
 static const char *const RESERVED = "_lube";
 
 static int isalnum_c(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
@@ -285,14 +286,16 @@ static int app_describe(const void *data, char *buf, size_t size) {
 }
 
 static void net_start(void) {
-#ifdef _WIN32
+#ifdef _WIN32  /* LCOV_EXCL_START: Windows */
     static int started;
+    lube->lock_acquire(web_lock);
     if (!started) {
         WSADATA w;
         WSAStartup(MAKEWORD(2, 2), &w);
         started = 1;
     }
-#endif
+    lube->lock_release(web_lock);
+#endif  /* LCOV_EXCL_STOP */
 }
 
 /* ---- App(options) ---- */
@@ -313,7 +316,13 @@ static int unknown_key(LubeVM *vm, LubeValue obj, const char *const *names, cons
     LubeValue keys = lube->object_keys(vm, obj);
     size_t n = lube->list_len(keys);
     for (size_t i = 0; i < n; i++) {
-        const char *k = lube->str(lube->list_get(keys, i), NULL);
+        LubeValue kv = lube->list_get(keys, i);
+        const char *k = lube->str(kv, NULL);
+        if (!k) {
+            *err = lube->error(vm, "%s option names must be text", where);
+            lube->release(keys);
+            return 1;
+        }
         int known = 0;
         for (int j = 0; names[j] && !known; j++) known = !strcmp(names[j], k);
         if (!known) {
@@ -327,17 +336,13 @@ static int unknown_key(LubeVM *vm, LubeValue obj, const char *const *names, cons
 }
 
 static LubeValue read_policy(LubeVM *vm, App *a, LubeValue pol) {
-    static const char *names[32];
-    if (!names[0]) {
-        int n = 0;
-        for (size_t i = 0; i < sizeof LIMITS / sizeof LIMITS[0]; i++) names[n++] = LIMITS[i].name;
-        names[n++] = "csp";
-        names[n++] = "inline_styles";
-        names[n++] = "secure_cookies";
-        names[n++] = "origins";
-        names[n++] = "hosts";
-        names[n] = NULL;
-    }
+    static const char *const names[] = {
+        "max_header", "max_headers", "max_url", "max_body",
+        "header_timeout", "body_timeout", "keep_alive", "ws_idle", "page_wait",
+        "max_connections", "max_per_ip", "max_pages",
+        "max_message", "events_per_second", "event_burst",
+        "csp", "inline_styles", "secure_cookies", "origins", "hosts", NULL,
+    };
     LubeValue err = lube->nothing();
     if (unknown_key(vm, pol, names, "App()'s policy", &err)) return err;
     for (size_t i = 0; i < sizeof LIMITS / sizeof LIMITS[0]; i++) {
@@ -374,7 +379,8 @@ static LubeValue read_policy(LubeVM *vm, App *a, LubeValue pol) {
         for (size_t i = 0; i < n; i++) {
             size_t len;
             const char *s = lube->str(lube->list_get(v, i), &len);
-            if (!s || (strncmp(s, "http://", 7) && strncmp(s, "https://", 8)) || strchr(s + 8, '/') || len > 255)
+            size_t pre = s && !strncmp(s, "https://", 8) ? 8 : s && !strncmp(s, "http://", 7) ? 7 : 0;
+            if (!pre || len <= pre || len > 255 || strchr(s + pre, '/'))
                 return lube->error(vm, "App(): policy origins has sites, as \"https://example.com\" (no path)");
             a->pol.origins = (char **)realloc(a->pol.origins, sizeof(char *) * (n ? n : 1));
             a->pol.origins[a->pol.norigins++] = copy_str(s, len);
@@ -918,7 +924,12 @@ static const char *unknown_name(LubeVM *vm, LubeValue obj, const char *const *na
     LubeValue keys = lube->object_keys(vm, obj);
     const char *bad = NULL;
     for (size_t i = 0; i < lube->list_len(keys) && !bad; i++) {
-        const char *k = lube->str(lube->list_get(keys, i), NULL);
+        LubeValue kv = lube->list_get(keys, i);
+        const char *k = lube->str(kv, NULL);
+        if (!k) {
+            bad = (snprintf(out, size, "%s", lube->type_name(kv)), out);
+            break;
+        }
         int known = 0;
         for (int j = 0; names[j] && !known; j++) known = !strcmp(names[j], k);
         if (!known) bad = (snprintf(out, size, "%s", k), out);
@@ -1024,6 +1035,11 @@ static int answer(LubeVM *vm, App *a, Conn *c, LubeValue v, char *why, size_t si
             LubeValue keys = lube->object_keys(vm, x);
             for (size_t i = 0; how == OK && i < lube->list_len(keys); i++) {
                 const char *name = lube->str(lube->list_get(keys, i), NULL);
+                if (!name) {
+                    snprintf(why, size, "an answer's header names must be text");
+                    how = WHY;
+                    break;
+                }
                 LubeValue hv = lube->nothing();
                 lube->object_get(vm, x, name, &hv);
                 const char *val = lube->str(hv, NULL), *wrong = header_wrong(name, val);
@@ -1195,6 +1211,10 @@ static void drop_page(LubeVM *vm, App *a, Page *p) {
             a->pages[i] = a->pages[--a->npages];
             break;
         }
+    if (p->ws) {
+        p->ws->page = NULL;
+        p->ws = NULL;
+    }
     if (is_component(p->root)) {
         LubeValue r = lube->call_method(vm, p->root, "leave", 0, NULL);
         if (lube->failed(r)) {
@@ -1730,7 +1750,9 @@ static void conn_process(LubeVM *vm, App *a, Conn *c, double now) {
             }
             req_free(&c->req);
             char *head = copy_str(c->in.p, h);
-            Limits lim = {(size_t)a->pol.max_url, (int)a->pol.max_headers, (long long)a->pol.max_body};
+            Limits lim = {(size_t)a->pol.max_url,
+                          a->pol.max_headers > INT_MAX ? INT_MAX : (int)a->pol.max_headers,
+                          (long long)a->pol.max_body};
             int status = parse_head(head, h, &lim, &c->req);
             free(head);
             if (status) {
@@ -1902,12 +1924,15 @@ static double next_time(App *a, double now, double until) {
 
 /* Everything closed: its pages leave, its connections end. */
 static void app_close(LubeVM *vm, App *a) {
+    int was_busy = a->busy;
+    a->busy = 1;
     while (a->npages) drop_page(vm, a, a->pages[a->npages - 1]);
     for (int i = 0; i < a->nconns; i++) conn_free(a->conns[i]);
     a->nconns = 0;
     close_sock(a->listen);
     a->listen = BAD_SOCK;
     a->started = a->stopping = 0;
+    a->busy = was_busy;
 }
 
 static LubeValue app_step(LubeVM *vm, App *a, double wait) {
@@ -1995,6 +2020,7 @@ static void on_signal(int s) {
     }
 }
 static void watch_signal(int s) {
+    lube->lock_acquire(web_lock);
 #ifdef _WIN32  /* LCOV_EXCL_START: (Windows) */
     void (*was)(int) = signal(s, on_signal);
     if (was != SIG_DFL && was != on_signal && was != SIG_ERR) signal(s, was);
@@ -2005,6 +2031,7 @@ static void watch_signal(int s) {
     sigemptyset(&now.sa_mask);
     if (sigaction(s, NULL, &was) == 0 && was.sa_handler == SIG_DFL) sigaction(s, &now, NULL);
 #endif
+    lube->lock_release(web_lock);
 }
 
 /* app.serve(port?): listens (unless app.start() did), and serves until app.stop() (or Ctrl-C). */
@@ -2045,6 +2072,7 @@ FN(m_stop) {
 LUBE_PLUGIN(web) {
     lube = api;
     if (api->version < 3) return -1;  /* LCOV_EXCL_LINE: it needs take_error */
+    web_lock = api->lock_new();
     NodeType = api->type(plugin, "Node", sizeof(Node), node_release, node_describe);
     AppType = api->type(plugin, "App", sizeof(App), app_release, app_describe);
     api->constructor(AppType, f_app, 0, 1);

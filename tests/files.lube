@@ -3,7 +3,7 @@ import fs.*  // the plugin fs: files and folders
 
 fn tries(f) { try { f() } catch e { print("error:", e) } }
 
-let dir = "build/files-test"
+imut dir = "build/files-test"
 if exists(dir) {  // (left over from a run that stopped)
     for name in list_dir(dir + "/a/b") { remove_file(dir + "/a/b/" + name) }
     for name in list_dir(dir + "/a") { remove_file(dir + "/a/" + name) }
@@ -17,8 +17,8 @@ make_dir(dir + "/a/b")  // already there: fine
 print(exists(dir), is_dir(dir + "/a"), is_dir(dir + "/nope"), exists(dir + "/nope"), list_dir(dir + "/a"))
 
 // writing: text and bytes, and how many bytes went
-let path = dir + "/a/b/save.bin"
-var f = open(path, "w")
+imut path = dir + "/a/b/save.bin"
+mut f = open(path, "w")
 print(f.write("line one\r\nline two\n"), f.write(Bytes([0, 255])), f.write(""), f.tell())
 f.close()
 f.close()  // again: nothing
@@ -39,15 +39,15 @@ f.close()
 
 // a save file: a header, then records
 fn save(name: str, scores: Number[]) {
-    var out = Bytes("SAVE")
+    mut out = Bytes("SAVE")
     out.pack("u16", len(scores))
     for s in scores { out.pack("f64", s) }
     write_bytes(name, out)
 }
 fn load(name: str): Number[] {
-    let data = read_bytes(name)
+    imut data = read_bytes(name)
     if data.slice(0, 4) != Bytes("SAVE") { throw "not a save file" }
-    var scores = Number[]
+    mut scores = Number[]
     for i in 0..data.unpack("u16", 4) { push(&scores, data.unpack("f64", 6 + i * 8)) }
     return scores
 }
@@ -80,13 +80,13 @@ f.close()
 
 // as a type: of parameters and lists
 fn size_of(x: File): Number => x.size()
-let both = [open(dir + "/scores.sav"), open(dir + "/log.txt")]
+imut both = [open(dir + "/scores.sav"), open(dir + "/log.txt")]
 print(size_of(both[0]), len(both), type(both))
 for x in both { x.close() }
 
 // one file, two owners: it closes when both are done (or at close())
-var g = open(path)
-var h = g
+mut g = open(path)
+mut h = g
 g.close()
 tries(fn() { h.read() })
 
@@ -101,12 +101,12 @@ print(read_bytes(dir + "/a/b/moved.bin"), list_dir(dir + "/a/b"))
 tries(fn() { open(dir + "/nope/x.bin") })
 tries(fn() { open(path, "rw") })
 tries(fn() { open(5) })
-tries(fn() { var x = open(dir + "/scores.sav"); x.seek(0, "middle") })
-tries(fn() { var x = open(dir + "/scores.sav"); x.seek(0.5) })
-tries(fn() { var x = open(dir + "/scores.sav"); x.read(-1) })
-tries(fn() { var x = open(dir + "/scores.sav"); x.read(); x.read_line() })
-tries(fn() { var x = open(dir + "/scores.sav"); x.write([1]) })
-tries(fn() { var x = open(dir + "/scores.sav"); x.close(); x.tell() })
+tries(fn() { mut x = open(dir + "/scores.sav"); x.seek(0, "middle") })
+tries(fn() { mut x = open(dir + "/scores.sav"); x.seek(0.5) })
+tries(fn() { mut x = open(dir + "/scores.sav"); x.read(-1) })
+tries(fn() { mut x = open(dir + "/scores.sav"); x.read(); x.read_line() })
+tries(fn() { mut x = open(dir + "/scores.sav"); x.write([1]) })
+tries(fn() { mut x = open(dir + "/scores.sav"); x.close(); x.tell() })
 tries(fn() { list_dir(dir + "/nope") })
 tries(fn() { file_size(dir + "/nope") })
 tries(fn() { remove_file(dir + "/nope") })
@@ -121,7 +121,7 @@ tries(fn() { len(open(dir + "/scores.sav")) })
 
 // the order an operator that fails lets go of its operands (a File writes out when let go of): the left first
 fn opened(text) {
-    let o = open(dir + "/order.txt", "a")
+    imut o = open(dir + "/order.txt", "a")
     o.write(text)
     return o
 }
@@ -134,7 +134,7 @@ tries(fn() {
 print(read_file(dir + "/order.txt"))
 
 // sleep: a frame's wait
-let t = now()
+imut t = now()
 sleep(0.02)
 print(now() - t >= 0.015, now() >= t)
 sleep(0)

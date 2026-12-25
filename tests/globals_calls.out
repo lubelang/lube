@@ -1,0 +1,58 @@
+HELLO, WORLD true ["hello", "world"] ABC 3 fixed text
+3 3-1-2 true 1 1,2,3 ["a", "b"] true 5
+[3, 1, 2, 9] 9 [3, 1, 2]
+[7, 3, 1, 2] ["b", "a", "cabc"] [14, 6, 2, 4] [7, 3]
+7
+6
+[7, 3, 1, 2, 5] 8
+error: cannot change 'fixed_list': it was declared with imut (use mut for a variable that changes)
+error: push() takes at least 2 arguments but got 1
+error: insert() takes 3 arguments but got 2
+error: upper() takes 1 argument but got 2
+error: str has no method 'nothing'
+error: push() expects a List as argument 1, got Number
+error: undefined variable 'missing'
+error: undefined variable 'missing'
+error: this str[] can only hold str values, not a Number
+[7, 3, 1, 2, 5]
+[100, 5, "ABC", "bacabcHELLO, WORLD"] [7, 3, 1, 2, 5]
+2 7 7
+Counter {n: 123, log: ["a", 123]} 124 0
+error: cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
+error: cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
+error: failed with n -1
+-1
+error: 'counter' is in use: it was passed with & to a call that has not returned yet
+error: add() is missing argument 'k'
+error: add() takes 2 arguments but got 3
+error: Counter has no method 'nothing'
+error: parameter 'k' of typed() is a Number, so it cannot take a str
+-1 Counter {n: 0, log: []}
+10 10
+61 4
+8 12 7 abcabcabc 2 2
+20 [7, 3, 1, 2, 5, 1]
+23 529 false
+error: 'name' is not a function (it is a str)
+error: Object has no method 'missing'
+error: package math has no 'nothing'
+error: cannot change 'fixed_text': it was declared with imut (use mut for a variable that changes)
+watched [1] -> [1, 2]
+watched [1, 2] -> [1]
+hero.n 0 -> 1
+hero.n 1 -> 3
+hero.n 3 -> 5
+error: failed with n -1
+[1] -1
+error: 'counter' is in use: it was passed with & to a call that has not returned yet
+error: 'counter' is in use: it was passed with & to a call that has not returned yet
+error: 'xs' is in use: it was passed with & to a call that has not returned yet
+error: 'xs' is in use: it was passed with & to a call that has not returned yet
+error: 'xs' is in use: it was passed with & to a call that has not returned yet
+11 [7, 3, 1, 2, 5, 1, -1]
+2
+error: cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
+error: List has no method 'bump'
+2
+4
+1

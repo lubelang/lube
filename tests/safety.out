@@ -1,0 +1,130 @@
+-- core
+err: pack() expects Bytes as argument 1, got List
+err: pack(): 9.223372036854776e+18 does not fit in an i64
+err: pack(): 1.8446744073709552e+19 does not fit in a u64
+pack bounds ok: 16
+err: push() expects a List as argument 1, got Object
+err: push() expects a List as argument 1, got Object
+local push ok: 2
+lazy assign: caught
+leave1: alive 8
+leave2: alive
+err: leave() belongs to a component that is gone
+self-drop: intact:6
+err: set() expects a BoxA, got List
+err: set() expects a BoxA, got BoxB
+money alloc: [$50.00, $50.00, $0.00]
+money alloc min: [-$50.00, -$50.00]
+err: the result is too much money
+money int64min alloc: 2
+err: stack overflow: too much recursion
+deep_c: 200
+-- array
+err: that Array would be too big
+err: that Array would be too big
+err: stack(): the Arrays have different numbers of dimensions
+err: that Array would be too big
+err: that Array would be too big
+err: concatenate(): no axis 1e+20 for Arrays of 1 dimensions
+err: that Array would be too big
+err: that Array would be too big
+err: that Array would be too big
+err: repeat(): the count must be a whole Number, 0 or more
+err: that Array would be too big
+err: that Array would be too big
+err: diag(): k must be a whole Number
+diag2 huge k: [0]
+err: that Array would be too big
+err: eye(): n, m and k are whole Numbers
+eye huge k: 0
+err: that Array would be too big
+err: reshape(): a shape is whole numbers (one may be -1)
+err: reshape(): a shape is whole numbers (one may be -1)
+err: that Array would be too big
+err: that Array would be too big
+err: that Array would be too big
+unique empty: [0]
+err: bincount(): minlength must be a whole number, 0 or more
+err: bincount(): minlength must be a whole number, 0 or more
+err: bincount(): minlength must be a whole number, 0 or more
+err: bincount() counts whole numbers, 0 or more
+err: bincount() counts whole numbers, 0 or more
+err: randint(): low must be less than high, both whole numbers
+err: randint(): low must be less than high, both whole numbers
+err: randint(): low must be less than high, both whole numbers
+err: choice() picks from 0..n-1, n a whole number
+err: choice(): p must be 2 probabilities that add up to 1
+err: choice(): p must be 2 probabilities that add up to 1
+err: choice(): cannot take more than there are without replacing
+err: that Array would be too big
+err: savetxt(): fmt must have one number in it, such as "%.6f"
+savetxt ok: ["v=1", "v=2"]
+err: that Array would be too big
+err: that Array would be too big
+err: load(): 'build/safety/huge_hdr.npy' is not a .npy file
+err: load(): 'build/safety/empty_descr.npy' holds a kind of Array this cannot read (, )
+err: load_safetensors(): 'build/safety/deep.safetensors' is not a safetensors file
+err: load_safetensors(): 'build/safety/ovf.safetensors' is not a safetensors file
+err: load_safetensors(): 'build/safety/big.safetensors' is not a safetensors file
+-- nn
+nn deep: 25
+nn index list grad: [0, 1, 1, 0]
+nn index tensor grad: [1, 0, 1]
+nn linear 0-dim: [2, 0] [3, 0]
+nn cat 55: 1 1
+err: cat(): no dimension 1e+20 for Tensors of 1 dimensions
+err: that Array would be too big
+err: that Array would be too big
+err: conv2d(): the kernel is bigger than the padded image
+err: conv2d(): stride is a whole Number 1 or more, padding 0 or more
+err: conv2d(): output is too big
+err: that Array would be too big
+err: pooling: kernel size and stride must be whole Numbers of 1 or more
+err: that Array would be too big
+err: that Array would be too big
+err: Conv2d(): stride is 1 or more, padding 0 or more
+err: that Array would be too big
+err: Softmax(): the dimension is a whole Number
+err: MaxPool2d(): stride is a whole Number of 1 or more
+err: arange(): the step cannot be 0
+err: parameters() must give a list of Tensors
+err: parameters() must give a list of Tensors
+-- learn
+err: fit(): DecisionTreeClassifier features must be within float32 range
+err: accuracy_score(): option names must be strings
+err: DecisionTreeClassifier(): option names must be strings
+err: that Array would be too big
+err: that Array would be too big
+err: that Array would be too big
+err: that Array would be too big
+-- llm
+err: load(): 'build/safety/bad_dim.gguf' is cut short or damaged
+err: load(): 'build/safety/bad_off.gguf' is cut short or damaged (tensor 't' lies outside it)
+err: load(): 'build/safety/bad_hd.gguf' has attention dimensions too large (1000000 x 1000000)
+-- random & statistics
+err: sample(): counts cannot add up to less than 0
+err: sample(): counts add up to more than 2^53
+err: gammavariate(): alpha must be finite (Python's never returns)
+err: samples() expects a whole Number as argument 2, got inf
+err: samples(): n is too large
+-- fs, web, gfx
+err: make_dir(): path cannot contain a NUL byte
+err: div(): attribute names must be text
+err: div(): the attribute 'ONCLICK' takes a handler (a function), never code: the page runs no code written inline
+err: div(): the attribute 'SRCDOC' is refused: it is a page of HTML, unescaped
+web HREF: <a HREF="about:invalid#refused">x</a>
+err: App() option names must be text
+err: App(): policy origins has sites, as "https://example.com" (no path)
+web max_headers ok: true
+web: GET /badkey: an answer has no 'Number' (it has status, body, type and headers)
+web badkey: HTTP/1.1 500 Internal Server Error
+web: GET /badhdr: an answer's header names must be text
+web badhdr: HTTP/1.1 500 Internal Server Error
+web: GET /badstyle: <div style=...>: the page's CSP blocks inline styles: use a class and a stylesheet (app.page(..., {styles: [...]})), or App({policy: {inline_styles: true}})
+web badstyle: HTTP/1.1 500 Internal Server Error
+web page: HTTP/1.1 200 OK
+reenter step blocked
+web stopped: 0
+gfx nan pixel: 0 4278190080
+gfx text_size: [12000000000, 10000000000]
+parallel safe: [true, true, true, true]

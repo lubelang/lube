@@ -372,3 +372,300 @@ Value int_abs(Interp *I, Value v) {
     if (IK_SIGNED(v.ikind) && v.as.i < 0) return int_negate(I, v);
     return v;
 }
+
+/* ======================================================================
+ * Bitwise, wrapping and saturating operations (systems-level integer math)
+ * ==================================================================== */
+
+static const unsigned WIDTHS[] = {8, 16, 32, 64, 8, 16, 32, 64};
+static const uint64_t UMASKS[] = {0xffULL, 0xffffULL, 0xffffffffULL, 0xffffffffffffffffULL,
+                                  0xffULL, 0xffffULL, 0xffffffffULL, 0xffffffffffffffffULL};
+
+static int64_t sign_extend(uint64_t u, int k) {
+    u &= UMASKS[k];
+    unsigned w = WIDTHS[k];
+    if (w < 64 && (u & (1ULL << (w - 1)))) u |= ~UMASKS[k];
+    int64_t s;
+    memcpy(&s, &u, sizeof s);
+    return s;
+}
+
+static Value from_bits(int k, uint64_t u) {
+    u &= UMASKS[k];
+    return IK_SIGNED(k) ? SINT_VAL(k, sign_extend(u, k)) : UINT_VAL(k, u);
+}
+
+static uint64_t to_bits(Value v) {
+    uint64_t u;
+    if (IK_SIGNED(v.ikind)) {
+        memcpy(&u, &v.as.i, sizeof u);
+        return u & UMASKS[v.ikind];
+    }
+    return v.as.u & UMASKS[v.ikind];
+}
+
+/* Extracts an exact whole int64 from a plain Number (within +/- 2^53). */
+static int num_to_i64(Interp *I, Value v, const char *opname, int64_t *out) {
+    double d = v.as.number;
+    if (d != d || d == HUGE_VAL || d == -HUGE_VAL || d != floor(d) || fabs(d) > 9007199254740992.0) {
+        lube_error(I, "%s requires whole integers (within +/- 2^53 for plain Numbers; use int64/uint64 for full 64-bit)", opname);
+        return 0;
+    }
+    *out = (int64_t)d;
+    return 1;
+}
+
+/* Extracts a shift/rotate count from any numeric value. */
+static int shift_count(Interp *I, Value v, unsigned width, int allow_wrap, const char *opname, unsigned *out) {
+    int64_t n = 0;
+    if (IS_INT(v)) {
+        if (IK_SIGNED(v.ikind)) {
+            if (v.as.i < 0) {
+                lube_error(I, "%s count cannot be negative", opname);
+                return 0;
+            }
+            n = v.as.i;
+        } else {
+            if (!allow_wrap && v.as.u >= width) {
+                lube_error(I, "%s count %llu is out of range for %u-bit integer (0..%u)", opname,
+                           (unsigned long long)v.as.u, width, width - 1);
+                return 0;
+            }
+            *out = (unsigned)(allow_wrap ? v.as.u % width : v.as.u);
+            return 1;
+        }
+    } else if (IS_NUM(v)) {
+        if (!num_to_i64(I, v, opname, &n)) return 0;
+        if (n < 0) {
+            lube_error(I, "%s count cannot be negative", opname);
+            return 0;
+        }
+    } else {
+        lube_error(I, "%s count must be a whole number, not %s", opname, a_type(v));
+        return 0;
+    }
+    if (!allow_wrap && (uint64_t)n >= width) {
+        lube_error(I, "%s count %lld is out of range for %u-bit integer (0..%u)", opname, (long long)n, width, width - 1);
+        return 0;
+    }
+    *out = (unsigned)(allow_wrap ? (uint64_t)n % width : (uint64_t)n);
+    return 1;
+}
+
+/* Unifies two numeric values into a common sized integer kind (k >= 0), or plain Numbers (k == -1). */
+static int unify_bit_pair(Interp *I, Value *a, Value *b, const char *opname, int *out_k) {
+    if (!IS_NUMERIC(*a) || !IS_NUMERIC(*b)) {
+        lube_error(I, "%s expects integers, not %s and %s", opname, type_name(*a), type_name(*b));
+        return 0;
+    }
+    if (IS_NUM(*a) && IS_NUM(*b)) {
+        *out_k = -1;
+        return 1;
+    }
+    int k;
+    if (IS_INT(*a) && IS_INT(*b)) {
+        if (a->ikind != b->ikind) {
+            lube_error(I, "cannot mix %s and %s in %s (convert one first, e.g. %s(x))", NAMES[a->ikind], NAMES[b->ikind],
+                       opname, NAMES[a->ikind]);
+            return 0;
+        }
+        k = a->ikind;
+    } else {
+        k = IS_INT(*a) ? a->ikind : b->ikind;
+        Value *plain = IS_INT(*a) ? b : a;
+        Value conv = from_double(I, plain->as.number, k, 0);
+        if (IS_ERR(conv)) return 0;
+        *plain = conv;
+    }
+    *out_k = k;
+    return 1;
+}
+
+Value int_bnot(Interp *I, Value v) {
+    if (IS_INT(v)) return from_bits(v.ikind, ~to_bits(v));
+    if (IS_NUM(v)) {
+        int64_t x;
+        if (!num_to_i64(I, v, "'~'", &x)) return ERR_VAL;
+        uint64_t u;
+        memcpy(&u, &x, sizeof u);
+        u = ~u;
+        memcpy(&x, &u, sizeof x);
+        return NUM_VAL((double)x);
+    }
+    return lube_error(I, "cannot bitwise-invert %s", a_type(v));
+}
+
+Value int_bitwise(Interp *I, int op, Value a, Value b) {
+    const char *opname = op == T_AMP ? "'&'" : op == T_CARET ? "'^'" : op == T_SHL ? "'<<'" : "'>>'";
+    if (op == T_SHL || op == T_SHR) {
+        if (!IS_NUMERIC(a) || !IS_NUMERIC(b))
+            return lube_error(I, "unsupported operand types for %s: %s and %s", opname, type_name(a), type_name(b));
+        if (IS_INT(a)) {
+            int k = a.ikind;
+            unsigned sh = 0, w = WIDTHS[k];
+            if (!shift_count(I, b, w, 0, opname, &sh)) return ERR_VAL;
+            uint64_t ua = to_bits(a);
+            if (op == T_SHL) return from_bits(k, ua << sh);
+            if (IK_SIGNED(k) && a.as.i < 0) {
+                uint64_t fill = sh == 0 ? 0ULL : (~0ULL << (w - sh));
+                return from_bits(k, (ua >> sh) | fill);
+            }
+            return from_bits(k, ua >> sh);
+        }
+        int64_t x;
+        unsigned sh = 0;
+        if (!num_to_i64(I, a, opname, &x) || !shift_count(I, b, 64, 0, opname, &sh)) return ERR_VAL;
+        uint64_t ux;
+        memcpy(&ux, &x, sizeof ux);
+        uint64_t ur;
+        if (op == T_SHL) {
+            ur = ux << sh;
+        } else if (x < 0) {
+            uint64_t fill = sh == 0 ? 0ULL : (~0ULL << (64 - sh));
+            ur = (ux >> sh) | fill;
+        } else {
+            ur = ux >> sh;
+        }
+        int64_t r;
+        memcpy(&r, &ur, sizeof r);
+        return NUM_VAL((double)r);
+    }
+    int k = -1;
+    if (!unify_bit_pair(I, &a, &b, opname, &k)) return ERR_VAL;
+    if (k < 0) {
+        int64_t x, y, r;
+        if (!num_to_i64(I, a, opname, &x) || !num_to_i64(I, b, opname, &y)) return ERR_VAL;
+        uint64_t ux, uy, ur;
+        memcpy(&ux, &x, sizeof ux);
+        memcpy(&uy, &y, sizeof uy);
+        ur = op == T_AMP ? (ux & uy) : (ux ^ uy);
+        memcpy(&r, &ur, sizeof r);
+        return NUM_VAL((double)r);
+    }
+    uint64_t ua = to_bits(a), ub = to_bits(b);
+    return from_bits(k, op == T_AMP ? (ua & ub) : (ua ^ ub));
+}
+
+Value int_bor(Interp *I, Value a, Value b) {
+    int k = -1;
+    if (!unify_bit_pair(I, &a, &b, "bor()", &k)) return ERR_VAL;
+    if (k < 0) {
+        int64_t x, y, r;
+        if (!num_to_i64(I, a, "bor()", &x) || !num_to_i64(I, b, "bor()", &y)) return ERR_VAL;
+        uint64_t ux, uy, ur;
+        memcpy(&ux, &x, sizeof ux);
+        memcpy(&uy, &y, sizeof uy);
+        ur = ux | uy;
+        memcpy(&r, &ur, sizeof r);
+        return NUM_VAL((double)r);
+    }
+    return from_bits(k, to_bits(a) | to_bits(b));
+}
+
+Value int_rotate(Interp *I, int left, Value a, Value b) {
+    const char *name = left ? "rotl()" : "rotr()";
+    if (!IS_INT(a)) return lube_error(I, "%s requires a sized integer (int8..uint64), got %s", name, a_type(a));
+    int k = a.ikind;
+    unsigned w = WIDTHS[k], sh = 0;
+    if (!shift_count(I, b, w, 1, name, &sh)) return ERR_VAL;
+    if (sh == 0) return a;
+    uint64_t ua = to_bits(a);
+    uint64_t r = left ? ((ua << sh) | (ua >> (w - sh))) : ((ua >> sh) | (ua << (w - sh)));
+    return from_bits(k, r);
+}
+
+Value int_bitcount(Interp *I, int which, Value v) {
+    static const char *const FNAMES[] = {"clz()", "ctz()", "popcount()", "bswap()"};
+    unsigned w = 64;
+    uint64_t u = 0;
+    if (IS_INT(v)) {
+        w = WIDTHS[v.ikind];
+        u = to_bits(v);
+    } else if (IS_NUM(v)) {
+        if (which == 3) return lube_error(I, "bswap() requires a sized integer (int8..uint64), got Number");
+        int64_t x;
+        if (!num_to_i64(I, v, FNAMES[which], &x)) return ERR_VAL;
+        memcpy(&u, &x, sizeof u);
+    } else {
+        return lube_error(I, "%s expects an integer, not %s", FNAMES[which], a_type(v));
+    }
+    if (which == 0) { /* clz */
+        unsigned n = 0;
+        for (unsigned i = w; i > 0; i--) {
+            if (u & (1ULL << (i - 1))) break;
+            n++;
+        }
+        return NUM_VAL((double)n);
+    }
+    if (which == 1) { /* ctz */
+        unsigned n = 0;
+        for (unsigned i = 0; i < w; i++) {
+            if (u & (1ULL << i)) break;
+            n++;
+        }
+        return NUM_VAL((double)n);
+    }
+    if (which == 2) { /* popcount */
+        unsigned n = 0;
+        for (uint64_t t = u; t; t &= t - 1) n++;
+        return NUM_VAL((double)n);
+    }
+    /* bswap */
+    uint64_t r = u;
+    if (w == 16) {
+        r = ((u & 0xffULL) << 8) | ((u >> 8) & 0xffULL);
+    } else if (w == 32) {
+        r = ((u & 0x000000ffULL) << 24) | ((u & 0x0000ff00ULL) << 8) |
+            ((u & 0x00ff0000ULL) >> 8) | ((u & 0xff000000ULL) >> 24);
+    } else if (w == 64) {
+        r = ((u & 0x00000000000000ffULL) << 56) | ((u & 0x000000000000ff00ULL) << 40) |
+            ((u & 0x0000000000ff0000ULL) << 24) | ((u & 0x00000000ff000000ULL) << 8) |
+            ((u & 0x000000ff00000000ULL) >> 8)  | ((u & 0x0000ff0000000000ULL) >> 24) |
+            ((u & 0x00ff000000000000ULL) >> 40) | ((u & 0xff00000000000000ULL) >> 56);
+    }
+    return from_bits(v.ikind, r);
+}
+
+Value int_wrap_op(Interp *I, int op, Value a, Value b) {
+    const char *name = op == T_PLUS ? "wrapping_add()" : op == T_MINUS ? "wrapping_sub()" : "wrapping_mul()";
+    int k = -1;
+    if (!unify_bit_pair(I, &a, &b, name, &k)) return ERR_VAL;
+    if (k < 0) return lube_error(I, "%s requires a sized integer (int8..uint64)", name);
+    uint64_t ua = to_bits(a), ub = to_bits(b);
+    uint64_t ur = op == T_PLUS ? (ua + ub) : op == T_MINUS ? (ua - ub) : (ua * ub);
+    return from_bits(k, ur);
+}
+
+Value int_wrap_neg(Interp *I, Value v) {
+    if (!IS_INT(v)) return lube_error(I, "wrapping_neg() requires a sized integer (int8..uint64), got %s", a_type(v));
+    return from_bits(v.ikind, 0ULL - to_bits(v));
+}
+
+Value int_sat_op(Interp *I, int op, Value a, Value b) {
+    const char *name = op == T_PLUS ? "saturating_add()" : op == T_MINUS ? "saturating_sub()" : "saturating_mul()";
+    int k = -1;
+    if (!unify_bit_pair(I, &a, &b, name, &k)) return ERR_VAL;
+    if (k < 0) return lube_error(I, "%s requires a sized integer (int8..uint64)", name);
+    if (IK_SIGNED(k)) {
+        int64_t x = a.as.i, y = b.as.i, r = 0;
+        if (op == T_PLUS) {
+            if (y > 0 && x > INT64_MAX - y) r = SMAX[k];
+            else if (y < 0 && x < INT64_MIN - y) r = SMIN[k];
+            else r = x + y;
+        } else if (op == T_MINUS) {
+            if (y < 0 && x > INT64_MAX + y) r = SMAX[k];
+            else if (y > 0 && x < INT64_MIN + y) r = SMIN[k];
+            else r = x - y;
+        } else {
+            if (!smul(x, y, &r)) r = ((x < 0) == (y < 0)) ? SMAX[k] : SMIN[k];
+        }
+        if (r > SMAX[k]) r = SMAX[k];
+        if (r < SMIN[k]) r = SMIN[k];
+        return SINT_VAL(k, r);
+    }
+    uint64_t x = a.as.u, y = b.as.u, max = UMAX[k - IK_U8], r = 0;
+    if (op == T_PLUS) r = x > max - y ? max : x + y;
+    else if (op == T_MINUS) r = x < y ? 0 : x - y;
+    else r = (y != 0 && x > max / y) ? max : x * y;
+    return UINT_VAL(k, r);
+}

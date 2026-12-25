@@ -17,7 +17,7 @@ this Map[Object, String] can only hold String values, not a str
 1.5 is not a whole number, so it cannot be used as an int32 (use num(x) for decimal math)
 this Map[str, Number] can only hold Number values, not a str
 this Map[Object, str] has Object keys, not a str
-'x' is a str, so it cannot hold a Number: a var keeps the type it starts with
+'x' is a str, so it cannot hold a Number: a mut keeps the type it starts with
 this Map[str, Number] can only hold Number values, not a str
 this Map[Number, Number] has Number keys, not a str
 object keys must be str, Number or Bool values, not a List

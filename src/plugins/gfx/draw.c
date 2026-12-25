@@ -66,13 +66,14 @@ static void rect(Canvas *c, int x, int y, int w, int h, uint32_t color) {
 
 /* From (x0, y0) to (x1, y1), both ends in. */
 static void line(Canvas *c, int x0, int y0, int x1, int y1, uint32_t color) {
-    int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
-    int dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
-    int err = dx + dy;
+    int64_t dx = x1 > x0 ? (int64_t)x1 - x0 : (int64_t)x0 - x1;
+    int64_t dy = y1 > y0 ? (int64_t)y0 - y1 : (int64_t)y1 - y0;
+    int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    int64_t err = dx + dy;
     for (long n = 0; n < 1L << 26; n++) {  /* (bounded: a line far outside still ends) */
         plot(c, x0, y0, color);
         if (x0 == x1 && y0 == y1) break;
-        int e2 = 2 * err;
+        int64_t e2 = 2 * err;
         if (e2 >= dy) {
             err += dy;
             x0 += sx;
@@ -129,16 +130,18 @@ static void circle(Canvas *c, int cx, int cy, int r, uint32_t color) {
 
 /* The pixels whose middles are inside the triangle. */
 static void fill_triangle(Canvas *c, double x1, double y1, double x2, double y2, double x3, double y3, uint32_t color) {
+    if (!isfinite(x1) || !isfinite(y1) || !isfinite(x2) || !isfinite(y2) || !isfinite(x3) || !isfinite(y3)) return;
     double area = (x2 - x1) * (y3 - y1) - (y2 - y1) * (x3 - x1);
-    if (area == 0) return;
+    if (!isfinite(area) || area == 0) return;
     if (area < 0) {  /* (the other way round) */
         double tx = x2, ty = y2;
         x2 = x3, y2 = y3, x3 = tx, y3 = ty;
     }
     double minx = fmin(x1, fmin(x2, x3)), maxx = fmax(x1, fmax(x2, x3));
     double miny = fmin(y1, fmin(y2, y3)), maxy = fmax(y1, fmax(y2, y3));
-    int x0 = minx < 0 ? 0 : (int)floor(minx), xe = maxx >= c->w ? c->w - 1 : (int)ceil(maxx);
-    int y0 = miny < 0 ? 0 : (int)floor(miny), ye = maxy >= c->h ? c->h - 1 : (int)ceil(maxy);
+    if (maxx < 0 || minx >= c->w || maxy < 0 || miny >= c->h) return;
+    int x0 = minx < 0 ? 0 : (int)floor(minx), xe = maxx >= c->w - 1 ? c->w - 1 : (int)ceil(maxx);
+    int y0 = miny < 0 ? 0 : (int)floor(miny), ye = maxy >= c->h - 1 ? c->h - 1 : (int)ceil(maxy);
     for (int y = y0; y <= ye; y++) {
         double py = y + 0.5;
         for (int x = x0; x <= xe; x++) {
@@ -160,11 +163,12 @@ typedef struct {
 
 /* src's part at (x, y) of dst: the top left of where it would be, unrotated. */
 static void draw_image(Canvas *dst, const Canvas *src, double x, double y, const DrawOptions *o) {
+    if (!isfinite(x) || !isfinite(y) || !isfinite(o->scale_x) || !isfinite(o->scale_y) || !isfinite(o->angle)) return;
     int sx = o->sx < 0 ? 0 : o->sx, sy = o->sy < 0 ? 0 : o->sy;
     int ex = o->sx + o->sw > src->w ? src->w : o->sx + o->sw, ey = o->sy + o->sh > src->h ? src->h : o->sy + o->sh;
     if (ex <= sx || ey <= sy || o->scale_x == 0 || o->scale_y == 0) return;
     int plain = o->angle == 0 && o->scale_x == 1 && o->scale_y == 1;
-    if (plain && x == floor(x) && y == floor(y)) {  /* (the common case: pixel for pixel) */
+    if (plain && x == floor(x) && y == floor(y) && fabs(x) <= 1e9 && fabs(y) <= 1e9) {  /* (the common case: pixel for pixel) */
         int dx = (int)x + (sx - o->sx), dy = (int)y + (sy - o->sy);
         for (int row = sy; row < ey; row++) {
             int ty = dy + row - sy;
@@ -184,11 +188,10 @@ static void draw_image(Canvas *dst, const Canvas *src, double x, double y, const
     if (fabs(cs) < 1e-12) cs = 0;  /* (quarter turns exactly: pixels on an edge stay in) */
     if (fabs(sn) < 1e-12) sn = 0;
     double ext_x = fabs(w / 2 * cs) + fabs(h / 2 * sn), ext_y = fabs(w / 2 * sn) + fabs(h / 2 * cs);
-    int x0 = (int)floor(cx - ext_x), x1 = (int)ceil(cx + ext_x), y0 = (int)floor(cy - ext_y), y1 = (int)ceil(cy + ext_y);
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > dst->w) x1 = dst->w;
-    if (y1 > dst->h) y1 = dst->h;
+    double bx0 = floor(cx - ext_x), bx1 = ceil(cx + ext_x), by0 = floor(cy - ext_y), by1 = ceil(cy + ext_y);
+    if (!isfinite(bx0) || !isfinite(bx1) || !isfinite(by0) || !isfinite(by1) || bx1 <= 0 || bx0 >= dst->w || by1 <= 0 || by0 >= dst->h) return;
+    int x0 = bx0 < 0 ? 0 : (int)bx0, x1 = bx1 > dst->w ? dst->w : (int)bx1;
+    int y0 = by0 < 0 ? 0 : (int)by0, y1 = by1 > dst->h ? dst->h : (int)by1;
     for (int ty = y0; ty < y1; ty++) {
         for (int tx = x0; tx < x1; tx++) {
             double px = tx + 0.5 - cx, py = ty + 0.5 - cy;

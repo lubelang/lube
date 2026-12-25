@@ -112,26 +112,28 @@ static const char *const UNKNOWN = "#####" "#...#" "#...#" "#...#" "#...#" "#...
 
 /* Draws text at (x, y), each font pixel a scale-by-scale square. */
 static void draw_text(Canvas *c, const char *s, size_t n, int x, int y, uint32_t color, int scale) {
-    int cx = x;
+    int64_t cx = x, cy = y;
     for (size_t i = 0; i < n; i++) {
         unsigned char ch = (unsigned char)s[i];
         if (ch == '\n') {
             cx = x;
-            y += LINE_H * scale;
+            cy += (int64_t)LINE_H * scale;
             continue;
         }
         if ((ch & 0xC0) == 0x80) continue;  /* (the rest of a UTF-8 character: one box for it all) */
         const char *g = ch >= 32 && ch < 127 ? GLYPHS[ch - 32] : UNKNOWN;
-        for (int row = 0; row < GLYPH_H; row++)
-            for (int col = 0; col < GLYPH_W; col++)
-                if (g[row * GLYPH_W + col] == '#') fill_rect(c, cx + col * scale, y + row * scale, scale, scale, color);
-        cx += ADVANCE * scale;
+        if (cx < c->w && cx + (int64_t)GLYPH_W * scale > 0 && cy < c->h && cy + (int64_t)GLYPH_H * scale > 0)
+            for (int row = 0; row < GLYPH_H; row++)
+                for (int col = 0; col < GLYPH_W; col++)
+                    if (g[row * GLYPH_W + col] == '#')
+                        fill_rect(c, (int)(cx + (int64_t)col * scale), (int)(cy + (int64_t)row * scale), scale, scale, color);
+        cx += (int64_t)ADVANCE * scale;
     }
 }
 
 /* How much room text takes: its widest line, and its lines. */
-static void text_size(const char *s, size_t n, int scale, int *w, int *h) {
-    int lines = 1, cols = 0, widest = 0;
+static void text_size(const char *s, size_t n, int scale, double *w, double *h) {
+    int64_t lines = 1, cols = 0, widest = 0;
     for (size_t i = 0; i < n; i++) {
         unsigned char ch = (unsigned char)s[i];
         if (ch == '\n') {
@@ -141,6 +143,6 @@ static void text_size(const char *s, size_t n, int scale, int *w, int *h) {
             if (++cols > widest) widest = cols;
         }
     }
-    *w = widest * ADVANCE * scale;
-    *h = lines * LINE_H * scale;
+    *w = (double)widest * ADVANCE * scale;
+    *h = (double)lines * LINE_H * scale;
 }

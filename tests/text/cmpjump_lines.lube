@@ -8,7 +8,7 @@ fn check(x, y) {
 }
 print(check("a", "abc"), check("z", "abc"), check(1, [1]))
 try { print(check(1, 2)) } catch e { print("error:", e) }
-var i = 0
+mut i = 0
 while ("a" in ["a", "b"]) and i < 3 { i += 1 }
 print(i)
 fn deep(v) {

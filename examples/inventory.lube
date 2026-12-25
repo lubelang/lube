@@ -1,6 +1,6 @@
 # Working with records: maps, grouping, sorting and formatted output.
 
-let products = [
+imut products = [
   {name: "keyboard", category: "hardware", price: 49.99, stock: 12},
   {name: "monitor", category: "hardware", price: 189.00, stock: 3},
   {name: "editor pro", category: "software", price: 79.00, stock: 999},
@@ -9,7 +9,7 @@ let products = [
 ]
 
 # group by category
-var groups = {}
+mut groups = {}
 for p in products {
   if not groups.has(p.category) { groups[p.category] = [] }
   groups[p.category].push(p)
@@ -18,12 +18,12 @@ for p in products {
 for category, items in groups {
   print(upper(category))
   for p in items.sort(fn(a, b) => b.price - a.price) {
-    let status = p.stock == 0 and "SOLD OUT" or "{p.stock} left"
+    imut status = p.stock == 0 and "SOLD OUT" or "{p.stock} left"
     print("  {pad_right(p.name, 14)} {pad_left(fixed(p.price), 8)}   {status}")
   }
 }
 
-let in_stock = products.filter(fn(p) => p.stock > 0)
-let value = in_stock.map(fn(p) => p.price * min(p.stock, 10)) | sum()
+imut in_stock = products.filter(fn(p) => p.stock > 0)
+imut value = in_stock.map(fn(p) => p.price * min(p.stock, 10)) | sum()
 print("value of up to 10 units of each item in stock: {fixed(value)}")
 print("cheapest:", products.sort(fn(a, b) => a.price - b.price)[0].name)

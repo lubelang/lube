@@ -1,10 +1,10 @@
 // reflection by many distinct short names built at run time (each is looked up once)
 class Pet {
-  var name = "rex"
+  mut name = "rex"
   fn hello() => "hi"
 }
-let p = Pet()
-var found = 0
+imut p = Pet()
+mut found = 0
 for i in 0..300000 {
   if has_method(p, "m" + str(i)) { found += 1 }
 }

@@ -1,7 +1,7 @@
-let nums = 1..=10
+imut nums = 1..=10
 
 # pipes pass the left side as the first argument
-let result = nums
+imut result = nums
   | filter(fn(n) => n % 2 == 0)
   | map(fn(n) => n * n)
   | sum()
@@ -25,21 +25,21 @@ print(find([5, 12, 8, 130], fn(n) => n > 10), find_index([5, 12], fn(n) => n > 1
 print(any([1, 2, 3], fn(n) => n > 2), all([1, 2, 3], fn(n) => n > 2), any([]), all([]))
 
 # words frequency
-let text = "the quick brown fox jumps over the lazy dog the end"
-var counts = {}
+imut text = "the quick brown fox jumps over the lazy dog the end"
+mut counts = {}
 for w in text.split() { counts[w] = get(counts, w, 0) + 1 }
-let top = items(counts).sort(fn(a, b) => b[1] - a[1]).slice(0, 2)
+imut top = items(counts).sort(fn(a, b) => b[1] - a[1]).slice(0, 2)
 print(top)
 
 # a pipe can target a method call
-let parts = ["a", "b"]
+imut parts = ["a", "b"]
 print(", " | parts.join())
 
 # || is still "or", and a line starting with | or || continues the one before
 print(false || true, [3, 1, 2] | sort() | len, ([1, 2] | len) == 2)
-let flag = false
+imut flag = false
   || true
-let piped = [4, 5]
+imut piped = [4, 5]
 
   | map(double)  // blank lines and comments in between are fine
   | sum()

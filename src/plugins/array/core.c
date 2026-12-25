@@ -34,6 +34,7 @@ static void arr_release(void *data) {
 }
 
 static ArrBuffer *buffer_new(size_t bytes, int zero) {
+    if (bytes > SIZE_MAX - sizeof(ArrBuffer) - 64) return NULL;  /* LCOV_EXCL_LINE: overflow */
     size_t total = sizeof(ArrBuffer) + 64 + bytes;
     char *raw = (char *)(zero ? calloc(1, total) : malloc(total));
     if (!raw) return NULL;  /* LCOV_EXCL_LINE: out of memory */
@@ -62,11 +63,13 @@ static int is_contiguous(const Array *a) {
     return 1;
 }
 
-/* The product of a shape: -1 if it is too big. */
+/* The product of a shape: -1 if it (or any suffix stride product) is too big. */
 static int64_t shape_size(int ndim, const int64_t *shape) {
-    int64_t n = 1;
-    for (int d = 0; d < ndim; d++) {
-        if (shape[d] && n > MAX_ELEMENTS / shape[d]) return -1;
+    int64_t n = 1, stride = 1;
+    for (int d = ndim - 1; d >= 0; d--) {
+        if (shape[d] > 0 && stride > MAX_ELEMENTS / shape[d]) return -1;
+        stride *= shape[d] ? shape[d] : 1;
+        if (shape[d] > 0 && n > MAX_ELEMENTS / shape[d]) return -1;
         n *= shape[d];
     }
     return n;
@@ -398,12 +401,13 @@ static LubeValue as_contiguous(LubeVM *vm, LubeValue x, int dtype, Array **out) 
     return arr_copy(vm, a, dtype, out);
 }
 
-/* Makes a's memory its own before it changes (copy-on-write): a copy when another Array views it, or when
- * some of its elements are one (a broadcast view's: stride 0). */
-static void arr_own(Array *a) {
+/* Makes a's memory its own before it changes (copy-on-write): a copy when another Array views it, when
+ * some of its elements are one (a broadcast view's: stride 0), or when contiguous is required. */
+static void arr_own_ex(Array *a, int need_contig) {
     int overlaps = 0;
     for (int d = 0; d < a->ndim; d++) overlaps |= a->strides[d] == 0 && a->shape[d] > 1;
-    if (a->buf->refs == 1 && !overlaps) return;
+    if (a->buf->refs == 1 && !overlaps && (!need_contig || is_contiguous(a))) return;
+    if (a->size < 0) abort();  /* LCOV_EXCL_LINE: invalid size */
     ArrBuffer *b = buffer_new((size_t)a->size * (size_t)ITEMSIZE[a->dtype], 0);
     if (!b) abort();  /* LCOV_EXCL_LINE: out of memory */
     Array copy = *a;
@@ -411,9 +415,11 @@ static void arr_own(Array *a) {
     copy.data = b->data;
     c_strides(&copy);
     copy_into(&copy, a);
-    a->buf->refs--;
+    if (--a->buf->refs == 0) free(a->buf);
     *a = copy;
 }
+
+static void arr_own(Array *a) { arr_own_ex(a, 0); }
 
 /* ======================================================================
  * From Lube's values
@@ -423,6 +429,7 @@ static void arr_own(Array *a) {
 static LubeValue scalar_array(LubeVM *vm, double x, int dtype, Array **out) {
     Array *a;
     LubeValue v = arr_new(vm, dtype, 0, NULL, &a, 0);
+    if (!a) return v;  /* LCOV_EXCL_LINE: out of memory */
     store(a->data, dtype, x);
     *out = a;
     return v;
@@ -551,6 +558,7 @@ static LubeValue arr_from(LubeVM *vm, LubeValue x, int dtype, Array **out) {
         int64_t n = (int64_t)blen;
         Array *r;
         LubeValue v = arr_new(vm, ARR_U8, 1, &n, &r, 0);
+        if (!r) return v;  /* LCOV_EXCL_LINE: out of memory */
         if (blen) memcpy(r->data, bytes, blen);
         if (dtype >= 0 && dtype != ARR_U8) {
             LubeValue c = arr_copy(vm, r, dtype, out);

@@ -137,7 +137,7 @@ static void blas_open(void) {
             blas_sdot = NULL;
             blas_name = "none";
         }  /* LCOV_EXCL_STOP */
-        blas_tried = 1;  /* (last: the others read what it found once they see it) */
+        STORE(blas_tried, 1);  /* (last: the others read what it found once they see it) */
     }
     lube->lock_release(blas_lock);
 }
@@ -146,8 +146,8 @@ static void blas_open(void) {
  * empty ones, go to our own code) */
 #define LAPACK_MAX 16384
 static int lapack_on(int64_t m, int64_t n) {
-    if (!blas_tried) blas_open();
-    return lapack.ok && !blas_off && m > 0 && n > 0 && m <= LAPACK_MAX && n <= LAPACK_MAX;
+    if (!LOAD(blas_tried)) blas_open();
+    return lapack.ok && !LOAD(blas_off) && m > 0 && n > 0 && m <= LAPACK_MAX && n <= LAPACK_MAX;
 }
 
 /* a (m x n, rows n apart) into t transposed (n x m): the same matrix seen by columns, as LAPACK sees it; and, with
@@ -296,9 +296,10 @@ DOT_OWN(float, dot_s)
 
 static void gemm(int dtype, int64_t m, int64_t n, int64_t k, const void *a, int64_t ars, int64_t acs, const void *b,
                  int64_t brs, int64_t bcs, void *c, int64_t ldc) {
-    if (!blas_tried) blas_open();
+    if (!LOAD(blas_tried)) blas_open();
+    int off = LOAD(blas_off);
     if (m == 1 && n == 1) {  /* (a vector by a vector: a dot product, BLAS's or ours) */
-        if (blas_ddot && !blas_off && k > 0 && k < INT_MAX && acs > 0 && brs > 0 && acs < INT_MAX && brs < INT_MAX) {  /* (BLAS counts a negative stride from the other end) */
+        if (blas_ddot && !off && k > 0 && k < INT_MAX && acs > 0 && brs > 0 && acs < INT_MAX && brs < INT_MAX) {  /* (BLAS counts a negative stride from the other end) */
             if (dtype == ARR_F64) *(double *)c = blas_ddot((int)k, (const double *)a, (int)acs, (const double *)b, (int)brs);
             else *(float *)c = blas_sdot((int)k, (const float *)a, (int)acs, (const float *)b, (int)brs);
         } else if (dtype == ARR_F64) {
@@ -308,7 +309,7 @@ static void gemm(int dtype, int64_t m, int64_t n, int64_t k, const void *a, int6
         }
         return;
     }
-    int ok = blas_dgemm && !blas_off && m > 0 && n > 0 && k > 0 && m < INT_MAX && n < INT_MAX && k < INT_MAX;
+    int ok = blas_dgemm && !off && m > 0 && n > 0 && k > 0 && m < INT_MAX && n < INT_MAX && k < INT_MAX;
     int ta = acs != 1, tb = bcs != 1;  /* (a transposed matrix: its columns lie in rows) */
     int64_t lda = ta ? acs : ars, ldb = tb ? bcs : brs;
     if (ok && (ta ? ars == 1 : acs == 1) && (tb ? brs == 1 : bcs == 1) && lda >= (ta ? m : k) && lda >= 1 &&
@@ -741,7 +742,19 @@ static LubeValue qr(LubeVM *vm, LubeValue av, int complete) {
     double *A = (double *)a->data;
     int64_t qs[2] = {m, qc}, rs[2] = {qc, n};
     Array *q, *rr;
-    LubeValue vq = arr_new(vm, ARR_F64, 2, qs, &q, 1), vr = arr_new(vm, ARR_F64, 2, rs, &rr, 1);
+    LubeValue vq = arr_new(vm, ARR_F64, 2, qs, &q, 1);
+    if (!q) {
+        free(tau);
+        lube->release(ka);
+        return vq;
+    }
+    LubeValue vr = arr_new(vm, ARR_F64, 2, rs, &rr, 1);
+    if (!rr) {  /* LCOV_EXCL_START: out of memory */
+        lube->release(vq);
+        free(tau);
+        lube->release(ka);
+        return vr;
+    }  /* LCOV_EXCL_STOP */
     if (lapack_on(m, n)) {  /* (as numpy: dgeqrf, then dorgqr for Q, on the matrix by columns) */
         double *f = transposed_copy(A, m, n), *fq = (double *)alloc_or_die(sizeof(double) * (size_t)(m * qc)), size;
         Lint M = (Lint)m, N = (Lint)n, K = (Lint)k, QC = (Lint)qc, query = -1, info = 0;
@@ -975,6 +988,7 @@ static void svd_of(const double *a, int64_t m, int64_t n, int full, int uv, Svd 
 static LubeValue f64_array(LubeVM *vm, int nd, const int64_t *shape, const double *data) {
     Array *a;
     LubeValue v = arr_new(vm, ARR_F64, nd, shape, &a, 0);
+    if (!a) return v;  /* LCOV_EXCL_LINE: out of memory */
     if (a->size) memcpy(a->data, data, sizeof(double) * (size_t)a->size);
     return v;
 }
@@ -1257,6 +1271,13 @@ static LubeValue pinv_or_lstsq(LubeVM *vm, LubeValue av, const LubeValue *bv, do
         int64_t xs[2] = {n, nb};
         Array *x;
         LubeValue vx = arr_new(vm, ARR_F64, b->ndim, xs, &x, 1);
+        if (!x) {
+            lube->release(vp);
+            svd_free(&d);
+            lube->release(ka);
+            lube->release(kb);
+            return vx;
+        }
         const double *B = (const double *)b->data;
         double *X = (double *)x->data;
         if (m && n && nb) gemm(ARR_F64, n, nb, m, P, m, 1, B, nb, 1, X, nb);  /* x = pinv b */

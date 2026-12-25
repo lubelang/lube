@@ -36,7 +36,7 @@ try {
 }
 
 # loops and returns still work after errors
-var caught = 0
+mut caught = 0
 for i in 0..5 {
   try {
     if i % 2 == 0 { throw i }
@@ -50,7 +50,7 @@ try {
 } catch e { print(e) }
 
 # messages from common mistakes
-let checks = [
+imut checks = [
   fn() => undefined_thing,
   fn() => 1 + true,
   fn() => "abc" - 1,
@@ -60,14 +60,14 @@ let checks = [
   fn() => get({}, "k"),
   fn() => num("abc"),
   fn() => find([1, 2], fn(x) => x > 5),
-  fn() => [1, 2].map(fn(x) { let y = x }),
+  fn() => [1, 2].map(fn(x) { imut y = x }),
   fn() => [1].length,
   fn() => (5)(),
   fn() => len(1, 2),
   fn() => {a: 1}.nope(),
   fn() => [1, 2, 3][1.5],
   fn() => int(),
-  fn() { var empty = []; return empty.pop() },
+  fn() { mut empty = []; return empty.pop() },
   fn() => pop([1]),
   fn() => "s"[10],
   fn() => assert(1 == 2, "math is broken"),

@@ -165,7 +165,7 @@ int main(void) {
     LubeValue v, r;
 
     printf("-- running code\n");
-    s = lube_run(vm, "print(\"hello from Lube\", 1 + 2)\nvar score = 10\nfn twice(x) => x * 2\n", "setup");
+    s = lube_run(vm, "print(\"hello from Lube\", 1 + 2)\nmut score = 10\nfn twice(x) => x * 2\n", "setup");
     printf("status %d\n", s);
     s = lube_run(vm, "score += 5\nprint(\"score is\", score, twice(score), args)", "more");
     printf("status %d\n", s);
@@ -194,6 +194,8 @@ int main(void) {
     lube->release(word);
     s = lube_call_value(vm, len_fn, 0, NULL, NULL);
     printf("len(): status %d\n%s", s, lube_error_message(vm));
+    s = lube_call_value(vm, len_fn, -1, NULL, NULL);
+    printf("len(argc=-1): status %d\n%s", s, lube_error_message(vm));
     lube->release(len_fn);
     s = lube_call_global(vm, "twice", 1, &v, NULL);
     printf("twice(21), the result dropped: status %d\n", s);
@@ -215,9 +217,9 @@ int main(void) {
     lube_run(vm,
              "fn tag(n) => \"t{n}\"\n"
              "fn sentence(n) => \"a sentence that is longer: {n}\"\n"
-             "var label = \"ok\"\n"
-             "var names = [\"a\", \"bb\", \"a longer name here\"]\n"
-             "var info = {id: \"x1\", note: \"a note that is longer\"}",
+             "mut label = \"ok\"\n"
+             "mut names = [\"a\", \"bb\", \"a longer name here\"]\n"
+             "mut info = {id: \"x1\", note: \"a note that is longer\"}",
              "text");
     LubeValue made[4], label, names, info, item;
     const char *held[4], *name_text[3];
@@ -262,7 +264,7 @@ int main(void) {
     printf("calls counted in C: %d\n", calls);
 
     printf("-- errors\n");
-    s = lube_run(vm, "print(\"before\")\nlet broken = (1 +", "bad_syntax");
+    s = lube_run(vm, "print(\"before\")\nimut broken = (1 +", "bad_syntax");
     printf("status %d\n%s", s, lube_error_message(vm));
     s = lube_run(vm, "fn inner() { return 1 / [] }\nfn outer() => inner()\nouter()", "bad_run");
     printf("status %d\n%s", s, lube_error_message(vm));
@@ -288,7 +290,7 @@ int main(void) {
     lube_plugin_add("game", lube_plugin_init_game);
     lube_run(vm,
              "import game\n"
-             "let p = game.Point(1, 2)\n"
+             "imut p = game.Point(1, 2)\n"
              "print(p, p.moved(3, 4), p.moved(3, 4).x(), type(p), p is game.Point, game.origin())",
              "plugin");
 
@@ -309,7 +311,7 @@ int main(void) {
 
     printf("-- two interpreters\n");
     LubeVM *other = lube_open();
-    lube_run(other, "var score = 99\nprint(score)", NULL);
+    lube_run(other, "mut score = 99\nprint(score)", NULL);
     lube_run(vm, "print(score)", NULL);
     lube_close(other);
 

@@ -25,8 +25,8 @@ a Function cannot be sent to another isolate: only data can (numbers, text, byte
 a Function cannot be sent to another isolate: only data can (numbers, text, bytes, lists, maps, instances and channels)
 this value is nested too deeply to send to another isolate (at most 10000 levels)
 true 4
-'handle' is an Isolate, so it cannot hold a Number: a var keeps the type it starts with
-'pipe' is a Channel, so it cannot hold a Number: a var keeps the type it starts with
+'handle' is an Isolate, so it cannot hold a Number: a mut keeps the type it starts with
+'pipe' is a Channel, so it cannot hold a Number: a mut keeps the type it starts with
 <channel> 9
 true true
 a ["b"] none

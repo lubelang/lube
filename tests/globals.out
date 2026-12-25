@@ -1,0 +1,107 @@
+2
+18 3
+-11
+2
+error: division by zero
+error: modulo by zero
+error: 'whole' is a Number, so it cannot hold a str: a mut keeps the type it starts with
+error: 'whole' is a Number, so it cannot hold a str: a mut keeps the type it starts with
+2
+bcbc a text longer than ten bytes!bcbc 33
+error: 's' is a str, so it cannot hold a Number: a mut keeps the type it starts with
+error: unsupported operand types for '-': str and str
+error: 'k' is an int32, so it cannot hold a Number: a mut keeps the type it starts with
+true [3, 4, 5, 3, 4, 5] {a: 2, b: 3} 9 8
+error: 'xs' is a List, so it cannot hold a str: a mut keeps the type it starts with
+error: unsupported operand types for '+': Bool and Number
+101 101 101 from a fn
+error: undefined variable 'nowhere' (declare it first with 'mut nowhere = ...')
+error: undefined variable 'nowhere' (declare it first with 'mut nowhere = ...')
+error: undefined variable 'nowhere' (declare it first with 'mut nowhere = ...')
+error: undefined variable 'nowhere'
+error: undefined variable 'nowhere'
+error: undefined variable 'nowhere'
+error: undefined variable 'nowhere'
+error: undefined variable 'nowhere'
+error: undefined variable 'nowhere'
+5 5 6 6
+10 10
+[9, 7, 0] {a: 3, b: {c: [11, 21]}, z: 26} {k: 2, [1, 2]: "pair"} [5, 6] ["b"]
+[101, 102, 105] {k: 2, [1, 2]: "pair", k0: 0, k1: 1, k2: 2} 2
+error: list index 3 is out of range (length 3)
+error: list index must be a Number, not a str
+error: this Number[] can only hold Number values, not a str
+error: this str[] can only hold str values, not a Number
+error: the object has no field 'missing' (add it first with an assignment)
+[-1, 101, 105] [101, 102, 105]
+[50, 101, 105] set in a fn 151
+[0, 1, 2, 3, "s", [1, 2], 10, 3, 101, 1, 1, 2] ["w0", "w1", "w2", "a word longer than ten bytes"] [0, 1.5, 3] [true, true] [5] Bytes(41 62 63)
+error: this str[] can only hold str values, not a Number
+error: this Number[] can only hold Number values, not a str
+error: this Bool[] can only hold Bool values, not a Number
+error: 300 does not fit in int8 (-128 to 127)
+error: push(): 300 is not a byte (a whole Number from 0 to 255)
+error: cannot change 'fixed': it was declared with imut (use mut for a variable that changes)
+error: push() expects a List as argument 1, got Number
+14 12 12
+error: cannot change 'frozen': it was declared with imut (use mut for a variable that changes)
+[1]
+7 15 f2
+error: push() does not return a value, so there is nothing to use here
+error: push() does not return a value, so there is nothing to use here
+error: this Number[] can only hold Number values, not a str
+error: push(): 256 is not a byte (a whole Number from 0 to 255)
+[0, 1.5, 3, 7, 8, 10] Bytes(41 62 63 64 65) [1, 2]
+error: this Number[] can only hold Number values, not a str
+19 54
+error: push() expects a List as argument 1, got Object
+Stack {items: [2, 4]} {n: 0}
+13 5 14 true 2 36 20 42
+abc! <abc abcx abcabc [10, 20, 30, 6] [6, 10, 20, 30]
+true true true true false true true true true true false true
+10 20 30 30 1 2 b a 2
+a < b
+not b < a
+text is abc
+c in text
+3 0
+6abc
+error: unsupported operand types for '-': str and Number
+error: unsupported operand types for '<': Number and str
+error: list index 3 is out of range (length 3)
+error: list index must be a Number, not a str
+error: the object has no key "three" (check with has() first, or use get(object, key, default))
+error: cannot index into a Number
+error: the object has no field 'three' (check with has() first, or use get(object, key, default))
+error: a Number has no field 'x'
+error: a str has no properties (it is plain text): use len(x) for its length, or String(x).length
+true 4 2
+[364, 13, 20, 2, "abcx"]
+true true true 3
+4 5 rex! 20 6
+equal dogs 8
+four legs 9
+error: unsupported operand types for '+': Dog and Number
+error: unsupported operand types for '<': Dog and Dog
+error: the object has no key 0 (check with has() first, or use get(object, key, default))
+13
+error: Needs() takes 1 argument but got 0
+error: Needs() takes 1 argument but got 0
+error: no Fails today
+error: no Fails today
+error: no Fails today
+true false 14
+101 2 false 3
+[5, 15, [5, [1, 2], "s"], "s-5", 2, 3, 15, 5, 6, 7, 5, 15, "ss"]
+[0, [0], [0, [0]]]
+[11, 11, 11, 25, 26, 27]
+5 Dog {legs: 4, name: "rex"} 9 19
+error: 'pa' is in use: it was passed with & to a call that has not returned yet
+error: undefined variable 'never_made'
+error: undefined variable 'never_made'
+16 6 6
+error: this Number[] can only hold Number values, not a str
+error: this Number[] can only hold Number values, not a str
+[6, 6, 6]
+[6, "s", 7, "s", 8, "s", [1, 2], 1] true
+1 1 pz {q: 9}

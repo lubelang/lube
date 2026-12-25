@@ -298,7 +298,7 @@ static LubeValue like(LubeVM *vm, const char *fname, int argc, const LubeValue *
     }
     Array *r;
     LubeValue v = arr_new(vm, dtype, a->ndim, a->shape, &r, value == 0);
-    if (value != 0) fill_with(r, value);
+    if (r && value != 0) fill_with(r, value);
     lube->release(keep);
     return v;
 }
@@ -362,6 +362,7 @@ static LubeValue spaced(LubeVM *vm, const char *fname, int argc, const LubeValue
     int64_t n = (int64_t)num;
     Array *r;
     LubeValue v = arr_new(vm, ARR_F64, 1, &n, &r, 0);
+    if (!r) return v;  /* LCOV_EXCL_LINE: out of memory */
     double div = endpoint ? (double)(n - 1) : (double)n, step = div > 0 ? (b - a) / div : 0;
     double *d = (double *)r->data;
     for (int64_t i = 0; i < n; i++) d[i] = a + (double)i * step;
@@ -384,20 +385,25 @@ FN(f_eye) {
     }
     double v[3] = {0, -1, 0};
     for (int i = 0; i < n && i < 3; i++) {
-        if (lube->kind(argv[i]) != LUBE_NUMBER || lube->number(argv[i]) != floor(lube->number(argv[i])))
+        double d = lube->number(argv[i]);
+        if (lube->kind(argv[i]) != LUBE_NUMBER || !isfinite(d) || d != floor(d))
             return lube->error(vm, "eye(): n, m and k are whole Numbers");
-        v[i] = lube->number(argv[i]);
+        v[i] = d;
     }
     if (n > 3 || n < 1) return lube->error(vm, "eye() takes n, m and k (and a dtype)");
     if (v[1] < 0) v[1] = v[0];
     if (v[0] < 0 || v[1] < 0) return lube->error(vm, "eye(): sizes are 0 or more");
+    if (v[0] > (double)MAX_ELEMENTS || v[1] > (double)MAX_ELEMENTS) return lube->error(vm, "that Array would be too big");
     int64_t shape[2] = {(int64_t)v[0], (int64_t)v[1]};
     Array *a;
     LubeValue r = arr_new(vm, dtype, 2, shape, &a, 1);
     if (!a) return r;
-    for (int64_t i = 0; i < shape[0]; i++) {
-        int64_t j = i + (int64_t)v[2];
-        if (j >= 0 && j < shape[1]) store(a->data + (i * shape[1] + j) * ITEMSIZE[dtype], dtype, 1);
+    if (v[2] < (double)shape[1] && v[2] > -(double)shape[0]) {
+        int64_t k = (int64_t)v[2];
+        for (int64_t i = 0; i < shape[0]; i++) {
+            int64_t j = i + k;
+            if (j >= 0 && j < shape[1]) store(a->data + (i * shape[1] + j) * ITEMSIZE[dtype], dtype, 1);
+        }
     }
     return r;
 }
@@ -412,31 +418,40 @@ FN(f_identity) {
 FN(f_diag) {
     ARRAY_ARG(a, keep, 0);
     double kd = argc > 1 ? lube->number(argv[1]) : 0;
-    if (argc > 1 && (lube->kind(argv[1]) != LUBE_NUMBER || kd != floor(kd))) {
+    if (argc > 1 && (lube->kind(argv[1]) != LUBE_NUMBER || !isfinite(kd) || kd != floor(kd))) {
         lube->release(keep);
         return lube->error(vm, "diag(): k must be a whole Number");
     }
-    int64_t k = (int64_t)kd;
     LubeValue r;
     if (a->ndim == 1) {
+        if (fabs(kd) > (double)MAX_ELEMENTS) {
+            lube->release(keep);
+            return lube->error(vm, "that Array would be too big");
+        }
+        int64_t k = (int64_t)kd;
         int64_t n = a->shape[0] + (k < 0 ? -k : k), shape[2] = {n, n};
         Array *m;
         r = arr_new(vm, a->dtype, 2, shape, &m, 1);
-        for (int64_t i = 0; i < a->shape[0]; i++) {
-            int64_t row = k >= 0 ? i : i - k, col = k >= 0 ? i + k : i;
-            memcpy(m->data + (row * n + col) * ITEMSIZE[a->dtype], a->data + i * a->strides[0] * ITEMSIZE[a->dtype],
-                   (size_t)ITEMSIZE[a->dtype]);
+        if (m) {
+            for (int64_t i = 0; i < a->shape[0]; i++) {
+                int64_t row = k >= 0 ? i : i - k, col = k >= 0 ? i + k : i;
+                memcpy(m->data + (row * n + col) * ITEMSIZE[a->dtype], a->data + i * a->strides[0] * ITEMSIZE[a->dtype],
+                       (size_t)ITEMSIZE[a->dtype]);
+            }
         }
     } else if (a->ndim == 2) {
+        int64_t k = (kd >= (double)a->shape[1] || kd <= -(double)a->shape[0]) ? a->shape[1] : (int64_t)kd;
         int64_t r0 = k >= 0 ? 0 : -k, c0 = k >= 0 ? k : 0;
         int64_t len = a->shape[0] - r0 < a->shape[1] - c0 ? a->shape[0] - r0 : a->shape[1] - c0;
         if (len < 0) len = 0;
         Array *d;
         r = arr_new(vm, a->dtype, 1, &len, &d, 0);
-        for (int64_t i = 0; i < len; i++)
-            memcpy(d->data + i * ITEMSIZE[a->dtype],
-                   a->data + ((r0 + i) * a->strides[0] + (c0 + i) * a->strides[1]) * ITEMSIZE[a->dtype],
-                   (size_t)ITEMSIZE[a->dtype]);
+        if (d) {
+            for (int64_t i = 0; i < len; i++)
+                memcpy(d->data + i * ITEMSIZE[a->dtype],
+                       a->data + ((r0 + i) * a->strides[0] + (c0 + i) * a->strides[1]) * ITEMSIZE[a->dtype],
+                       (size_t)ITEMSIZE[a->dtype]);
+        }
     } else {
         r = lube->error(vm, "diag() takes an Array of 1 or 2 dimensions");
     }
@@ -484,6 +499,7 @@ static LubeValue reshaped(LubeVM *vm, LubeValue av, int nd, const int64_t *shape
             if (free_at >= 0) return lube->error(vm, "reshape(): only one axis can be -1");
             free_at = d;
         } else {
+            if (shape[d] > 0 && known > MAX_ELEMENTS / shape[d]) return lube->error(vm, "that Array would be too big");
             known *= shape[d];
         }
     }
@@ -530,16 +546,18 @@ static LubeValue reshape_call(LubeVM *vm, const char *fname, LubeValue av, int a
         if (lube->list_len(l) > ARR_MAXDIM) return lube->error(vm, "%s(): at most %d dimensions", fname, ARR_MAXDIM);
         for (size_t i = 0; i < lube->list_len(l); i++) {
             LubeValue x = lube->list_get(l, i);
-            if (lube->kind(x) != LUBE_NUMBER || lube->number(x) != floor(lube->number(x)) || lube->number(x) < -1)
+            double d = lube->number(x);
+            if (lube->kind(x) != LUBE_NUMBER || !isfinite(d) || d != floor(d) || d < -1 || d > (double)MAX_ELEMENTS)
                 return lube->error(vm, "%s(): a shape is whole numbers (one may be -1)", fname);
-            shape[nd++] = (int64_t)lube->number(x);
+            shape[nd++] = (int64_t)d;
         }
     } else {
         if (argc - from > ARR_MAXDIM) return lube->error(vm, "%s(): at most %d dimensions", fname, ARR_MAXDIM);
         for (int i = from; i < argc; i++) {
-            if (lube->kind(argv[i]) != LUBE_NUMBER || lube->number(argv[i]) != floor(lube->number(argv[i])) || lube->number(argv[i]) < -1)
+            double d = lube->number(argv[i]);
+            if (lube->kind(argv[i]) != LUBE_NUMBER || !isfinite(d) || d != floor(d) || d < -1 || d > (double)MAX_ELEMENTS)
                 return lube->error(vm, "%s(): a shape is whole numbers (one may be -1)", fname);
-            shape[nd++] = (int64_t)lube->number(argv[i]);
+            shape[nd++] = (int64_t)d;
         }
     }
     return reshaped(vm, av, nd, shape);
@@ -700,6 +718,10 @@ FN(f_broadcast_to) {
         lube->release(keep);
         return e;
     }
+    if (shape_size(nd, shape) < 0) {
+        lube->release(keep);
+        return lube->error(vm, "that Array would be too big");
+    }
     Array *v;
     LubeValue r = arr_view(vm, a, &v);
     broadcast_strides(a, nd, shape, v->strides);
@@ -757,15 +779,20 @@ static LubeValue joined(LubeVM *vm, const char *fname, LubeValue list, int axis_
         }
         first.ndim++;
     }
-    int nd = first.ndim, axis = axis_given ? (int)axis_d : 0;
-    if (axis_d != floor(axis_d) || axis < -nd || axis >= nd) {
+    int nd = first.ndim;
+    if (axis_given && (!isfinite(axis_d) || axis_d != floor(axis_d) || axis_d < -nd || axis_d >= nd)) {
         r = lube->error(vm, "%s(): no axis %g for Arrays of %d dimensions", fname, axis_d, nd);
         goto out;
     }
+    int axis = axis_given ? (int)axis_d : 0;
     if (axis < 0) axis += nd;
     int64_t shape[ARR_MAXDIM], total = 0;
     for (size_t i = 0; i < n; i++) {
         Array p = *parts[i];
+        if (p.ndim != nd - stack) {
+            r = lube->error(vm, "%s(): the Arrays have different numbers of dimensions", fname);
+            goto out;
+        }
         if (stack) {  /* (the view with the new axis) */
             for (int d = p.ndim; d > axis; d--) {
                 p.shape[d] = p.shape[d - 1];
@@ -775,21 +802,22 @@ static LubeValue joined(LubeVM *vm, const char *fname, LubeValue list, int axis_
             p.strides[axis] = 0;
             p.ndim++;
         }
-        if (p.ndim != nd) {
-            r = lube->error(vm, "%s(): the Arrays have different numbers of dimensions", fname);
-            goto out;
-        }
         for (int d = 0; d < nd; d++)
             if (d != axis && p.shape[d] != (i ? shape[d] : p.shape[d])) {
                 r = lube->error(vm, "%s(): the Arrays' shapes differ along axis %d", fname, d);
                 goto out;
             }
         if (!i) memcpy(shape, p.shape, sizeof(int64_t) * (size_t)nd);
+        if (p.shape[axis] > MAX_ELEMENTS - total) {
+            r = lube->error(vm, "that Array would be too big");
+            goto out;
+        }
         total += p.shape[axis];
     }
     shape[axis] = total;
     Array *dst;
     r = arr_new(vm, dtype, nd, shape, &dst, 0);
+    if (!dst) goto out;
     int64_t at = 0;
     for (size_t i = 0; i < n; i++) {
         Array p = *parts[i];
@@ -865,6 +893,10 @@ FN(f_tile) {
         s2[d] = ad >= 0 ? a->shape[ad] : 1;
         st[d] = ad >= 0 ? a->strides[ad] : 0;
         r2[d] = rd >= 0 ? reps[rd] : 1;
+        if (r2[d] > 0 && s2[d] > MAX_ELEMENTS / r2[d]) {
+            lube->release(keep);
+            return lube->error(vm, "that Array would be too big");
+        }
         shape[d] = s2[d] * r2[d];
     }
     Array *dst;
@@ -894,7 +926,7 @@ FN(f_tile) {
 FN(f_repeat) {
     ARRAY_ARG(a, keep, 0);
     double n = lube->number(argv[1]);
-    if (lube->kind(argv[1]) != LUBE_NUMBER || n < 0 || n != floor(n)) {
+    if (lube->kind(argv[1]) != LUBE_NUMBER || !isfinite(n) || n < 0 || n != floor(n)) {
         lube->release(keep);
         return lube->error(vm, "repeat(): the count must be a whole Number, 0 or more");
     }
@@ -912,6 +944,11 @@ FN(f_repeat) {
         axis = 0;
     }
     Array *s = arr_of(src);
+    if (n > (double)MAX_ELEMENTS || (n > 0 && s->shape[axis] > MAX_ELEMENTS / (int64_t)n)) {
+        lube->release(src);
+        lube->release(keep);
+        return lube->error(vm, "that Array would be too big");
+    }
     int64_t shape[ARR_MAXDIM];
     memcpy(shape, s->shape, sizeof(int64_t) * (size_t)s->ndim);
     shape[axis] *= (int64_t)n;
@@ -1231,21 +1268,23 @@ FN(f_where) {
     } else {
         Array *dst;
         r = arr_new(vm, dtype, nd, shape, &dst, 0);
-        LoopSpec s;
-        s.nd = nd;
-        for (int d = 0; d < nd; d++) {
-            s.shape[d] = shape[d];
-            s.st[0][d] = dst->strides[d];
+        if (dst) {
+            LoopSpec s;
+            s.nd = nd;
+            for (int d = 0; d < nd; d++) {
+                s.shape[d] = shape[d];
+                s.st[0][d] = dst->strides[d];
+            }
+            broadcast_strides(cb, nd, shape, s.st[1]);
+            broadcast_strides(x, nd, shape, s.st[2]);
+            broadcast_strides(y, nd, shape, s.st[3]);
+            unsigned char *base[4] = {dst->data, cb->data, x->data, y->data};
+            int size[4] = {ITEMSIZE[dtype], 1, ITEMSIZE[dtype], ITEMSIZE[dtype]};
+            Loop L;
+            loop_make(&L, &s, 4, base, size);
+            WhereCtx w = {dtype};
+            if (dst->size) loop_go(&L, where_run, &w, 1);
         }
-        broadcast_strides(cb, nd, shape, s.st[1]);
-        broadcast_strides(x, nd, shape, s.st[2]);
-        broadcast_strides(y, nd, shape, s.st[3]);
-        unsigned char *base[4] = {dst->data, cb->data, x->data, y->data};
-        int size[4] = {ITEMSIZE[dtype], 1, ITEMSIZE[dtype], ITEMSIZE[dtype]};
-        Loop L;
-        loop_make(&L, &s, 4, base, size);
-        WhereCtx w = {dtype};
-        if (dst->size) loop_go(&L, where_run, &w, 1);
     }
     lube->release(kx);
     lube->release(ky);
@@ -1278,32 +1317,34 @@ static LubeValue close_to(LubeVM *vm, int argc, const LubeValue *argv) {
     } else {
         Array *dst;
         r = arr_new(vm, ARR_BOOL, nd, shape, &dst, 0);
-        Array av = *a, bv = *b;
-        broadcast_strides(a, nd, shape, av.strides);
-        broadcast_strides(b, nd, shape, bv.strides);
-        av.ndim = bv.ndim = nd;
-        memcpy(av.shape, shape, sizeof(int64_t) * (size_t)nd);
-        memcpy(bv.shape, shape, sizeof(int64_t) * (size_t)nd);
-        int flat_a = is_contiguous(&av), flat_b = is_contiguous(&bv), one_b = 1;
-        for (int d = 0; d < nd; d++) one_b &= bv.strides[d] == 0;
-        if (flat_a && (flat_b || one_b)) {  /* (in a row, against a row or one Number: directly) */
-            const double *A = (const double *)av.data, *B = (const double *)bv.data;
-            int64_t sb = one_b ? 0 : 1;
-            for (int64_t i = 0; i < dst->size; i++) {
-                double x = A[i], y = B[i * sb];
-                int c = x == y || fabs(x - y) <= atol + rtol * fabs(y);
-                if (x != x || y != y) c = equal_nan && x != x && y != y;
-                dst->data[i] = (unsigned char)c;
+        if (dst) {
+            Array av = *a, bv = *b;
+            broadcast_strides(a, nd, shape, av.strides);
+            broadcast_strides(b, nd, shape, bv.strides);
+            av.ndim = bv.ndim = nd;
+            memcpy(av.shape, shape, sizeof(int64_t) * (size_t)nd);
+            memcpy(bv.shape, shape, sizeof(int64_t) * (size_t)nd);
+            int flat_a = is_contiguous(&av), flat_b = is_contiguous(&bv), one_b = 1;
+            for (int d = 0; d < nd; d++) one_b &= bv.strides[d] == 0;
+            if (flat_a && (flat_b || one_b)) {  /* (in a row, against a row or one Number: directly) */
+                const double *A = (const double *)av.data, *B = (const double *)bv.data;
+                int64_t sb = one_b ? 0 : 1;
+                for (int64_t i = 0; i < dst->size; i++) {
+                    double x = A[i], y = B[i * sb];
+                    int c = x == y || fabs(x - y) <= atol + rtol * fabs(y);
+                    if (x != x || y != y) c = equal_nan && x != x && y != y;
+                    dst->data[i] = (unsigned char)c;
+                }
+            } else {
+                for (int64_t i = 0; i < dst->size; i++) {
+                    double x = *(const double *)elem_at(&av, i), y = *(const double *)elem_at(&bv, i);
+                    int c = x == y || fabs(x - y) <= atol + rtol * fabs(y);
+                    if (x != x || y != y) c = equal_nan && x != x && y != y;
+                    dst->data[i] = (unsigned char)c;
+                }
             }
-        } else {
-            for (int64_t i = 0; i < dst->size; i++) {
-                double x = *(const double *)elem_at(&av, i), y = *(const double *)elem_at(&bv, i);
-                int c = x == y || fabs(x - y) <= atol + rtol * fabs(y);
-                if (x != x || y != y) c = equal_nan && x != x && y != y;
-                dst->data[i] = (unsigned char)c;
-            }
+            if (!oa.a && !ob.a) r = scalar_out(r);
         }
-        if (!oa.a && !ob.a) r = scalar_out(r);
     }
     lube->release(ka);
     lube->release(kb);
@@ -1845,9 +1886,9 @@ static LubeValue quantiles(LubeVM *vm, const char *fname, LubeValue av, LubeValu
     int nd = 0;
     for (int d = 0; d < q->ndim; d++) shape[nd++] = q->shape[d];
     for (int d = 0; d < rows->ndim - 1; d++) shape[nd++] = rows->shape[d];
-    Array *dst;
+    Array *dst = NULL;
     LubeValue r = nd > ARR_MAXDIM ? lube->error(vm, "%s(): too many dimensions", fname) : arr_new(vm, ARR_F64, nd, shape, &dst, 0);
-    if (nd <= ARR_MAXDIM) {
+    if (dst) {
         int64_t nq = q->size;
         double *qs = (double *)malloc(sizeof(double) * (size_t)(nq + 1));
         int64_t *pos = (int64_t *)malloc(sizeof(int64_t) * (size_t)(2 * nq + 1)), npos = 0;
@@ -1916,7 +1957,7 @@ FN(f_unique) {
         if (key[i] == 0x7fffffffffffffffull && IS_FLOAT(a->dtype)) key[i] = 0x8000000000000000ull;
         idx[i] = i;
     }
-    radix_sort(key, idx, n, key + n, idx + n);  /* (stable: equal ones in the order they came) */
+    if (n > 1) radix_sort(key, idx, n, key + n, idx + n);  /* (stable: equal ones in the order they came) */
     int64_t groups = 0;
     for (int64_t i = 0; i < n; i++)  /* tmp[g]: where group g starts in idx */
         if (i == 0 || key[i] != key[i - 1]) tmp[groups++] = i;
@@ -2022,7 +2063,12 @@ FN(f_bincount) {
         lube->release(keep);
         return lube->error(vm, "bincount() needs an Array of 1 dimension");
     }
-    int64_t len = (int64_t)opt_num(vm, opts, "minlength", 0);
+    double md = opt_num(vm, opts, "minlength", 0);
+    if (!isfinite(md) || md < 0 || md != floor(md) || md > (double)MAX_ELEMENTS) {
+        lube->release(keep);
+        return lube->error(vm, "bincount(): minlength must be a whole number, 0 or more");
+    }
+    int64_t len = (int64_t)md;
     int ints = x->dtype == ARR_I64 && is_contiguous(x);  /* (whole numbers in a row: checked and counted directly) */
     if (ints) {
         const int64_t *X = (const int64_t *)x->data;
@@ -2031,12 +2077,12 @@ FN(f_bincount) {
             top = X[i] > top ? X[i] : top;
             low = X[i] < low ? X[i] : low;
         }
-        ints = low >= 0 && top <= MAX_ELEMENTS;
+        ints = low >= 0 && top < MAX_ELEMENTS;
         if (ints && top + 1 > len) len = top + 1;
     }
     for (int64_t i = 0; i < x->size && !ints; i++) {
         double d = load(elem_at(x, i), x->dtype);
-        if (d < 0 || d != floor(d) || d > (double)MAX_ELEMENTS) {
+        if (!isfinite(d) || d < 0 || d != floor(d) || d >= (double)MAX_ELEMENTS) {
             lube->release(keep);
             return lube->error(vm, "bincount() counts whole numbers, 0 or more");
         }
@@ -2056,6 +2102,11 @@ FN(f_bincount) {
     }
     Array *dst;
     LubeValue r = arr_new(vm, wa ? ARR_F64 : ARR_I64, 1, &len, &dst, 1);
+    if (!dst) {  /* LCOV_EXCL_START: out of memory */
+        lube->release(kw);
+        lube->release(keep);
+        return r;
+    }  /* LCOV_EXCL_STOP */
     if (ints && !wa) {
         const int64_t *X = (const int64_t *)x->data;
         int64_t *D = (int64_t *)dst->data;
@@ -2404,7 +2455,8 @@ FN(f_randint) {
     int nums = argc > 1 && lube->kind(argv[1]) == LUBE_NUMBER ? 2 : 1;
     if (!number_args(vm, FNAME, nums, argv, nums, v, &err)) return err;
     double lo = nums == 2 ? v[0] : 0, hi = nums == 2 ? v[1] : v[0];
-    if (lo != floor(lo) || hi != floor(hi) || !(hi > lo) || hi - lo > 1.8e19)
+    if (!isfinite(lo) || !isfinite(hi) || lo != floor(lo) || hi != floor(hi) || !(hi > lo) ||
+        lo < -9223372036854775808.0 || hi > 9223372036854774784.0)
         return lube->error(vm, "randint(): low must be less than high, both whole numbers");
     int64_t shape[ARR_MAXDIM];
     int nd = size_arg(vm, FNAME, argc, argv, nums, shape, &err);
@@ -2412,9 +2464,10 @@ FN(f_randint) {
     Array *r;
     LubeValue rv = nd < 0 ? scalar_array(vm, 0, ARR_I64, &r) : arr_new(vm, ARR_I64, nd, shape, &r, 0);
     if (!r) return rv;
-    uint64_t range = (uint64_t)(hi - lo - 1);
+    uint64_t base = (uint64_t)(int64_t)lo;
+    uint64_t range = (uint64_t)((int64_t)hi - 1) - base;
     rng_lock_on();
-    for (int64_t i = 0; i < r->size; i++) ((int64_t *)r->data)[i] = (int64_t)lo + (int64_t)next_below(range);
+    for (int64_t i = 0; i < r->size; i++) ((int64_t *)r->data)[i] = (int64_t)(base + next_below(range));
     rng_lock_off();
     return nd < 0 ? scalar_out(rv) : rv;
 }
@@ -2445,6 +2498,7 @@ FN(f_permutation) {
         if (n < 0 || n != floor(n) || n > (double)MAX_ELEMENTS) return lube->error(vm, "permutation() of a whole number, 0 or more");
         int64_t len = (int64_t)n;
         r = arr_new(vm, ARR_I64, 1, &len, &c, 0);
+        if (!c) return r;  /* LCOV_EXCL_LINE: out of memory */
         for (int64_t i = 0; i < len; i++) ((int64_t *)c->data)[i] = i;
     } else {
         LubeValue keep;
@@ -2456,6 +2510,7 @@ FN(f_permutation) {
         }
         r = arr_copy(vm, a, -1, &c);
         lube->release(keep);
+        if (!c) return r;  /* LCOV_EXCL_LINE: out of memory */
     }
     if (c->ndim && c->shape[0] > 1) shuffle_rows(c->data, c->shape[0], (size_t)(c->size / c->shape[0]) * (size_t)ITEMSIZE[c->dtype]);
     return r;
@@ -2468,7 +2523,8 @@ FN(f_choice) {
     Array *a = NULL;
     if (lube->kind(argv[0]) == LUBE_NUMBER) {
         double n = lube->number(argv[0]);
-        if (n < 0 || n != floor(n)) return lube->error(vm, "choice() picks from 0..n-1, n a whole number");
+        if (!isfinite(n) || n < 0 || n != floor(n) || n > (double)MAX_ELEMENTS)
+            return lube->error(vm, "choice() picks from 0..n-1, n a whole number");
         pop = (int64_t)n;
     } else {
         lube->release(keep);
@@ -2494,12 +2550,19 @@ FN(f_choice) {
     int replace = opt_bool(vm, opts, "replace", 1);
     LubeValue pv, kp = lube->retain(lube->nothing());
     Array *p = NULL;
+    int64_t nonzero = 0;
     if (option(vm, opts, "p", &pv)) {
         lube->release(kp);
         p = array_arg(vm, FNAME, pv, 1, &kp);
+        int bad_p = !p || p->ndim != 1 || p->size != pop;
         double total = 0;
-        for (int64_t i = 0; p && i < p->size; i++) total += load(elem_at(p, i), p->dtype);
-        if (!p || p->ndim != 1 || p->size != pop || fabs(total - 1) > 1e-8) {
+        for (int64_t i = 0; !bad_p && i < p->size; i++) {
+            double v = load(elem_at(p, i), p->dtype);
+            if (!(v >= 0) || !isfinite(v)) bad_p = 1;
+            if (v > 0) nonzero++;
+            total += v;
+        }
+        if (bad_p || !(fabs(total - 1) <= 1e-8)) {
             lube->release(keep);
             if (!p) return kp;
             lube->release(kp);
@@ -2507,7 +2570,12 @@ FN(f_choice) {
         }
     }
     int64_t count = nd < 0 ? 1 : shape_size(nd, shape);
-    if (pop == 0 || (!replace && count > pop)) {
+    if (count < 0) {
+        lube->release(keep);
+        lube->release(kp);
+        return lube->error(vm, "that Array would be too big");
+    }
+    if (pop == 0 || (!replace && count > (p ? nonzero : pop))) {
         lube->release(keep);
         lube->release(kp);
         return lube->error(vm, pop == 0 ? "choice() from nothing" : "choice(): cannot take more than there are without replacing");
@@ -2524,14 +2592,18 @@ FN(f_choice) {
         while (found < count) {  /* (as numpy: draw, then drop what was found, until there are enough) */
             int64_t want = replace ? count : count - found;
             double total = 0;
-            for (int64_t i = 0; i < pop; i++) cdf[i] = total += w[i];
-            for (int64_t i = 0; i < pop; i++) cdf[i] /= total;
+            int64_t last = 0;
+            for (int64_t i = 0; i < pop; i++) {
+                if (w[i] > 0) last = i;
+                cdf[i] = total += w[i];
+            }
+            for (int64_t i = 0; i < pop; i++) cdf[i] = i >= last ? 1.0 : cdf[i] / total;
             int64_t *fresh = picks + count, nfresh = 0;
             double *u = (double *)malloc(sizeof(double) * (size_t)want);
             if (!u) abort();  /* LCOV_EXCL_LINE: out of memory */
             for (int64_t k = 0; k < want; k++) u[k] = next_double();
             for (int64_t k = 0; k < want; k++) {
-                int64_t lo = 0, hi = pop;  /* searchsorted, side right */
+                int64_t lo = 0, hi = last;  /* searchsorted, side right */
                 while (lo < hi) {
                     int64_t mid = (lo + hi) / 2;
                     if (cdf[mid] <= u[k]) lo = mid + 1;
@@ -2695,8 +2767,8 @@ static LubeValue export_save_st(LubeVM *vm, const char *path, LubeValue obj) { r
 FN(f_blas) {
     (void)argc;
     (void)argv;
-    if (!blas_tried) blas_open();
-    const char *name = blas_off || !blas_dgemm ? "none" : blas_name;
+    if (!LOAD(blas_tried)) blas_open();
+    const char *name = LOAD(blas_off) || !blas_dgemm ? "none" : blas_name;
     return lube->new_str(vm, name, strlen(name));
 }
 
@@ -2705,7 +2777,7 @@ FN(f_use_blas) {
     (void)argc;
     if (lube->kind(argv[0]) != LUBE_BOOL) return lube->error(vm, "use_blas() takes true or false");
     lube->lock_acquire(blas_lock);
-    blas_off = !lube->truthy(argv[0]);
+    STORE(blas_off, !lube->truthy(argv[0]));
     lube->lock_release(blas_lock);
     return lube->nothing();
 }
@@ -2909,13 +2981,7 @@ static LubeValue export_contiguous(LubeVM *vm, LubeValue x, int dtype) {
 
 static LubeValue export_binary(LubeVM *vm, int op, LubeValue a, LubeValue b) { return bin_op(vm, op, a, b, 0, NULL); }
 
-static void export_own(Array *a) {
-    arr_own(a);
-    if (!is_contiguous(a)) {  /* (its own, but a view: made contiguous) */
-        a->buf->refs++;
-        arr_own(a);
-    }
-}
+static void export_own(Array *a) { arr_own_ex(a, 1); }
 
 static void export_fill_random(void *data, int dtype, int64_t n, int normal, double a, double b) {
     rng_lock_on();

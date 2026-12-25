@@ -9,7 +9,7 @@ fn class_if(yes, name) {
 }
 
 fn Item(id, text, remove) component {  // one item, with its own state and handlers
-  var done = false
+  mut done = false
   fn toggle(checked) { done = checked }
   fn state() => {id: id, text: text, done: done}
   return li({key: id, class: class_if(done, "done")},
@@ -18,11 +18,11 @@ fn Item(id, text, remove) component {  // one item, with its own state and handl
 }
 
 fn Todos() component {
-  var items = []
-  var query = ""
-  var next = 1
+  mut items = []
+  mut query = ""
+  mut next = 1
   fn add(fields) {
-    let text = trim(fields.text)
+    imut text = trim(fields.text)
     if text != "" {
       items.push(Item(next, text, remove))
       next += 1
@@ -32,8 +32,8 @@ fn Todos() component {
   fn search(text) { query = text }
   fn clear_done() { items = items.filter(fn(it) => not it.state().done) }
   on leave { print("a page left, with", len(items), "items") }
-  let shown = items.filter(fn(it) => contains(lower(it.state().text), lower(query)))
-  let left = len(items.filter(fn(it) => not it.state().done))
+  imut shown = items.filter(fn(it) => contains(lower(it.state().text), lower(query)))
+  imut left = len(items.filter(fn(it) => not it.state().done))
   return main(
     h1("To do"),
     form({onsubmit: add}, field({name: "text", placeholder: "What needs doing?", autocomplete: "off"}), button("Add")),
@@ -43,9 +43,9 @@ fn Todos() component {
   )
 }
 
-let app = App()  // App({host: "0.0.0.0"}) to be reached from other machines
+imut app = App()  // App({host: "0.0.0.0"}) to be reached from other machines
 app.page("/", fn(req) => Todos(), {title: "To do", styles: ["/assets/app.css"]})
 app.static("/assets", "examples/web/public")  // (run from Lube's folder)
-var port = 8080
+mut port = 8080
 if len(args) > 0 { port = num(args[0]) }  // (lube examples/web/todo.lube 3000: another port; 0, any free one)
 app.serve(port)

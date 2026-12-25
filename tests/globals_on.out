@@ -1,0 +1,74 @@
+score 2 -> 3
+score 3 -> 10
+score 10 -> 11
+score 11 -> 12
+score 12 -> 14
+score 14 -> 19
+grid [[1, 0], [0, 0]] -> [[1, 2], [0, 0]]
+grid [[1, 2], [0, 0]] -> [[1, 2], [3, 4]]
+grid [[1, 2], [3, 4]] -> [[1, 2], [3, 5]]
+log 1 -> 2
+log 2 -> 3
+log 3 -> 4
+log 4 -> 5
+hp 10 -> 7
+hp 7 -> 19
+19 [[1, 2], [3, 5]] ["start", "a", "b 5", "c", "d"] {hp: 19, name: "bob"}
+score 19 -> 77
+score 77 -> 78
+score 78 -> 79
+grid [[1, 2], [3, 5]] -> [[5, 2], [3, 5]]
+log 5 -> 5
+77 78 78 79 5 begin
+score 79 -> 19
+grid [[5, 2], [3, 5]] -> [[1, 2], [3, 5]]
+log 5 -> 5
+score 19 -> 500
+score 19 -> 1
+score is 1
+score 1 -> 500
+score 1 -> 501
+score is 501
+log 5 -> 6
+log 5 -> 6
+["first", "a", "b 5", "c", "d", "grown"]
+error: 'score' is a Number, so it cannot hold a str: a mut keeps the type it starts with
+error: 'score' is a Number, so it cannot hold a str: a mut keeps the type it starts with
+error: list index 5 is out of range (length 2)
+error: this str[] can only hold str values, not a Number
+error: division by zero
+error: division by zero
+501 [[1, 2], [3, 5]] ["first", "a", "b 5", "c", "d", "grown"]
+error: too high: 3
+error: too high: 4
+4
+late 3 -> 4
+late 4 -> 5
+late 5 -> 0
+looped 0 -> 1
+2
+45 22
+1
+error: 'lent' is in use: it was passed with & to a call that has not returned yet
+error: 'lent' is in use: it was passed with & to a call that has not returned yet
+error: 'lent' is in use: it was passed with & to a call that has not returned yet
+error: 'lent' is in use: it was passed with & to a call that has not returned yet
+error: 'lent' is in use: it was passed with & to a call that has not returned yet
+error: 'lent' is in use: it was passed with & to a call that has not returned yet
+error: 'lent' is in use: it was passed with & to a call that has not returned yet
+error: 'num' is in use: it was passed with & to a call that has not returned yet
+error: 'num' is in use: it was passed with & to a call that has not returned yet
+error: 'num' is in use: it was passed with & to a call that has not returned yet
+error: 'num' is in use: it was passed with & to a call that has not returned yet
+[1, 2, 4] 11
+52 51
+error: unsupported operand types for '+': List and Number
+[1, 1] 2
+error: 'thing' is a List, so it cannot hold a Number: a mut keeps the type it starts with
+error: cannot change 'thing': it is a class
+error: cannot change 'thing': it is a class
+error: unsupported operand types for '+': thing and Number
+error: cannot change 'thing': it is a class
+7
+3
+13 13

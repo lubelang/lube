@@ -8,26 +8,26 @@ fn show(f) {
 }
 
 // ---------- xs.push(v) ----------
-var G = 5
+mut G = 5
 fn two() => 2
 class Stack {
-  var items = []
+  mut items = []
   fn push(x) {
     this.items = this.items + [x * 2]
     return len(this.items)
   }
 }
 fn pushes() {
-  var xs = []
+  mut xs = []
   for i in 0..4 { xs.push(i) }
-  let k = 7
+  imut k = 7
   xs.push(xs[0] + 10)
   xs.push([k, -k])
   xs.push("s")
   xs.push(k > 3 and k < 9)
   xs.push(not (k > 3) or k == 7)
   xs.push({a: 1}.a)
-  xs.push(G)          // a global: the call
+  xs.push(G)          // a global: looked at before it is read (a class would be the call)
   xs.push(two())      // a call: the call
   xs.push(len(xs))
   xs.push(1, 2, 3)    // several: the call
@@ -35,90 +35,90 @@ fn pushes() {
 }
 print(pushes())
 fn shared() {
-  var a = [1]
-  let b = a
+  mut a = [1]
+  imut b = a
   a.push(2)
   return [a, b]
 }
 print(shared())
 fn itself() {
-  var a = [1]
+  mut a = [1]
   a.push(a)
   a.push(a[1])
   return a
 }
 print(itself())
 fn typed() {
-  var s = str["a"]
+  mut s = str["a"]
   s.push("b")
-  var n = Number[1]
+  mut n = Number[1]
   n.push(2)
   return [s, n]
 }
 print(typed())
 show(fn() {
-  var s = str["a"]
+  mut s = str["a"]
   s.push(1)
   return s
 })
 show(fn() {
-  var a = []
-  let y = a.push(1)
+  mut a = []
+  imut y = a.push(1)
   return y
 })
 show(fn() {
-  var a = []
+  mut a = []
   return a.push(1)
 })
 fn looped() {
-  var a = [1, 2]
+  mut a = [1, 2]
   for x in a { a.push(x * 10) }
   return a
 }
 print(looped())
 show(fn() {
-  let a = []
+  imut a = []
   a.push(1)
   return a
 })
 fn into_bytes() {
-  var b = Bytes([1])
+  mut b = Bytes([1])
   b.push(65)
   return b
 }
 print(into_bytes())
 fn stacked() {
-  var s = Stack()
-  let n = s.push(1)
+  mut s = Stack()
+  imut n = s.push(1)
   s.push(n)
   return s.items
 }
 print(stacked())
-fn by_param(var xs) {
+fn by_param(mut xs) {
   xs.push(1)
   return xs
 }
 fn by_ref(&xs) { xs.push(2) }
 fn params() {
-  var a = [0]
-  let b = by_param(a)
+  mut a = [0]
+  imut b = by_param(a)
   by_ref(&a)
   return [a, b]
 }
 print(params())
 show(fn() {
-  var n = 5
+  mut n = 5
   n.push(1)
   return n
 })
 show(fn() {
-  var s = "text"
+  mut s = "text"
   s.push("x")
   return s
 })
 fn watched() {
-  var xs = []
-  var seen = []
+  mut xs = []
+  mut seen = []
   on xs (old, new) { seen.push(len(new)) }
   xs.push(1)
   xs.push(2)
@@ -126,9 +126,9 @@ fn watched() {
 }
 print(watched())
 fn in_closure() {
-  var xs = [1]
-  let add = fn(v) {
-    var mine = xs
+  mut xs = [1]
+  imut add = fn(v) {
+    mut mine = xs
     mine.push(v)
     return mine
   }
@@ -136,19 +136,19 @@ fn in_closure() {
 }
 print(in_closure())
 show(fn() {
-  var xs = [1]
-  let add = fn(v) { xs.push(v) }
+  mut xs = [1]
+  imut add = fn(v) { xs.push(v) }
   add(2)
   return xs
 })
-var top = []
+mut top = []
 top.push(1)
 top.push(top[0] + 1)
 print(top)
 fn many() {
-  var xs = []
+  mut xs = []
   for i in 0..1000 { xs.push(i) }
-  var s = 0
+  mut s = 0
   for x in xs { s += x }
   return [len(xs), s]
 }
@@ -156,63 +156,63 @@ print(many())
 
 // ---------- push(&xs, v), and Bytes ----------
 fn pushed_by_name() {
-  var xs = []
+  mut xs = []
   for i in 0..3 { push(&xs, i * i) }
   push(&xs, xs[1] + 10)
   push(&xs, two())    // a call: the call
   push(&xs, G)
   push(&xs, 7, 8)
-  var o = {list: []}
+  mut o = {list: []}
   push(&o.list, 1)    // a field: the call
-  var b = Bytes()
+  mut b = Bytes()
   push(&b, 65)
   b.push(66)
   push(&b, "cd")
   b.push(Bytes([1, 2]))
-  let c = b
+  imut c = b
   push(&b, b[0])
   b.push(b)
-  var t = str["a"]
+  mut t = str["a"]
   push(&t, "b")
-  var shared = [1]
-  let before = shared
+  mut shared = [1]
+  imut before = shared
   push(&shared, shared)
   return [xs, o, b, c, t, shared, before]
 }
 print(pushed_by_name())
 show(fn() {
-  var b = Bytes()
+  mut b = Bytes()
   push(&b, 300)
   return b
 })
 show(fn() {
-  var b = Bytes()
+  mut b = Bytes()
   b.push(-1)
   return b
 })
 show(fn() {
-  var b = Bytes()
+  mut b = Bytes()
   b.push([1])
   return b
 })
 show(fn() {
-  var xs = []
-  let y = push(&xs, 1)
+  mut xs = []
+  imut y = push(&xs, 1)
   return y
 })
 show(fn() {
-  var t = str["a"]
+  mut t = str["a"]
   push(&t, 5)
   return t
 })
 show(fn() {
-  var n = 5
+  mut n = 5
   push(&n, 1)
   return n
 })
 fn watched_by_name() {
-  var xs = []
-  var seen = []
+  mut xs = []
+  mut seen = []
   on xs (old, new) { push(&seen, len(new)) }
   push(&xs, 1)
   push(&xs, 2)
@@ -220,8 +220,8 @@ fn watched_by_name() {
 }
 print(watched_by_name())
 fn pushed_in_loop() {
-  var b = Bytes()
-  var xs = []
+  mut b = Bytes()
+  mut xs = []
   for i in 0..600 {
     push(&b, i % 256)
     push(&xs, i)
@@ -234,11 +234,11 @@ print(top)
 
 // ---------- stores into Objects and Maps ----------
 class P {
-  var x = 0
-  var name = "p"
+  mut x = 0
+  mut name = "p"
 }
 fn stores() {
-  var o = {}
+  mut o = {}
   o.a = 1
   o["b"] = 2
   o[3] = "three"
@@ -255,15 +255,15 @@ fn stores() {
 }
 print(stores())
 fn counts() {
-  var c = {}
+  mut c = {}
   for w in ["x", "y", "x", "z", "x"] { c[w] = get(c, w, 0) + 1 }
-  var byn = {}
+  mut byn = {}
   for i in 0..20 { byn[i % 3] = get(byn, i % 3, 0) + i }
   return [c, byn]
 }
 print(counts())
 fn nested() {
-  var o = {in: {deep: 1, list: [1, 2]}}
+  mut o = {in: {deep: 1, list: [1, 2]}}
   o.in.deep = 2
   o.in.new = 3
   o.in.deep += 1
@@ -274,13 +274,13 @@ fn nested() {
 }
 print(nested())
 fn in_maps() {
-  var m = Map()
+  mut m = Map()
   m[1] = "one"
   m[[1, 2]] = "a list"
   m[true] = "yes"
   m["s"] = 1
   m["s"] += 1
-  var t = Map[str, Number]
+  mut t = Map[str, Number]
   t["a"] = 1
   t["a"] += 1
   t["b"] = 5
@@ -288,50 +288,50 @@ fn in_maps() {
 }
 print(in_maps())
 show(fn() {
-  var t = Map[str, Number]
+  mut t = Map[str, Number]
   t["a"] = "x"
   return t
 })
 show(fn() {
-  var t = Map[str, Number]
+  mut t = Map[str, Number]
   t[1] = 2
   return t
 })
 show(fn() {
-  var t = Map[str, str]
+  mut t = Map[str, str]
   t["a"] = "x"
   t["a"] += "y"
   t["a"] = 5
   return t
 })
 fn shared_object() {
-  var a = {x: 1}
-  let b = a
+  mut a = {x: 1}
+  imut b = a
   a.x = 2
   a.y = 3
-  var c = {in: {v: 1}}
-  let d = c.in
+  mut c = {in: {v: 1}}
+  imut d = c.in
   c.in.v = 2
   return [a, b, c, d]
 }
 print(shared_object())
 show(fn() {
-  var o = {}
+  mut o = {}
   o.zz += 1
   return o
 })
 show(fn() {
-  var o = {}
+  mut o = {}
   o.no.x = 1
   return o
 })
 show(fn() {
-  var o = {}
+  mut o = {}
   o[[1]] = 1
   return o
 })
 fn fields() {
-  var p = P()
+  mut p = P()
   p.x = 5
   p.x += 1
   p.name = "q"
@@ -340,33 +340,33 @@ fn fields() {
 }
 print(fields())
 show(fn() {
-  var p = P()
+  mut p = P()
   p.y = 1
   return p
 })
 show(fn() {
-  var p = P()
+  mut p = P()
   p.x = "text"
   return p
 })
-var gobj = {}
+mut gobj = {}
 gobj.a = 1
 gobj["b"] = gobj.a + 1
 gobj.a += 10
 print(gobj)
 fn keys_of_all_kinds() {
-  var m = {}
+  mut m = {}
   for i in 0..300 { m[i * 1024] = i }
   for i in 0..300 { m[-i] = i }
   for i in 0..300 { m[i + 0.5] = i }
   for i in 0..300 { m["k{i}"] = i }
-  var s = 0
+  mut s = 0
   for i in 0..300 { s += m[i * 1024] + m[-i] + m[i + 0.5] + m["k{i}"] }
-  var d = Map()
+  mut d = Map()
   for i in 0..2000 { d[i] = i }
   for i in 0..1000 { delete(&d, i * 2) }
   for i in 0..500 { d[i * 4] = -i }
-  var t = 0
+  mut t = 0
   for k, v in d { t += k + v }
   return [len(keys(m)), s, len(keys(d)), t, d[4], d[3], get(d, 2, "gone"), m[0], d[int32(8)], d[uint8(7)]]
 }
@@ -375,10 +375,10 @@ print({a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10}, {}, {a: {}}
 
 // ---------- == and != on text ----------
 fn texts() {
-  let a = "ab"
-  let b = "a" + "b"
-  let c = "abc"
-  var out = [a == b, a != b, a == "ab", "ab" == a, a != c, a == c, a == "ax", "" == "", a == 5, a != 5, 5 == a]
+  imut a = "ab"
+  imut b = "a" + "b"
+  imut c = "abc"
+  mut out = [a == b, a != b, a == "ab", "ab" == a, a != c, a == c, a == "ax", "" == "", a == 5, a != 5, 5 == a]
   out.push(a + "" == b + "")
   out.push(a + "" != c + "")
   out.push(String("ab") == a)
@@ -387,13 +387,13 @@ fn texts() {
   if a == b { out.push("same") }
   if a != b { out.push("never") }
   if a + "c" == c { out.push("joined") }
-  var n = 0
+  mut n = 0
   while c != "abcddd" and n < 5 {
     n += 1
   }
   out.push(n)
-  let words = ["w1", "w2", "w1"]
-  var hits = 0
+  imut words = ["w1", "w2", "w1"]
+  mut hits = 0
   for w in words {
     if w == "w1" { hits += 1 }
   }
@@ -404,9 +404,9 @@ print(texts())
 
 // ---------- a package's function ----------
 fn packaged() {
-  var out = []
+  mut out = []
   for i in 0..3 { out.push(math.sqrt(i * i)) }
-  let m = math
+  imut m = math
   out.push(m.floor(2.5))
   out.push(math.hypot(3, 4))
   out.push(math.pi > 3)
@@ -419,7 +419,7 @@ show(fn() => math.sqrt("x"))
 show(fn() => math.nope(1))
 show(fn() => math.pi(1))
 fn twice() {
-  var out = []
+  mut out = []
   for i in 0..2 {
     try { out.push(math.sqrt(-1)) } catch e { out.push(str(e)) }
   }
@@ -429,48 +429,48 @@ print(twice())
 
 // ---------- constructors ----------
 class Pt {
-  var x = 0
-  var y = 0
+  mut x = 0
+  mut y = 0
   constructor(x, y) {
     this.x = x
     this.y = y
   }
 }
 class Typed {
-  var n = 0
+  mut n = 0
   constructor(n: Number) { this.n = n }
 }
 class Defaults {
-  var a = 0
-  var b = 0
+  mut a = 0
+  mut b = 0
   constructor(a, b = 2) {
     this.a = a
     this.b = b
   }
 }
-class Bare { var a = 1 }
+class Bare { mut a = 1 }
 class Empty { constructor() {} }
 class Wide {
-  var a = 1
-  var b = 2
-  var c = 3
-  var d = 4
-  var e = 5
-  var f = 6
-  var g = 7
-  var h = 8
-  var i = 9
-  var j = 10
+  mut a = 1
+  mut b = 2
+  mut c = 3
+  mut d = 4
+  mut e = 5
+  mut f = 6
+  mut g = 7
+  mut h = 8
+  mut i = 9
+  mut j = 10
 }
 class Pt3 extends Pt {
-  var z = 0
+  mut z = 0
   constructor(x, y, z) {
     super(x, y)
     this.z = z
   }
 }
 class Deep {
-  var n = 0
+  mut n = 0
   constructor(n) {
     this.n = n
     if n > 0 { Deep(n - 1) }
@@ -487,12 +487,12 @@ show(fn() => Fails(7))
 show(fn() => Deep(50).n)
 show(fn() => Deep(1000000).n)
 fn built() {
-  var s = 0
+  mut s = 0
   for i in 0..100 {
-    let p = Pt(i, 2)
+    imut p = Pt(i, 2)
     s += p.x + p.y
   }
-  let w = Wide()
+  imut w = Wide()
   return [s, w.j, w.a]
 }
 print(built())
@@ -510,10 +510,10 @@ show(fn() => len())
 show(fn() => len(1, 2))
 show(fn() => fixed(1, 30))
 show(fn() => (0..3)[9])
-let long_name = "x" * 1100
+imut long_name = "x" * 1100
 fn catch_long() {
   try {
-    var o = {}
+    mut o = {}
     o[long_name] += 1
   } catch e {
     return e
@@ -528,9 +528,9 @@ show(fn() => "%d and 100%")
 
 // ---------- for x in a List, and strs written out as operands ----------
 fn loops() {
-  let words = ["w1", "w2", "w1", "", "w10"]
-  var out = []
-  var hits = 0
+  imut words = ["w1", "w2", "w1", "", "w10"]
+  mut out = []
+  mut hits = 0
   for w in words {
     if w == "w1" { hits += 1 }
     if "w1" != w { out.push(w + "!") }
@@ -539,17 +539,17 @@ fn loops() {
   for i, w in words {
     if w == "w2" { out.push(i) }
   }
-  var grown = [1, 2]
+  mut grown = [1, 2]
   for x in grown {
     grown.push(x * 10)
     out.push(x)
   }
   for x in [] { out.push("never") }
-  let o = {key: 1, "two words": 2}
+  imut o = {key: 1, "two words": 2}
   out.push(o["key"] + o["two words"])
   out.push("ab" + "cd" == "abcd")
   out.push(words[0] + "x")
-  var nested = []
+  mut nested = []
   for a in [[1, 2], [3]] {
     for b in a { nested.push(b) }
   }
@@ -563,14 +563,14 @@ fn loops() {
 print(loops())
 show(fn() => "a" < 1)
 show(fn() {
-  for x in [1, 2] { let y = x + "s" }
+  for x in [1, 2] { imut y = x + "s" }
   return 0
 })
 
 // a method that changes its receiver (a local, lent to it) and fails partway: the receiver keeps what was done
 class Acc {
-  var n = 0
-  var log = []
+  mut n = 0
+  mut log = []
   fn add_or_fail(x) {
     this.n += x
     this.log.push(x)
@@ -579,8 +579,8 @@ class Acc {
   }
 }
 fn lent_and_failed() {
-  var acc = Acc()
-  var seen = [acc.add_or_fail(1)]
+  mut acc = Acc()
+  mut seen = [acc.add_or_fail(1)]
   try { acc.add_or_fail(5) } catch e { seen.push(e) }
   try { seen.push(acc.add_or_fail(1) + acc.add_or_fail(7)) } catch e { seen.push(e) }
   return [seen, acc.n, acc.log]

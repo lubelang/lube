@@ -64,12 +64,37 @@ static int wants(LubeValue v) {
     return t && t->requires_grad;
 }
 
+typedef struct {
+    Node **items;
+    size_t n, cap;
+} FreeQueue;
+static THREAD_LOCAL FreeQueue free_q;
+static THREAD_LOCAL int freeing_nodes;
+
 static void node_free(Node *n) {
     if (!n) return;
-    for (int i = 0; i < n->n; i++) lube->release(n->in[i]);
-    for (int i = 0; i < 3; i++) lube->release(n->saved[i]);
-    free(n->in);
-    free(n);
+    if (freeing_nodes) {
+        if (free_q.n == free_q.cap) {
+            free_q.cap = free_q.cap ? free_q.cap * 2 : 16;
+            free_q.items = (Node **)realloc(free_q.items, sizeof(Node *) * free_q.cap);
+            if (!free_q.items) abort();  /* LCOV_EXCL_LINE: out of memory */
+        }
+        free_q.items[free_q.n++] = n;
+        return;
+    }
+    freeing_nodes = 1;
+    for (;;) {
+        for (int i = 0; i < n->n; i++) lube->release(n->in[i]);
+        for (int i = 0; i < 3; i++) lube->release(n->saved[i]);
+        free(n->in);
+        free(n);
+        if (!free_q.n) break;
+        n = free_q.items[--free_q.n];
+    }
+    free(free_q.items);
+    free_q.items = NULL;
+    free_q.cap = 0;
+    freeing_nodes = 0;
 }
 
 static void tensor_release(void *data) {

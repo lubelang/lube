@@ -44,6 +44,35 @@ LubeLock *lock_new(void) {
     return l;
 }
 
+static INIT_ONCE init_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION init_cs;
+static uint64_t next_id;
+
+static BOOL CALLBACK init_cs_fn(PINIT_ONCE o, PVOID p, PVOID *ctx) {
+    (void)o;
+    (void)p;
+    (void)ctx;
+    InitializeCriticalSection(&init_cs);
+    return TRUE;
+}
+
+LubeLock *lube_lock_once(LubeLock **slot) {
+    InitOnceExecuteOnce(&init_once, init_cs_fn, NULL, NULL);
+    EnterCriticalSection(&init_cs);
+    LubeLock *l = *slot;
+    if (!l) *slot = l = lock_new();
+    LeaveCriticalSection(&init_cs);
+    return l;
+}
+
+uint64_t lube_next_id(void) {
+    InitOnceExecuteOnce(&init_once, init_cs_fn, NULL, NULL);
+    EnterCriticalSection(&init_cs);
+    uint64_t id = ++next_id;
+    LeaveCriticalSection(&init_cs);
+    return id;
+}
+
 void lock_acquire(LubeLock *l) { EnterCriticalSection(&l->cs); }
 void lock_release(LubeLock *l) { LeaveCriticalSection(&l->cs); }
 void lock_wait(LubeLock *l) { SleepConditionVariableCS(&l->cv, &l->cs, INFINITE); }
@@ -152,6 +181,24 @@ LubeLock *lock_new(void) {
     return l;
 }
 
+static pthread_mutex_t init_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t next_id;
+
+LubeLock *lube_lock_once(LubeLock **slot) {
+    pthread_mutex_lock(&init_mu);
+    LubeLock *l = *slot;
+    if (!l) *slot = l = lock_new();
+    pthread_mutex_unlock(&init_mu);
+    return l;
+}
+
+uint64_t lube_next_id(void) {
+    pthread_mutex_lock(&init_mu);
+    uint64_t id = ++next_id;
+    pthread_mutex_unlock(&init_mu);
+    return id;
+}
+
 void lock_acquire(LubeLock *l) { pthread_mutex_lock(&l->mutex); }
 void lock_release(LubeLock *l) { pthread_mutex_unlock(&l->mutex); }
 void lock_wait(LubeLock *l) { pthread_cond_wait(&l->cond, &l->mutex); }
@@ -201,3 +248,25 @@ void lube_pages_free(void *p, size_t n) {
     if (p) munmap(p, n);
 }
 #endif
+
+/* How many bytes of C stack this thread has below `here`. */
+size_t lube_stack_room(char *here) {
+    char *low = NULL;
+#if defined(__APPLE__)
+    pthread_t t = pthread_self();
+    low = (char *)pthread_get_stackaddr_np(t) - pthread_get_stacksize_np(t);
+#elif defined(_WIN32)
+    MEMORY_BASIC_INFORMATION m;  /* (the stack is one reservation: its base is its end) */
+    if (VirtualQuery(here, &m, sizeof m)) low = (char *)m.AllocationBase;
+#elif defined(__linux__)
+    pthread_attr_t a;
+    void *addr;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &a) == 0) {
+        if (pthread_attr_getstack(&a, &addr, &size) == 0) low = (char *)addr;
+        pthread_attr_destroy(&a);
+    }
+#endif
+    if (!low || low >= here) return 256u * 1024u;  /* LCOV_EXCL_LINE: the system would not say: be modest */
+    return (size_t)(here - low);
+}

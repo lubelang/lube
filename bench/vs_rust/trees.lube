@@ -7,11 +7,11 @@ fn check(t): Number {
   if len(t) == 0 { return 1 }
   return 1 + check(t[0]) + check(t[1])
 }
-let MAX = 14
-var depth = 4
+imut MAX = 14
+mut depth = 4
 while depth <= MAX {
-  let iterations = 2 ** (MAX - depth + 4)
-  var nodes = 0
+  imut iterations = 2 ** (MAX - depth + 4)
+  mut nodes = 0
   for i in 0..iterations { nodes += check(make(depth)) }
   print(iterations, depth, nodes)
   depth += 2

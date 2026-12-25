@@ -18,13 +18,13 @@ for s in ["hello", "", "héllo €😀", Bytes([200, 1])] {
 }
 print(random.Random("hello").random(), random.Random(Bytes("abc")).random(), random.Random(2 ** 70).random())
 random.seed()  // from the system
-let a = random.random()
+imut a = random.random()
 random.seed()
 print(a != random.random(), random.Random().random() != random.Random().random())
 
 // whole numbers and bytes
 random.seed(2024)
-var bits = []
+mut bits = []
 for k in 0..54 { push(&bits, random.getrandbits(k)) }
 print(bits)
 print([0, 1, 3, 4, 5, 8, 13].map(fn(n) => random.randbytes(n).hex()))
@@ -33,9 +33,9 @@ print(random.randrange(-9007199254740992, 9007199254740992), random.randint(1, 6
 print(random.randint(-9007199254740992, 9007199254740992), random.randint(0, 4294967296))
 
 // picking from lists and ranges
-var xs = []
+mut xs = []
 for i in 0..30 { push(&xs, i * 10) }
-var big = []
+mut big = []
 for i in 0..100 { push(&big, i) }
 print(random.choice(xs), random.choice(["only"]), random.choice(0..100), random.choice(3..=9), random.choice(Range(0, 50, 5)))
 print(random.shuffle(xs), random.shuffle([]), random.shuffle(["a", "b", "c"]))
@@ -60,39 +60,39 @@ print(rs([random.betavariate(2, 5), random.betavariate(0.5, 0.5), random.paretov
 print(random.binomialvariate(), random.binomialvariate(1, 0.9), random.binomialvariate(10, 0.3), random.binomialvariate(100, 0.05))
 print(random.binomialvariate(1000, 0.3), random.binomialvariate(50, 0.9), random.binomialvariate(0, 0.5), random.binomialvariate(20, 0))
 print(random.binomialvariate(20, 1), random.binomialvariate(1000000, 0.4), random.binomialvariate(5, 1e-300))
-var many = []
+mut many = []
 for i in 0..60 { push(&many, random.binomialvariate(60, 0.4)) }
 print(many)
 print(random.BPF, random.RECIP_BPF, random.LOG4, random.NV_MAGICCONST, random.SG_MAGICCONST, random.TWOPI)
 
 // state
-let st = random.getstate()
+imut st = random.getstate()
 print(len(st), st[0], len(st[1]), st[1][624], st[2], st[1][0])
-let drawn = [random.random(), random.gauss(), random.gauss()]
+imut drawn = [random.random(), random.gauss(), random.gauss()]
 random.setstate(st)
 print(drawn == [random.random(), random.gauss(), random.gauss()])
 random.gauss()
 print(random.getstate()[2] == false, r(random.gauss()))
-let st2 = random.getstate()
+imut st2 = random.getstate()
 print(r(st2[2]))
-var words = st2[1].map(fn(w) => w - 4294967296)  // version 2: words may be negative (taken modulo 2^32)
+mut words = st2[1].map(fn(w) => w - 4294967296)  // version 2: words may be negative (taken modulo 2^32)
 words[624] = 624
 random.setstate([2, words, false])
 print(random.random(), random.getstate()[2])
 
 // a generator of one's own
-let g = random.Random("seed text")
+imut g = random.Random("seed text")
 print(g, type(g), g is random.Random, g.random(), g.randint(1, 1000000), g.choice(xs), g.sample(xs, 3), g.choices(xs, {k: 2}))
 print(r(g.gauss()), g.binomialvariate(30, 0.5), g.randbytes(5).hex(), g.shuffle([1, 2, 3, 4]))
-let saved = g.getstate()
+imut saved = g.getstate()
 g.seed(99)
 print(g.random())
 g.setstate(saved)
 print(g.random())
 
 // the system's random bytes
-let sr = random.SystemRandom()
-let x = sr.random()
+imut sr = random.SystemRandom()
+imut x = sr.random()
 print(sr, type(sr), x >= 0 and x < 1, sr.randint(1, 6) <= 6, len(sr.randbytes(8)), sr.getrandbits(53) < 2 ** 53, sr.getrandbits(0))
 sr.seed(5)  // (does nothing, as in Python)
 print(random.SystemRandom(1).randrange(10) < 10, sr.choice(xs) % 10, type(sr.gauss()), sr.shuffle([1, 2]).sort())
@@ -171,7 +171,7 @@ tries(fn() { random.setstate([3, [1, 2], false]) })
 tries(fn() { random.setstate([4, st[1], false]) })
 tries(fn() { random.setstate(["3", st[1], false]) })
 tries(fn() { random.setstate([3, st[1], "x"]) })
-var bad = st[1].map(fn(w) => w)
+mut bad = st[1].map(fn(w) => w)
 bad[5] = 0.5
 tries(fn() { random.setstate([3, bad, false]) })
 bad[5] = 4294967296

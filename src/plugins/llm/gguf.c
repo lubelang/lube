@@ -46,6 +46,7 @@ typedef struct {
 } Gguf;
 
 static int str_is(Str s, const char *c) { return s.n == strlen(c) && !memcmp(s.s, c, s.n); }
+static int str_lim(size_t n) { return n > 200 ? 200 : (int)n; }
 
 /* little-endian numbers, as GGUF has them */
 static uint32_t rd_u32(const unsigned char *p) {
@@ -211,7 +212,7 @@ static int gguf_parse(Gguf *g, char *err, size_t errsize) {
         uint32_t t = (uint32_t)rd_n(&r, 4);
         if (r.bad) goto damaged;
         if (t >= GV_NTYPES) {
-            snprintf(err, errsize, "has metadata '%.*s' of an unknown type (%u)", (int)kv->key.n, kv->key.s, (unsigned)t);
+            snprintf(err, errsize, "has metadata '%.*s' of an unknown type (%u)", str_lim(kv->key.n), kv->key.s, (unsigned)t);
             return 0;
         }
         kv->type = (int)t;
@@ -239,14 +240,17 @@ static int gguf_parse(Gguf *g, char *err, size_t errsize) {
         uint32_t nd = (uint32_t)rd_n(&r, 4);
         if (r.bad) goto damaged;
         if (nd < 1 || nd > 4) {
-            snprintf(err, errsize, "has a tensor '%.*s' of %u dimensions", (int)t->name.n, t->name.s, (unsigned)nd);
+            snprintf(err, errsize, "has a tensor '%.*s' of %u dimensions", str_lim(t->name.n), t->name.s, (unsigned)nd);
             return 0;
         }
         t->ndim = (int)nd;
         int64_t count = 1;
         for (int d = 0; d < 4; d++) {
             uint64_t n = d < t->ndim ? rd_n(&r, 8) : 1;
-            if (n == 0 || n > ((uint64_t)1 << 40) || (double)count * (double)n > 9e15) r.bad = 1;
+            if (n == 0 || n > ((uint64_t)1 << 40) || (double)count * (double)n > 9e15) {
+                r.bad = 1;
+                break;
+            }
             t->ne[d] = (int64_t)n;
             count *= (int64_t)n;
         }
@@ -254,16 +258,20 @@ static int gguf_parse(Gguf *g, char *err, size_t errsize) {
         uint64_t offset = rd_n(&r, 8);
         if (r.bad) goto damaged;
         if (!type_known(type)) {
-            snprintf(err, errsize, "has a tensor '%.*s' of an unknown type (%u)", (int)t->name.n, t->name.s, (unsigned)type);
+            snprintf(err, errsize, "has a tensor '%.*s' of an unknown type (%u)", str_lim(t->name.n), t->name.s, (unsigned)type);
             return 0;
         }
         t->type = (int)type;
         if (t->ne[0] % type_block(t->type)) {
-            snprintf(err, errsize, "has a tensor '%.*s' whose rows are not whole blocks of %s", (int)t->name.n,
+            snprintf(err, errsize, "has a tensor '%.*s' whose rows are not whole blocks of %s", str_lim(t->name.n),
                      t->name.s, type_name(t->type));
             return 0;
         }
         t->nbytes = (uint64_t)(type_row_bytes(t->type, t->ne[0]) * (count / t->ne[0]));
+        if (offset > g->size) {
+            snprintf(err, errsize, "is cut short or damaged (tensor '%.*s' lies outside it)", str_lim(t->name.n), t->name.s);
+            return 0;
+        }
         t->data = (const unsigned char *)(uintptr_t)offset;  /* (made a pointer below) */
         g->n_tensors++;
     }
@@ -272,8 +280,8 @@ static int gguf_parse(Gguf *g, char *err, size_t errsize) {
     for (int64_t i = 0; i < g->n_tensors; i++) {
         Tensor *t = &g->tensors[i];
         uint64_t offset = (uint64_t)(uintptr_t)t->data;
-        if (offset % alignment || start + offset > g->size || t->nbytes > g->size - start - offset) {
-            snprintf(err, errsize, "is cut short or damaged (tensor '%.*s' lies outside it)", (int)t->name.n, t->name.s);
+        if (offset % alignment || start > g->size || offset > g->size - start || t->nbytes > g->size - start - offset) {
+            snprintf(err, errsize, "is cut short or damaged (tensor '%.*s' lies outside it)", str_lim(t->name.n), t->name.s);
             return 0;
         }
         t->data = g->base + start + offset;
@@ -405,7 +413,7 @@ static LubeValue gguf_metadata(LubeVM *vm, const Gguf *g) {
     for (int64_t i = 0; i < g->n_kv; i++) {
         const Kv *kv = &g->kv[i];
         const unsigned char *p = kv->type == GV_ARR ? kv->at - 12 : kv->at;
-        snprintf(key, sizeof key, "%.*s", (int)kv->key.n, kv->key.s);
+        snprintf(key, sizeof key, "%.*s", str_lim(kv->key.n), kv->key.s);
         lube->object_set(vm, o, key, value_at(vm, kv->type, &p));
     }
     return o;

@@ -249,6 +249,11 @@ static int set_options(LubeVM *vm, const char *fname, Model *m, LubeValue opts, 
     int ok = 1;
     for (size_t i = 0; ok && i < lube->list_len(keys); i++) {
         const char *key = lube->str(lube->list_get(keys, i), NULL);
+        if (!key) {
+            *err = lube->error(vm, "%s(): option names must be strings", fname);
+            ok = 0;
+            continue;
+        }
         const KParam *kp = KINDS[m->kind].params;
         while (kp->id >= 0 && (!*PARAMS[kp->id].name || strcmp(PARAMS[kp->id].name, key))) kp++;
         if (kp->id < 0) {

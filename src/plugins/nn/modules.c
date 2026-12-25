@@ -75,6 +75,7 @@ static LubeValue module_new(LubeVM *vm, int kind, Module **out) {
 static LubeValue parameter(LubeVM *vm, int nd, const int64_t *shape, double bound, int normal) {
     void *dp;
     LubeValue a = arr->make(vm, ARR_F32, nd, shape, &dp);
+    if (!dp) return a;
     int64_t n = 1;
     for (int d = 0; d < nd; d++) n *= shape[d];
     if (bound != 0) arr->fill_random(dp, ARR_F32, n, normal, normal ? 0 : -bound, bound);
@@ -160,7 +161,15 @@ static int add_parameters(LubeVM *vm, LubeValue mod, LubeValue list, LubeValue *
             *err = lube->error(vm, "parameters() must give a list of Tensors");
             return 0;
         }
-        for (size_t i = 0; i < lube->list_len(got); i++) lube->list_push(list, lube->retain(lube->list_get(got, i)));
+        for (size_t i = 0; i < lube->list_len(got); i++) {
+            LubeValue item = lube->list_get(got, i);
+            if (!tensor_of(item)) {
+                lube->release(got);
+                *err = lube->error(vm, "parameters() must give a list of Tensors");
+                return 0;
+            }
+            lube->list_push(list, lube->retain(item));
+        }
         lube->release(got);
         return 1;
     }

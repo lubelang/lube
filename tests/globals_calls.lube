@@ -1,0 +1,187 @@
+// The VM's shortcuts for globals (see globals.lube), for calls made on one. This file's output was the same
+// before the shortcuts were there.
+// x.name(args), x a global: a built-in, a method of its class, a function it holds, a package's function.
+import math
+fn tries(f) { try { f() } catch e { print("error:", e) } }
+
+// ---------- built-ins: those that read x, and those that change it (x is lent to them) ----------
+mut text = "hello, world"
+mut short = "abc"
+imut fixed_text = "Fixed Text"
+mut xs = [3, 1, 2]
+mut words = str["b", "a"]
+imut fixed_list = [1, 2, 3]
+mut table = {a: 1, b: 2}
+mut num = 5
+print(text.upper(), text.ends_with("ld"), text.split(", "), short.upper(), short.len(), fixed_text.lower())
+print(xs.len(), xs.join("-"), xs.contains(2), xs.index_of(1), fixed_list.join(","), table.keys(), table.has("a"), num.str())
+xs.push(9)
+xs.sort()
+print(xs, xs.pop(), xs)
+xs.reverse()
+xs.insert(0, 7)
+words.push("c" + short)
+words.sort()
+print(xs, words, xs.map(fn(x) => x * 2), xs.filter(fn(x) => x > 2))
+for i in 0..3 { xs.push(i + num) }
+for i in 0..3 { if text.starts_with("h") { num += 1 } }
+for i in 0..2 { print(xs.pop()) }
+print(xs, num)
+tries(fn() { fixed_list.push(4) })
+tries(fn() { fixed_list.sort() })
+tries(fn() { xs.push() })
+tries(fn() { xs.insert(1) })
+tries(fn() { text.upper(1) })
+tries(fn() { text.nothing() })
+tries(fn() { num.push(1) })
+tries(fn() { missing.push(1) })
+tries(fn() { missing.upper() })
+tries(fn() { words.push(5) })
+tries(fn() { xs.map(fn(x) => x + xs[0]) })       // in use while map() has it? (map reads it: no)
+tries(fn() { xs.sort(fn(p, q) => len(xs)) })     // sort() changes xs: in use meanwhile
+print(xs)
+fn in_fn() {
+  xs.push(100)
+  xs.sort()
+  words.push(text.upper())
+  return [xs.pop(), xs.len(), short.upper(), words.join("")]
+}
+print(in_fn(), xs)
+
+// ---------- methods of a class ----------
+class Counter {
+  mut n = 0
+  mut log = []
+  fn bump() { this.n += 1 }
+  fn add(k) {
+    this.n += k
+    return this.n
+  }
+  fn get() => this.n
+  fn twice() {
+    this.bump()
+    this.bump()
+  }
+  fn fails() {
+    this.n = -1
+    throw "failed with n {this.n}"
+  }
+  fn typed(k: Number): Number => this.n + k
+  fn opt(k = 10) { this.n += k }
+  fn peek() => counter.n
+  fn note(x) { this.log.push(x) }
+}
+mut counter = Counter
+imut frozen = Counter
+counter.bump()
+counter.bump()
+print(counter.get(), counter.add(5), counter.n)
+for i in 0..100 { counter.bump() }
+for i in 0..3 { counter.add(i) }
+counter.twice()
+counter.opt()
+counter.opt(1)
+counter.note("a")
+counter.note(counter.get())
+print(counter, counter.typed(1), frozen.get())
+tries(fn() { frozen.bump() })
+tries(fn() { frozen.add(1) })
+tries(fn() { counter.fails() })
+print(counter.n)
+tries(fn() { counter.peek() })
+tries(fn() { counter.add() })
+tries(fn() { counter.add(1, 2) })
+tries(fn() { counter.nothing() })
+tries(fn() { counter.typed("x") })
+print(counter.n, frozen)
+fn uses_counter() {
+  counter.bump()
+  counter.add(10)
+  return counter.get()
+}
+print(uses_counter(), counter.n)
+class Node {
+  mut value = 0
+  mut kids = []
+  fn add(v) {
+    mut kid = Node
+    kid.value = v
+    this.kids.push(kid)
+    return len(this.kids)
+  }
+  fn total() {
+    mut t = this.value
+    for k in this.kids { t += k.total() }
+    return t
+  }
+}
+mut tree = Node
+tree.value = 1
+for i in 0..4 { tree.add(i * 10) }
+print(tree.total(), len(tree.kids))
+
+// ---------- a function x holds, a function called as a method, a package's ----------
+mut tools = {double: fn(x) => x * 2, name: "tools"}
+fn triple(x) => x * 3
+fn grow(&v, k) { v += k }
+fn first(list) => list[0]
+mut size = 4
+print(tools.double(4), size.triple(), xs.first(), short.triple(), math.sqrt(size), math.floor(2.5))
+size.grow(6)
+size.grow(size)
+xs.grow([1])
+print(size, xs)
+for i in 0..3 { size.grow(i) }
+print(size, math.pow(size, 2), math.pi > size)
+tries(fn() { tools.name() })
+tries(fn() { tools.missing() })
+tries(fn() { math.nothing(1) })
+tries(fn() { fixed_text.grow("x") })
+
+// ---------- with `on` blocks watching, and while lent with & ----------
+mut watched = [1]
+mut hero = Counter
+on watched (old, new) { print("watched", old, "->", new) }
+on hero.n (old, new) { print("hero.n", old, "->", new) }
+watched.push(2)
+watched.sort()
+watched.pop()
+watched.reverse()
+hero.bump()
+hero.add(0)
+hero.add(2)
+hero.twice()
+tries(fn() { hero.fails() })
+print(watched, hero.n)
+fn holds(&c) {
+  tries(fn() { counter.bump() })
+  tries(fn() { print(counter.get()) })
+  c.bump()
+}
+holds(&counter)
+fn holds_list(&l) {
+  tries(fn() { xs.push(1) })
+  tries(fn() { print(xs.len()) })
+  tries(fn() { xs.sort() })
+  l.push(-1)
+}
+holds_list(&xs)
+print(counter.n, xs)
+
+// ---------- a name made again as something else ----------
+mut thing = Counter
+fn bump_thing() { thing.bump() }
+fn thing_len() => thing.len()
+bump_thing()
+bump_thing()
+print(thing.n)
+imut thing = Counter
+tries(bump_thing)
+mut thing = [1, 2]
+tries(bump_thing)
+print(thing_len())
+mut thing = "text"
+print(thing_len())
+mut thing = Counter
+bump_thing()
+print(thing.n)

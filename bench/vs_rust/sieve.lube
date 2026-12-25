@@ -1,12 +1,12 @@
 // The sieve of Eratosthenes: indexing into a large list.
 fn sieve(n: Number): Number {
-  var flags = [true] * (n + 1)
-  var count = 0
-  var i = 2
+  mut flags = [true] * (n + 1)
+  mut count = 0
+  mut i = 2
   while i <= n {
     if flags[i] {
       count += 1
-      var j = i * i
+      mut j = i * i
       while j <= n {
         flags[j] = false
         j += i

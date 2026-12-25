@@ -27,7 +27,7 @@ not_a_shape() must return a Shape, not a Number
 [4, 5]
 parameter 'n' of bump() is an int32, so it cannot take a Number
 2 int32
-'o' is an Object, so it cannot hold a Number: a var keeps the type it starts with
+'o' is an Object, so it cannot hold a Number: a mut keeps the type it starts with
 {k: 1}
 0
 hi you hi ada

@@ -80,21 +80,25 @@ static int same_letters(const char *a, const char *b) {  /* (codes: any case) */
     return !*a && !*b;
 }
 
-/* A currency by code (any case) or symbol: its index, or -1. */
-static int find_currency(const char *s) {
-    lock_acquire(money_lock);
+/* A currency by code (any case) or symbol (money_lock held): its index, or -1. */
+static int find_currency_locked(const char *s) {
     int n = NISO + nadded, found = -1;
     for (int i = 0; i < n && found < 0; i++)
         if (same_letters(currency_at(i)->code, s)) found = i;
     for (int i = 0; i < n && found < 0; i++)
         if (currency_at(i)->symbol[0] && !strcmp(currency_at(i)->symbol, s)) found = i;
+    return found;
+}
+
+/* A currency by code (any case) or symbol: its index, or -1. */
+static int find_currency(const char *s) {
+    lock_acquire(money_lock);
+    int found = find_currency_locked(s);
     lock_release(money_lock);
     return found;
 }
 
-void lube_money_start(void) {
-    if (!money_lock) money_lock = lock_new();
-}
+void lube_money_start(void) { lube_lock_once(&money_lock); }
 
 /* ======================================================================
  * Exact decimal arithmetic on whole numbers of units
@@ -429,13 +433,20 @@ NATIVE(n_add_currency) {
     for (size_t i = 0; i < cl && good; i++) good = (code[i] >= 'A' && code[i] <= 'Z') || (code[i] >= 'a' && code[i] <= 'z') || (code[i] >= '0' && code[i] <= '9');
     if (!good) return lube_error(I, "add_currency(): a code is 1 to 7 letters or digits, and a symbol at most 15 bytes");
     if (dec != floor(dec) || dec < 0 || dec > 9) return lube_error(I, "add_currency(): decimals is a whole number from 0 to 9");
-    int have = find_currency(code);
+    lock_acquire(money_lock);
+    int have = find_currency_locked(code);
     if (have >= 0) {
         const Currency *c = currency_at(have);
-        if (c->decimals == (int)dec && !strcmp(symbol_of(c), sl ? symbol : code)) return NIL_VAL;  /* (the same again) */
-        return lube_error(I, "add_currency(): %s is already a currency, with %d decimals and symbol %s", c->code, c->decimals, symbol_of(c));
+        int same = c->decimals == (int)dec && !strcmp(symbol_of(c), sl ? symbol : code);
+        char existing_code[8], existing_sym[16];
+        int existing_dec = c->decimals;
+        memcpy(existing_code, c->code, sizeof existing_code);
+        snprintf(existing_sym, sizeof existing_sym, "%s", symbol_of(c));
+        lock_release(money_lock);
+        if (same) return NIL_VAL;  /* (the same again) */
+        return lube_error(I, "add_currency(): %s is already a currency, with %d decimals and symbol %s", existing_code,
+                          existing_dec, existing_sym);
     }
-    lock_acquire(money_lock);
     if (nadded == MAX_ADDED) {
         lock_release(money_lock);
         return lube_error(I, "add_currency(): no more than %d currencies can be added", MAX_ADDED);
@@ -667,12 +678,14 @@ static Value allocate(Interp *I, const ObjMoney *m, const double *ratios, size_t
         total.lo = lo;
         if (total.hi || total.lo > (uint64_t)1 << 62) fits = 0;
     }
-    if (!fits) {  /* (ratios too far apart to scale together: by doubles, in 2^52 parts) */
-        double t = 0;
-        for (size_t i = 0; i < n; i++) t += ratios[i];
+    if (!fits) {  /* (ratios too far apart to scale together: by doubles, normalized by the largest, in 2^52 parts) */
+        double hi = 0, t = 0;
+        for (size_t i = 0; i < n; i++)
+            if (ratios[i] > hi) hi = ratios[i];
+        for (size_t i = 0; i < n; i++) t += ratios[i] / hi;
         total.hi = total.lo = 0;
         for (size_t i = 0; i < n; i++) {
-            r[i] = (int64_t)(ratios[i] / t * 4503599627370496.0);
+            r[i] = (int64_t)((ratios[i] / hi) / t * 4503599627370496.0);
             total.lo += (uint64_t)r[i];
         }
     }
@@ -691,12 +704,15 @@ static Value allocate(Interp *I, const ObjMoney *m, const double *ratios, size_t
         for (size_t i = 0; i < n; i++)
             if (!taken[i] && (best == n || rem[i].hi > rem[best].hi || (rem[i].hi == rem[best].hi && rem[i].lo > rem[best].lo)))
                 best = i;
+        if (best == n) break;  /* LCOV_EXCL_LINE: defensive (left < n whenever total > 0) */
         share[best]++;
         taken[best] = 1;
     }
     ObjList *out = new_list();
-    for (size_t i = 0; i < n; i++)
-        list_push(out, lube_money_new(m->units < 0 ? -(int64_t)share[i] : (int64_t)share[i], m->cur));
+    for (size_t i = 0; i < n; i++) {
+        int64_t u = m->units < 0 ? (share[i] > (uint64_t)INT64_MAX ? INT64_MIN : -(int64_t)share[i]) : (int64_t)share[i];
+        list_push(out, lube_money_new(u, m->cur));
+    }
     free(r);
     free(share);
     free(rem);
@@ -766,8 +782,8 @@ NATIVE(n_mround) {
     if (want >= dec) return retain(argv[0]);
     int ok;
     int64_t units = scaled(m->units, 1, -(dec - (int)want), &ok);  /* (smaller: it fits) */
-    (void)ok;
-    return lube_money_new(units * P10[dec - (int)want], m->cur);
+    int64_t back = scaled(units, 1, dec - (int)want, &ok);
+    return ok ? lube_money_new(back, m->cur) : lube_error(I, "the result is too much money");
 }
 
 /* format(options): {symbol (true, false or one's own), code (true: "USD 5.00"), thousands (","), decimal (".")} */

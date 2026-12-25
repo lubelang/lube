@@ -196,7 +196,7 @@ static int model_init(Model *m, int n_ctx, char *err, size_t errsize) {
         }
     if (!m->arch)
         return fail(&ld, "is a model of architecture '%.*s' (llm runs llama, mistral, qwen2, qwen3, phi3 and gemma)",
-                    (int)arch.n, arch.s);
+                    str_lim(arch.n), arch.s);
     if (!vocab_load(&m->vocab, &m->g, err, errsize)) return 0;
     if (!hparam(&ld, "embedding_length", -1, 1, &m->n_embd) || !hparam(&ld, "block_count", -1, 1, &m->n_layer) ||
         !hparam(&ld, "feed_forward_length", -1, 1, &m->n_ff) || !hparam(&ld, "attention.head_count", -1, 1, &m->n_head) ||
@@ -211,6 +211,8 @@ static int model_init(Model *m, int n_ctx, char *err, size_t errsize) {
     if (m->n_head % m->n_kv) return fail(&ld, "has %d heads, not a multiple of its %d key-value heads", m->n_head, m->n_kv);
     if (m->hd % 2 || m->rope_dim % 2 || m->rope_dim > m->hd)
         return fail(&ld, "has heads of %d numbers turned %d at a time, which llm cannot use", m->hd, m->rope_dim);
+    if ((int64_t)m->n_head * m->hd > 100000000 || (int64_t)m->n_kv * m->hd > 100000000)
+        return fail(&ld, "has attention dimensions too large (%d x %d)", m->n_head, m->hd);
     m->n_vocab = m->vocab.n;
     m->q_dim = m->n_head * m->hd;
     m->kv_dim = m->n_kv * m->hd;
@@ -224,7 +226,7 @@ static int model_init(Model *m, int n_ctx, char *err, size_t errsize) {
     if (!(m->rope_scale > 0)) return fail(&ld, "has a RoPE scaling factor of %g", (double)m->rope_scale);
 
     m->layers = (Layer *)alloc_or_die(sizeof(Layer) * (size_t)m->n_layer);
-    m->vecs = (float **)alloc_or_die(sizeof(float *) * (size_t)(m->n_layer * 7 + 2));
+    m->vecs = (float **)alloc_or_die(sizeof(float *) * ((size_t)m->n_layer * 7 + 2));
     int64_t E = m->n_embd, V = m->n_vocab;
     if (!bind_matrix(&ld, &m->tok_embd, -1, "token_embd.weight", E, V, 0)) return 0;
     if (!bind_matrix(&ld, &m->output, -1, "output.weight", E, V, 1)) {
@@ -262,17 +264,17 @@ static int model_init(Model *m, int n_ctx, char *err, size_t errsize) {
 
     int B = MAX_BATCH, big = m->q_dim > E ? m->q_dim : (int)E;
     if (m->n_ff > big) big = m->n_ff;
-    m->x = (float *)alloc_or_die(sizeof(float) * (size_t)(B * E));
+    m->x = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)E);
     m->xb = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)big);
-    m->q = (float *)alloc_or_die(sizeof(float) * (size_t)(B * m->q_dim));
-    m->k = (float *)alloc_or_die(sizeof(float) * (size_t)(B * m->kv_dim));
-    m->v = (float *)alloc_or_die(sizeof(float) * (size_t)(B * m->kv_dim));
-    m->qkv = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)(m->q_dim + 2 * m->kv_dim));
-    m->att = (float *)alloc_or_die(sizeof(float) * (size_t)(B * m->q_dim));
+    m->q = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)m->q_dim);
+    m->k = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)m->kv_dim);
+    m->v = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)m->kv_dim);
+    m->qkv = (float *)alloc_or_die(sizeof(float) * (size_t)B * ((size_t)m->q_dim + 2 * (size_t)m->kv_dim));
+    m->att = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)m->q_dim);
     m->hb = (float *)alloc_or_die(sizeof(float) * (size_t)B * 2 * (size_t)m->n_ff);
     m->hb2 = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)m->n_ff);
     m->logits = (float *)alloc_or_die(sizeof(float) * (size_t)V);
-    m->rope_cs = (float *)alloc_or_die(sizeof(float) * (size_t)(B * m->rope_dim));
+    m->rope_cs = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)m->rope_dim);
     m->xa.q = (int8_t *)alloc_or_die((size_t)B * (size_t)blocks4(big) * 32);
     m->xa.d = (float *)alloc_or_die(sizeof(float) * (size_t)B * (size_t)blocks4(big));
     m->xa.s = (int32_t *)alloc_or_die(sizeof(int32_t) * (size_t)B * (size_t)blocks4(big));
@@ -488,10 +490,10 @@ static void run_batch(Model *m, const int *tokens, int B, int last) {
         }
         for (int b = 0; b < B; b++) {
             float *q = m->q + (int64_t)b * m->q_dim, *k = m->k + (int64_t)b * m->kv_dim;
-            if (L->q_norm) {
+            if (L->q_norm)
                 for (int h = 0; h < m->n_head; h++) rms_norm(q + h * m->hd, q + h * m->hd, L->q_norm, m->hd, m->eps);
+            if (L->k_norm)
                 for (int h = 0; h < m->n_kv; h++) rms_norm(k + h * m->hd, k + h * m->hd, L->k_norm, m->hd, m->eps);
-            }
             rope(q, m->n_head, m->hd, m->rope_dim, m->rope_cs + b * m->rope_dim, m->neox);
             rope(k, m->n_kv, m->hd, m->rope_dim, m->rope_cs + b * m->rope_dim, m->neox);
             memcpy(m->kc[l] + (int64_t)(pos0 + b) * m->kv_dim, k, sizeof(float) * (size_t)m->kv_dim);

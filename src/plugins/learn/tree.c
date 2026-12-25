@@ -234,6 +234,7 @@ static void tree_build(const TreeData *td, const double *sw, Rng *rng, Tree *t) 
                 samples[end] = s;
             }
         }
+        if (q == p.start || q == p.end) continue;  /* LCOV_EXCL_LINE: degenerate split guard */
         node->feature = best_feature;
         node->threshold = best_threshold;
         stack[top++] = (Pending){q, p.end, p.depth + 1, id, 0};
@@ -298,6 +299,9 @@ static LubeValue fit_tree(LubeVM *vm, Model *m, const Data *x, const Data *y) {
     int forest = m->kind == K_FOREST_CLASSIFIER || m->kind == K_FOREST_REGRESSOR;
     int classify = m->kind == K_TREE_CLASSIFIER || m->kind == K_FOREST_CLASSIFIER;
     int64_t n = x->n, d = x->d, k = 1;
+    for (int64_t i = 0; i < n * d; i++)
+        if (fabs(x->v[i]) > FLT_MAX)
+            return lube->error(vm, "fit(): %s features must be within float32 range", KIND_NAMES[m->kind]);
     LubeValue err;
     int *codes = classify ? classes_fit(vm, KIND_NAMES[m->kind], m, y, 1, &k, &err) : NULL;
     float *xt = (float *)alloc(sizeof(float) * (size_t)(n * d));

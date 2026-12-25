@@ -160,9 +160,9 @@ typedef enum { IK_I8, IK_I16, IK_I32, IK_I64, IK_U8, IK_U16, IK_U32, IK_U64 } In
 #define IK_SIGNED(k) ((k) <= IK_I64)
 
 typedef struct {
-    ValueType type;
+    unsigned char type;     /* ValueType */
     unsigned char ikind;    /* VAL_INT: which IntKind; VAL_STR: its length in bytes */
-    unsigned char sbytes[3];  /* VAL_STR: its first bytes; the rest follow, in `as` (SSTR_CHARS): 0 otherwise */
+    unsigned char sbytes[6];  /* VAL_STR: its first bytes; the rest follow, in `as` (SSTR_CHARS): 0 otherwise */
     union {
         int boolean;
         double number;      /* VAL_NUM: every plain number is a double */
@@ -194,7 +194,7 @@ typedef struct {
  * str_value(), by the literals of a program, by split, slice, interpolation...), or as an ObjString (IS_HSTR:
  * longer text, and every name the interpreter itself keeps). A short text may be held either way: both are the
  * same str to a program (equal, with the same hash), and code that reads one goes through text_in(). */
-#define LUBE_SSTR_MAX 10
+#define LUBE_SSTR_MAX 13
 #define IS_SSTR(v)     ((v).type == VAL_STR)
 #define IS_HSTR(v)     (IS_OBJ(v) && OBJ_TYPE(v) == OBJ_STRING)
 #define IS_STRING(v)   (IS_SSTR(v) || IS_HSTR(v))
@@ -281,14 +281,14 @@ struct ObjList {
     size_t count, capacity;
     Value *items;
     int elem;               /* TypeTag every item must have; TT_ANY = untyped */
+    Value inline_items[2];  /* small lists (0..2 items) live here with no separate block */
 };
 
 typedef struct {
-    Value key;
+    Value key;              /* VAL_LENT once the entry has been deleted */
     Value value;
-    uint32_t hash;
-    int live;               /* 0 once the entry has been deleted */
 } MapEntry;
+#define MAP_LIVE(e) ((e).key.type != VAL_LENT)
 
 struct ObjMap {             /* insertion-ordered hash map */
     Obj obj;
@@ -330,6 +330,7 @@ struct ObjNative {
     NativeFn fn;
     int min_args, max_args; /* max_args < 0 means "any number" */
     int changes_first;      /* takes its first argument with & (push, pop, ...); 2: it is push itself */
+    unsigned char fast_op;  /* 1: ends_with, 2: starts_with (inline fast path in VM) */
     const void *plugin_fn;  /* a plugin's function (fn is plugin.c's, which calls it), or NULL */
     struct CompCell *cell;  /* a component's handler: the component it runs on (see ObjComponent), or NULL */
     const struct OnDesc *od;  /* ...and the handler */
@@ -439,7 +440,7 @@ static inline void lube_copy16(char *to, const char *from, size_t n) {
 }
 
 /* (16 bytes, with nothing between the fields: a short str's bytes run from sbytes to the end.) */
-typedef char lube_value_layout[sizeof(Value) == 16 && offsetof(Value, sbytes) == 5 && offsetof(Value, as) == 8 ? 1 : -1];
+typedef char lube_value_layout[sizeof(Value) == 16 && offsetof(Value, sbytes) == 2 && offsetof(Value, as) == 8 ? 1 : -1];
 
 /* The short str holding chars[0..n), n <= LUBE_SSTR_MAX: every other byte of the value is zero, so two short
  * strs are the same text exactly when their 16 bytes are the same. */
@@ -447,7 +448,7 @@ static inline Value sstr_value(const char *chars, size_t n) {
     Value v;
     v.type = VAL_STR;
     v.ikind = (unsigned char)n;
-    v.sbytes[0] = v.sbytes[1] = v.sbytes[2] = 0;
+    memset(v.sbytes, 0, sizeof v.sbytes);
     v.as.u = 0;
     lube_copy16(SSTR_CHARS(&v), chars, n);
     return v;
@@ -481,8 +482,8 @@ static inline Value sstr_byte(unsigned char c) {
     Value v;
     v.type = VAL_STR;
     v.ikind = 1;
+    memset(v.sbytes, 0, sizeof v.sbytes);
     v.sbytes[0] = c;
-    v.sbytes[1] = v.sbytes[2] = 0;
     v.as.u = 0;
     return v;
 }
@@ -544,11 +545,13 @@ static inline size_t text_len(Value v) {
 }
 
 /* memory.c */
-extern LUBE_THREAD_LOCAL size_t lube_live_objects;  /* objects alive in this thread's isolate */
+size_t lube_live_count(void);  /* objects alive in this thread's isolate */
 Obj *alloc_object(size_t size, ObjType type);
 Obj *realloc_object(Obj *o, size_t old_size, size_t size);
 void obj_destroy(Obj *o);
 void lube_pool_drain(void);
+void lube_pool_vm_open(void);
+void lube_pool_vm_close(void);
 void *lube_block_alloc(size_t size);
 void lube_block_free(void *p, size_t size);
 void *lube_block_realloc(void *p, size_t old, size_t size);
@@ -646,13 +649,15 @@ typedef enum {
     T_LPAREN, T_RPAREN, T_LBRACKET, T_RBRACKET, T_LBRACE, T_RBRACE,
     T_COMMA, T_DOT, T_DOTDOT, T_DOTDOTEQ, T_COLON, T_SEMI, T_AMP,
     T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT, T_POW, T_AT,
+    T_TILDE, T_CARET, T_SHL, T_SHR,
     T_PLUS_EQ, T_MINUS_EQ, T_STAR_EQ, T_SLASH_EQ, T_PERCENT_EQ,
+    T_AMP_EQ, T_CARET_EQ, T_SHL_EQ, T_SHR_EQ,
     T_ASSIGN, T_EQ, T_BANG, T_NEQ, T_LT, T_LE, T_GT, T_GE,
     T_PIPE, T_ARROW,
     /* keywords: keep this block contiguous, from T_AND to T_WHILE */
     T_AND, T_BREAK, T_CATCH, T_CLASS, T_CONTINUE, T_ELSE, T_EXTENDS, T_FALSE, T_FN,
-    T_FOR, T_IF, T_IMPORT, T_IN, T_IS, T_LET, T_NIL, T_NOT, T_ON, T_OR, T_PACKAGE, T_RETURN,
-    T_SUPER, T_THIS, T_THROW, T_TRUE, T_TRY, T_VAR, T_WHILE
+    T_FOR, T_IF, T_IMPORT, T_IMUT, T_IN, T_IS, T_MUT, T_NIL, T_NOT, T_ON, T_OR, T_PACKAGE, T_RETURN,
+    T_SUPER, T_THIS, T_THROW, T_TRUE, T_TRY, T_UNSAFE, T_WHILE
 } TokenType;
 
 typedef struct {
@@ -684,7 +689,8 @@ typedef enum {
     /* statements */
     N_EXPR, N_LET, N_BLOCK, N_IF, N_WHILE, N_FOR, N_RETURN, N_BREAK,
     N_CONTINUE, N_THROW, N_TRY, N_IMPORT, N_CLASS,
-    N_ON           /* on score (old, new) { ... }: runs when a variable changes */
+    N_ON,          /* on score (old, new) { ... }: runs when a variable changes */
+    N_UNSAFE       /* unsafe { ... }: allows raw pointers, FFI and unchecked low-level ops */
 } NodeKind;
 
 typedef struct {
@@ -741,7 +747,7 @@ typedef struct LubeNative {
 /* Records (native.c): the Number fields of an object, copied to and from an array. */
 #define LUBE_REC_MAX 16
 typedef struct {  /* per Interp, and per class: where the fields are */
-    Interp *I;
+    uint64_t interp_id;
     ObjString *names[LUBE_REC_MAX];
     struct ObjClass *klass;
     int pos[LUBE_REC_MAX];
@@ -826,6 +832,9 @@ int lube_foreign_len(Interp *I, Value x, double *n);
 int lube_foreign_iterable(Value x);
 int lube_foreign_property(Interp *I, Value x, ObjString *name, Value *out);
 int lube_foreign_inplace(Interp *I, int op, Value x, Value b, Value *out);
+int lube_foreign_share(Value v, struct LubeType **out_type, void **out_handle);
+void lube_foreign_unshare_handle(struct LubeType *t, void *handle);
+Value lube_foreign_attach(Interp *I, struct LubeType *t, void *handle, int take);
 Value lube_nv_list(int n, const Value *items);
 double lube_round(double x);
 double lube_m_sin(double x);
@@ -847,11 +856,13 @@ typedef struct VarRef_ {
     int changeable;         /* locals only; globals are checked at run time */
     Origin origin;
     OnList *watch;          /* a changeable local: the `on` blocks that watch it (the list may be empty) */
-    /* (run time, a global) caches: where it is in I->globals (+1; 0: not yet), and its
-     * origin (-1: a var) as of I->epoch == cepoch */
+    /* (run time, a global) caches: where it is in I->globals (+1; 0: not yet: no global is ever removed, so
+     * it stays there), and as of I->epoch == cepoch its origin (-1: a var) and where its declared type is in
+     * I->global_types (-1: it has none) */
     int gslot;
     unsigned cepoch;
     int corigin;
+    int ctype;
 } VarRef;
 
 typedef struct {
@@ -895,7 +906,8 @@ typedef uint32_t Instr;
 #define LUBE_OPCODES(X)                                                                                              \
     X(OP_CONST) X(OP_POP) X(OP_POPN) X(OP_LOCAL) X(OP_CAPTURE) X(OP_SELF) X(OP_GLOBAL) X(OP_GLOBAL_VALUE)            \
     X(OP_DEF_LOCAL) X(OP_DEF_GLOBAL) X(OP_CLEAR) X(OP_NEED_VALUE) X(OP_INTERP) X(OP_LIST) X(OP_TYPED_LIST)           \
-    X(OP_CHECK_ELEM) X(OP_MAP) X(OP_CHECK_KEY) X(OP_TYPED_MAP) X(OP_BINARY) X(OP_NEG) X(OP_NOT) X(OP_JUMP)           \
+    X(OP_CHECK_ELEM) X(OP_MAP) X(OP_CHECK_KEY) X(OP_TYPED_MAP) X(OP_BINARY) X(OP_NEG) X(OP_NOT) X(OP_BNOT)           \
+    X(OP_SET_UNSAFE) X(OP_JUMP)                                                                                      \
     X(OP_JUMP_IF_FALSE) X(OP_AND) X(OP_OR) X(OP_LOOP) X(OP_IS_TAG) X(OP_IS_CLASS) X(OP_RANGE_START) X(OP_RANGE)      \
     X(OP_INDEX) X(OP_FIELD) X(OP_CLOSURE) X(OP_CHECK_CALLABLE) X(OP_CALL) X(OP_CALL_PREP) X(OP_METHOD_PREP)          \
     X(OP_SUPER_PREP) X(OP_INVOKE) X(OP_RETURN) X(OP_RETURN_NIL) X(OP_THROW) X(OP_FOR_PREP) X(OP_FOR_NEXT)            \
@@ -906,7 +918,12 @@ typedef uint32_t Instr;
     X(OP_HOT_KEEP) X(OP_IF_GLOBAL) X(OP_FAIL) X(OP_LAZY_GLOBAL) X(OP_IMPORT_PACKAGE)                                 \
     X(OP_NATIVE_LOOP)  /* a top-level loop's machine code (lube --build --native): skips its bytecode when it ran */ \
     X(OP_PUSH_CHECK) X(OP_PUSH_DO)  /* xs.push(v), xs a local List: appended without a call (see compile_method) */ \
-    X(OP_COMPONENT_BEGIN) X(OP_HANDLER) X(OP_COMPONENT_END)  /* fn ... component: see ObjComponent */
+    X(OP_COMPONENT_BEGIN) X(OP_HANDLER) X(OP_COMPONENT_END)  /* fn ... component: see ObjComponent */                \
+    /* a global, as a function's own variables have it: x op= value and x[i] op= value as statements, in one */    \
+    /* instruction each (see compile_assign); xs.push(v) appended without a call (see quick_push); and */          \
+    /* OP_BINARY2, OP_CMP_JUMP, OP_INDEX2 and OP_FIELD_LOCAL with a global among what they read in place */        \
+    X(OP_SET_GLOBAL) X(OP_ASSIGN_GLOBAL) X(OP_GPUSH_CHECK) X(OP_GPUSH_DO)                                            \
+    X(OP_BINARY2G) X(OP_CMP_JUMPG) X(OP_INDEX2G) X(OP_FIELD_GLOBAL)
 
 typedef enum {
 #define LUBE_OP_ENUM(op) op,
@@ -916,8 +933,17 @@ typedef enum {
 } OpCode;
 
 /* Where an operand of OP_BINARY2 or OP_CMP_JUMP comes from: a local's slot
- * or a Number or str constant, read in place, or else the stack. */
-enum { OPND_STACK, OPND_LOCAL, OPND_CONST };
+ * or a Number or str constant, read in place, or else the stack. In OP_BINARY2G and the
+ * like, a global too (its name's constant), read where the code last found it. */
+enum { OPND_STACK, OPND_LOCAL, OPND_CONST, OPND_GLOBAL };
+
+/* What a function's code remembers of a global one of its constants names (run time). No global is ever
+ * removed from I->globals, and its entries stay in the order they were made: once found, a global stays where
+ * it is. */
+typedef struct {
+    int at;                 /* its entry in I->globals (-1: not found yet) */
+    unsigned var_epoch;     /* the I->epoch at which it was last seen to be a var, which may be assigned (0: never) */
+} GlobalAt;
 
 typedef struct {            /* x, x.a or x[i][j]: a variable, then keys taken from the stack */
     VarRef var;
@@ -931,6 +957,8 @@ typedef struct {            /* a call's arguments: each a value, or & a place */
     int refs;               /* some argument is & a place */
 } CallDesc;
 
+#define LUBE_PUSH_GLOBALS 4  /* the most globals the v of a quick xs.push(v) may read (see MethodDesc) */
+
 typedef struct {            /* x.name(args) */
     ObjString *name;
     int recv_place;         /* the receiver's place, or -1 when it is not a variable path */
@@ -941,6 +969,8 @@ typedef struct {            /* x.name(args) */
     ObjString *cache_pkg;   /* (run time) pkg.name(args): the package last called here, */
     ObjString *cache_key;   /* its global's key ("pkg::name", interned: it lives until shutdown), */
     int cache_gslot;        /* and where that global was in I->globals (+1; checked before use) */
+    int npush_globals;      /* OP_PUSH_CHECK, xs.push(v): the globals v reads by name (their names' constants). */
+    int push_globals[LUBE_PUSH_GLOBALS];  /* v runs none of the program's code when each reads as it is */
 } MethodDesc;
 
 typedef struct {            /* super.name(args), or super(args) when name is NULL */
@@ -954,6 +984,7 @@ typedef struct {            /* place op value, where op is = or += and the like 
     TokenType op;
     int global;             /* for a global var: its name's constant (else -1) */
     int kconst;             /* OP_ASSIGN_DROP: the value is this Number constant (else -1: on the stack) */
+    int before;             /* OP_ASSIGN_GLOBAL: OP_WATCH_BEFORE's value is on the stack, under the keys */
 } AssignDesc;
 
 typedef struct {            /* class Name extends Parent { fields, methods, constructor } */
@@ -1017,6 +1048,8 @@ typedef struct ObjComponent {
     FuncDecl *decl;
     struct ObjFunction *fn; /* the function that made it (its blocks' frames run as it: its name means it) */
     CompCell *cell;
+    Interp *owner;          /* the interpreter that made it (tracks live components to break cycles on shutdown) */
+    struct ObjComponent *prev, *next;
     Value *slots;           /* its frame's slots, while no block of it runs (the stack has them meanwhile) */
     TypeDesc *types;        /* ...and the types its vars keep (Interp.decl) */
     CompBlock *blocks;      /* its `on` blocks, handlers, view and leave, likewise */
@@ -1047,6 +1080,7 @@ typedef struct {            /* try { body } catch e { ... } */
     int sp;                 /* operand stack depth (above the slots) when the try began */
     int catch_slot;         /* the caught error's slot, or -1 */
     int clear_from;         /* the body's slots (and every slot above) are cleared first */
+    int unsafe_depth;       /* unsafe block depth when the try began */
 } Handler;
 
 typedef struct {
@@ -1078,7 +1112,7 @@ typedef struct {
     int maxstack;           /* the most operand stack slots it needs */
     LocalInfo *locals;      /* its locals' names (for the debugger) */
     int nlocals;
-    int *gcache;            /* per constant: where that global was last found in I->globals (or -1) */
+    GlobalAt *gcache;       /* per constant: the global it names, once found */
 } Code;
 
 struct FuncDecl {
@@ -1163,6 +1197,7 @@ struct Node {
                  ObjString *pkg;              /* (resolver) the package to load */
                  ObjString *bind; } import;   /* (resolver) import a.b: the global its package object goes in */
         struct { OnItem *items; int count; FuncDecl *func; struct OnDesc *desc; } on;  /* N_ON */
+        struct { Node *body; int is_expr; } unsafe_b;                                  /* N_UNSAFE */
     } as;
 };
 
@@ -1232,7 +1267,8 @@ typedef struct Frame {              /* one active call (or script) */
     unsigned char block;            /* an `on` block running on its function's frame (same base) */
     unsigned char slow_ret;         /* its return has more to do than give the slots back (see OP_RETURN): 1, or
                                        2 when that is only giving `lent` back */
-    unsigned char unused[3];
+    unsigned char unsafe_depth;     /* nesting inside `unsafe { ... }` blocks in this frame */
+    unsigned char unused[2];
     int base;                       /* first stack slot of this frame */
     int opbase;                     /* where its operand stack starts */
     int argc;                       /* arguments given (the rest take their defaults) */
@@ -1259,6 +1295,7 @@ typedef struct Frame {              /* one active call (or script) */
     unsigned char construct;        /* a constructor: the call's result is `this` */
     unsigned char entry;            /* called from C: return there when done */
     unsigned char block;            /* an `on` block running on its function's frame (same base) */
+    unsigned char unsafe_depth;     /* nesting inside `unsafe { ... }` blocks in this frame */
     int opbase;                     /* where its operand stack starts */
     int dbg_line;                   /* the line the debugger last saw this frame on (DBG_NO_LINE: none yet) */
     struct Loan *loans;             /* what the call lent with &, returned when it ends */
@@ -1353,7 +1390,9 @@ struct Interp {
 
     char *stack_base;
     size_t stack_budget;
+    uint64_t id;                    /* unique per Interp instance (invalidates thread-local caches across reuse) */
     uint64_t rng;
+    ObjComponent *components;       /* live components in this interpreter (to break cycles at shutdown) */
     Source *sources;
     struct Arena **arenas;          /* syntax trees of every program run */
     int narenas, cap_arenas;
@@ -1426,6 +1465,114 @@ void list_take(ObjList *l, const Value *items, size_t n);
 int lube_any_objects(const Value *items, size_t n);
 ObjList *list_copy(ObjList *l);
 ObjMap *new_map(void);
+/* SwissTable-style control bytes live right after m->index in the same allocation
+ * (icap bytes + 8 mirror bytes so unaligned 8-byte SWAR loads never cross the end). */
+#define MAP_CTRL_EMPTY   ((uint8_t)0x00u)
+#define MAP_CTRL_DELETED ((uint8_t)0x01u)
+#define MAP_TAG(h)       ((uint8_t)(0x80u | (((uint32_t)(h) >> 25) & 0x7fu)))
+#define MAP_INDEX_BYTES(icap) ((icap) * sizeof(int32_t) + (icap) + 8)
+#define MAP_CTRL(m)      ((uint8_t *)((m)->index + (m)->index_cap))
+
+static inline Value *map_find_sstr(ObjMap *m, Value key) {
+    if (LUBE_UNLIKELY(m->index_cap == 0)) return NULL;
+    uint32_t h = sstr_hash(key);
+    uint8_t tag = MAP_TAG(h);
+    size_t mask = m->index_cap - 1, pos = h & mask, step = 0;
+    const uint8_t *ctrl = MAP_CTRL(m);
+#if LUBE_SWAR_SCAN
+    uint64_t tagw = LUBE_W_ONES * tag;
+    for (;;) {
+        uint64_t w = lube_load64((const char *)(ctrl + pos));
+        uint64_t match = lube_zero_bytes(w ^ tagw);
+        while (match) {
+            size_t slot = (pos + LUBE_FIRST_BYTE(match)) & mask;
+            MapEntry *me = &m->entries[m->index[slot]];
+            if (LUBE_LIKELY(me->key.type == VAL_STR)) {
+                if (LUBE_LIKELY(sstr_same(me->key, key))) return &me->value;
+            } else if (IS_TEXT(me->key) && text_equal(me->key, key)) {
+                return &me->value;
+            }
+            match &= match - 1;
+        }
+        if (lube_zero_bytes(w)) return NULL;
+        step += 8;
+        pos = (pos + step) & mask;
+    }
+#else
+    for (;;) {
+        for (size_t k = 0; k < 8; k++) {
+            uint8_t c = ctrl[pos + k];
+            if (c == tag) {
+                size_t slot = (pos + k) & mask;
+                MapEntry *me = &m->entries[m->index[slot]];
+                if (me->key.type == VAL_STR ? sstr_same(me->key, key)
+                                            : (IS_TEXT(me->key) && text_equal(me->key, key)))
+                    return &me->value;
+            } else if (c == MAP_CTRL_EMPTY) {
+                return NULL;
+            }
+        }
+        step += 8;
+        pos = (pos + step) & mask;
+    }
+#endif
+}
+
+static inline void map_ctrl_set(ObjMap *m, size_t slot, uint8_t v) {
+    uint8_t *ctrl = MAP_CTRL(m);
+    ctrl[slot] = v;
+    if (slot < 8) ctrl[m->index_cap + slot] = v;
+}
+
+Value *map_slot_sstr_slow(ObjMap *m, Value key, uint32_t h);
+
+static inline Value *map_slot_sstr(ObjMap *m, Value key) {
+    uint32_t h = sstr_hash(key);
+#if LUBE_SWAR_SCAN
+    if (LUBE_LIKELY(m->index_cap != 0)) {
+        uint8_t tag = MAP_TAG(h);
+        size_t mask = m->index_cap - 1, pos = h & mask, step = 0;
+        const uint8_t *ctrl = MAP_CTRL(m);
+        long first_free = -1;
+        uint64_t tagw = LUBE_W_ONES * tag;
+        for (;;) {
+            uint64_t w = lube_load64((const char *)(ctrl + pos));
+            uint64_t match = lube_zero_bytes(w ^ tagw);
+            while (match) {
+                size_t slot = (pos + LUBE_FIRST_BYTE(match)) & mask;
+                MapEntry *me = &m->entries[m->index[slot]];
+                if (LUBE_LIKELY(me->key.type == VAL_STR)) {
+                    if (LUBE_LIKELY(sstr_same(me->key, key))) return &me->value;
+                } else if (IS_TEXT(me->key) && text_equal(me->key, key)) {
+                    return &me->value;
+                }
+                match &= match - 1;
+            }
+            if (first_free < 0) {
+                uint64_t avail = ~w & LUBE_W_HIGH;
+                if (avail) first_free = (long)((pos + LUBE_FIRST_BYTE(avail)) & mask);
+            }
+            if (lube_zero_bytes(w)) {
+                if (LUBE_LIKELY(m->used < m->entry_cap)) {
+                    MapEntry *n = &m->entries[m->used];
+                    n->key = key;  /* VAL_STR has no refcount */
+                    n->value = NIL_VAL;
+                    m->index[first_free] = (int32_t)m->used;
+                    map_ctrl_set(m, (size_t)first_free, tag);
+                    m->used++;
+                    m->count++;
+                    return &n->value;
+                }
+                break;
+            }
+            step += 8;
+            pos = (pos + step) & mask;
+        }
+    }
+#endif
+    return map_slot_sstr_slow(m, key, h);
+}
+
 Value *map_find(ObjMap *m, Value key);
 int map_get(ObjMap *m, Value key, Value *out);
 void map_set(ObjMap *m, Value key, Value value);
@@ -1477,6 +1624,14 @@ Value int_from_whole(Interp *I, double d, int kind);
 int int_try_whole(double d, int kind, Value *out);
 Value int_arith(Interp *I, int op, Value a, Value b);
 Value int_negate(Interp *I, Value v);
+Value int_bitwise(Interp *I, int op, Value a, Value b);
+Value int_bnot(Interp *I, Value v);
+Value int_bor(Interp *I, Value a, Value b);
+Value int_rotate(Interp *I, int left, Value a, Value b);
+Value int_bitcount(Interp *I, int which, Value v);  /* 0=clz, 1=ctz, 2=popcount, 3=bswap */
+Value int_wrap_op(Interp *I, int op, Value a, Value b);
+Value int_wrap_neg(Interp *I, Value v);
+Value int_sat_op(Interp *I, int op, Value a, Value b);
 Value int_abs(Interp *I, Value v);
 
 /* lexer.c */
@@ -1514,6 +1669,7 @@ void debug_hook(Interp *I);             /* before each instruction, while debugg
 void debug_error(Interp *I);            /* an error was just raised (frames still there) */
 void debug_left_frame(Interp *I);       /* a frame returned */
 void lube_debug_terminal(Interp *I);    /* start debugging with the terminal prompt */
+void lube_debug_free(Interp *I);        /* frees I->dbg and its breakpoints */
 int lube_frame_line(Frame *f);
 Value lube_closure_in(Interp *I, FuncDecl *d, Frame *f);
 void lube_keep_arena(Interp *I, Arena *a);
@@ -1545,8 +1701,9 @@ void lube_define(Interp *I, const char *name, Value v);
 int lube_contains(Interp *I, Value container, Value item);
 Value lube_arith(Interp *I, TokenType op, Value a, Value b);
 Value lube_check_elem(Interp *I, const char *holder, int tag, Value v);
-/* The same, the holder's name worked out only when there is something to check (a list of anything takes v) */
-#define CHECK_ELEM(I, holder, tag, v) ((tag) == TT_ANY ? retain(v) : lube_check_elem((I), (holder), (tag), (v)))
+/* The same, the holder's name worked out only when v is not what it holds (a list of anything takes v) */
+#define CHECK_ELEM(I, holder, tag, v) \
+    ((tag) == TT_ANY || value_has_type((v), (tag)) ? retain(v) : lube_check_elem((I), (holder), (tag), (v)))
 Value lube_string_property(Interp *I, Value s, ObjString *name);
 int lube_stack_ok(Interp *I);
 
@@ -1559,6 +1716,9 @@ void register_builtins(Interp *I);
 typedef struct LubeLock LubeLock;   /* a mutex with a condition to wait on */
 #endif
 LubeLock *lock_new(void);         /* lives as long as the process */
+LubeLock *lube_lock_once(LubeLock **slot);  /* thread-safe one-time init of a process-wide lock */
+uint64_t lube_next_id(void);      /* monotonically increasing unique ID (thread-safe) */
+size_t lube_stack_room(char *here);  /* bytes of C stack below `here` */
 void lock_acquire(LubeLock *l);
 void lock_release(LubeLock *l);
 void lock_wait(LubeLock *l);        /* releases the lock while waiting for lock_notify */

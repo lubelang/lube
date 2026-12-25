@@ -80,8 +80,8 @@ error: 'not_a_function' is not a function (it is a Number)
 error: 'five' is not a function (it is a Number)
 error: push() changes its first argument, so call it on a variable (or a field or index of one)
 error: division by zero
-error: cannot change 'FROZEN': it was declared with let (use var for a variable that changes)
-error: undefined variable 'not_declared_anywhere' (declare it first with 'var not_declared_anywhere = ...')
+error: cannot change 'FROZEN': it was declared with imut (use mut for a variable that changes)
+error: undefined variable 'not_declared_anywhere' (declare it first with 'mut not_declared_anywhere = ...')
 error: 'lent' is in use: it was passed with & to a call that has not returned yet
 error: 'helper' is in use: it was passed with & to a call that has not returned yet
 error: a Holder has fields named by text, not a Number

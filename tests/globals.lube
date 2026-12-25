@@ -1,0 +1,369 @@
+// Globals as the VM's shortcuts see them: a statement that assigns to a global var or into one, xs.push(v) on a
+// global, and globals read in place by operators, comparisons, [] and fields. Each gives what the general way
+// gives (this file's output was the same before the shortcuts were there), at the top level and in functions.
+import math
+fn tries(f) { try { f() } catch e { print("error:", e) } }
+
+// ---------- x op= value, x a global var ----------
+mut n = 10
+mut m = 3
+n += 1
+n -= m
+n *= 2
+n /= 4
+n = n ** 2
+n %= 7
+print(n)
+n = 5
+n = m
+n = n + m * 2
+n += n
+print(n, m)
+for i in 0..5 { n += i }
+for i in 0..5 { n = i }
+for i in 0..5 { n -= m }
+print(n)
+mut whole = 7
+whole /= 0.5
+whole %= 4
+print(whole)
+tries(fn() { whole /= 0 })
+tries(fn() { whole %= 0 })
+tries(fn() { whole = "seven" })
+tries(fn() { whole += "seven" })
+print(whole)
+
+// what is not a Number
+mut s = "a"
+s = "b"
+s += "c"
+s += s
+mut long = "a text longer than ten bytes"
+long += "!"
+long = long + s
+print(s, long, len(long))
+tries(fn() { s = 5 })
+tries(fn() { s -= "c" })
+mut flag = true
+flag = false
+flag = not flag
+mut xs = [1, 2]
+xs = [3]
+xs += [4, 5]
+xs = xs + xs
+mut o = {a: 1}
+o = {a: 2, b: 3}
+mut k = int32(5)
+k += 1
+k = int32(9)
+tries(fn() { k = 5.5 })
+mut f = fn(x) => x + 1
+f = fn(x) => x * 2
+print(flag, xs, o, k, f(4))
+tries(fn() { xs = "no" })
+tries(fn() { flag += 1 })
+
+// a let, a fn, a built-in, a name there is no global for
+imut fixed = 1
+fn helper() => 1
+fn in_fn() {
+  n = 100
+  n += 1
+  whole = n
+  s = "from a fn"
+  return n
+}
+print(in_fn(), n, whole, s)
+tries(fn() { nowhere = 1 })
+tries(fn() { nowhere += 1 })
+tries(fn() { nowhere[0] = 1 })
+tries(fn() { print(nowhere + 1) })
+tries(fn() { print(1 + nowhere) })
+tries(fn() { print(nowhere[0]) })
+tries(fn() { print(nowhere.x) })
+tries(fn() { if nowhere < 1 { print("no") } })
+tries(fn() { nowhere.push(1) })
+
+// a value used where it is assigned
+mut chain = 0
+mut other = 0
+other = chain = 5
+print(chain, other, chain = 6, chain)
+imut kept = (chain += 4)
+print(kept, chain)
+
+// ---------- x[i] op= value, x.a op= value ----------
+mut list = [1, 2, 3]
+mut obj = {a: 1, b: {c: [10, 20]}}
+mut map = Map
+mut typed = Number[1, 2]
+mut names = str["a"]
+list[0] = 9
+list[1] += 5
+list[-1] = 0
+obj.a = 2
+obj.a += 1
+obj.b.c[1] = 21
+obj.b.c[0] += 1
+obj["z"] = 26
+map["k"] = 1
+map["k"] += 1
+map[[1, 2]] = "pair"
+typed[0] = 5
+typed[1] *= 3
+names[0] = "b"
+print(list, obj, map, typed, names)
+for i in 0..3 { list[i] = i * i }
+for i in 0..3 { list[i] += n }
+for i in 0..3 { map["k{i}"] = i }
+for i in 0..3 { obj.a = i }
+print(list, map, obj.a)
+tries(fn() { list[3] = 1 })
+tries(fn() { list["x"] = 1 })
+tries(fn() { typed[0] = "x" })
+tries(fn() { names[0] = 1 })
+tries(fn() { obj.missing += 1 })
+imut shared = list
+list[0] = -1
+list[1] = shared[0]
+print(list, shared)
+fn into() {
+  list[0] = 50
+  obj.a = "set in a fn"
+  map["fn"] = list[0] + n
+}
+into()
+print(list, obj.a, map["fn"])
+
+// ---------- xs.push(v), xs a global ----------
+mut bag = []
+mut words = str[]
+mut nums = Number[]
+mut bools = Bool[]
+mut small = int8[]
+mut bytes = Bytes()
+for i in 0..4 { bag.push(i) }
+bag.push("s")
+bag.push([1, 2])
+bag.push(bag[0] + 10)
+push(&bag, 3)
+bag.push(n)             // a global: the call
+bag.push(helper())      // a call: the call
+bag.push(1, 2)          // several: the call
+for i in 0..3 { words.push("w{i}") }
+words.push("a word longer than ten bytes")
+for i in 0..3 { nums.push(i * 1.5) }
+bools.push(true)
+bools.push(1 < 2)
+small.push(5)
+bytes.push(65)
+bytes.push("bc")
+print(bag, words, nums, bools, small, bytes)
+tries(fn() { words.push(1) })
+tries(fn() { nums.push("x") })
+tries(fn() { bools.push(0) })
+tries(fn() { small.push(300) })
+tries(fn() { bytes.push(300) })
+tries(fn() { fixed.push(1) })
+tries(fn() { n.push(1) })
+imut before_push = bag
+bag.push(bag)
+bag.push(len(before_push))
+print(len(bag), len(before_push), bag[-1])
+imut frozen = [1]
+tries(fn() { frozen.push(2) })
+print(frozen)
+fn fills() {
+  for i in 0..3 { words.push("f{i}") }
+  bag.push(0)
+  return len(words)
+}
+print(fills(), len(bag), words[-1])
+tries(fn() { print(bag.push(1)) })
+tries(fn() { imut got = words.push("w") })
+fn push_num(v) { nums.push(v) }     // the same instruction, whatever v is
+fn push_byte(v) { bytes.push(v) }
+push_num(7)
+push_num(8)
+tries(fn() { push_num("nine") })
+push_num(10)
+push_byte(100)
+push_byte("e")
+tries(fn() { push_byte(256) })
+fn local_typed(vals) {
+  mut out = Number[]
+  for v in vals { out.push(v) }
+  return out
+}
+print(nums, bytes, local_typed([1, 2]))
+tries(fn() { local_typed([1, "x", 3]) })
+mut total_pushed = 0
+for i in 0..3 {
+  bag.push(total_pushed)    // a global: the call, x lent to it where it stands
+  total_pushed += len(bag)
+}
+print(len(bag), total_pushed)
+class Stack {
+  mut items = []
+  fn push(x) { this.items = this.items + [x * 2] }
+}
+mut stack = Stack
+stack.push(1)
+stack.push(2)
+mut counter = {n: 0}
+tries(fn() { counter.push(1) })
+print(stack, counter)
+
+// ---------- globals read where they are ----------
+mut a = 6
+mut b = 7
+mut text = "abc"
+mut short = "x"
+mut items = [10, 20, 30]
+mut table = {one: 1, two: 2}
+mut at = 1
+print(a + b, a - 1, 2 * b, a / b > 0.8, a % 4, a ** 2, a + b * 2, (a + 1) * (b - 1))
+print(text + "!", "<" + text, text + short, text * 2, items + [a], [a] + items)
+print(a == 6, a != b, a < b, b <= 7, a > b, a >= 6, text == "abc", text != short, short == "x", "b" in text, a in items, 20 in items)
+print(items[0], items[at], items[at + 1], items[-1], table["one"], table.two, text[at], text[0], (1..10)[at])
+if a < b { print("a < b") }
+if b < a { print("no") } else { print("not b < a") }
+if text == "abc" { print("text is abc") }
+if short != "x" { print("no") }
+if "c" in text { print("c in text") }
+if at in items { print("no") }
+mut turns = 0
+while turns < at + 2 { turns += 1 }
+mut down = 3
+while down > 0 { down -= 1 }
+print(turns, down)
+tries(fn() { print(a + text) })
+tries(fn() { print(text - a) })
+tries(fn() { if a < text { print("no") } })
+tries(fn() { print(items[3]) })
+tries(fn() { print(items[text]) })
+tries(fn() { print(table["three"]) })
+tries(fn() { print(a[0]) })
+tries(fn() { print(table.three) })
+tries(fn() { print(a.x) })
+tries(fn() { print(text.length) })
+print(math.pi > 3, math.sqrt(a + 10), floor(math.e))
+fn reads() {
+  mut total = 0
+  for i in 0..3 { total += items[i] * a + table.one }
+  if total > b and text == "abc" { total += at }
+  return [total, a + b, items[at], table.two, text + short]
+}
+print(reads())
+
+// a class's own name alone makes an instance, wherever it is read
+mut made = 0
+class Dog {
+  mut legs = 4
+  mut name = "rex"
+  constructor() { made += 1 }
+}
+class Plain { mut v = 1 }
+print(Dog == Dog, Dog != Plain, Plain == Plain, made)
+print(Dog.legs, Dog.legs + 1, Dog.name + "!", items[Plain.v], made)
+if Dog == Dog { print("equal dogs", made) }
+if Dog.legs > 3 { print("four legs", made) }
+tries(fn() { print(Dog + 1) })
+tries(fn() { print(Dog < Dog) })
+tries(fn() { print(Dog[0]) })
+print(made)
+class Needs {
+  mut v = 0
+  constructor(x) { this.v = x }
+}
+tries(fn() { print(Needs == 1) })
+tries(fn() { print(Needs.v) })
+class Fails {
+  mut v = 0
+  constructor() { throw "no Fails today" }
+}
+tries(fn() { print(Fails.v) })
+tries(fn() { print(1 + Fails) })
+tries(fn() { if Fails == Fails { print("no") } })
+imut klass = class_of(Dog)
+print(klass == klass, klass == class_of(Plain), made)
+
+// the left one is read before the right one is made
+mut seen = 1
+class Bumps {
+  mut v = 100
+  constructor() { seen += 1 }
+}
+print(seen + Bumps.v, seen, seen == Bumps.v, seen)
+
+// ---------- xs.push(v), v reading globals: each is looked at before v runs ----------
+mut pa = 5
+mut pb = [1, 2]
+mut po = {k: 3}
+mut ps = "s"
+mut pc = 1
+mut pd = 2
+mut pe = 3
+mut out = []
+out.push(pa)
+out.push(pa * 2 + pb[1] + po.k)
+out.push([pa, pb, ps])
+out.push("{ps}-{pa}")
+out.push(pb[pa - 4])
+out.push(po.k)
+out.push(pa + pa + pa)
+for i in 0..3 { out.push(pa + i) }
+for i in 0..2 { out.push(out[i]) }
+push(&out, ps + ps)
+print(out)
+mut nested = [0]
+for i in 0..2 { nested.push(nested) }
+print(nested)
+mut sums = []
+for i in 0..3 { sums.push(pa + pc + pd + pe) }      // four globals
+for i in 0..3 { sums.push(pa + pc + pd + pe + i + made) }  // five: the call
+print(sums)
+mut objs = []
+for i in 0..3 { objs.push(Dog) }                    // a class: the call, which makes an instance
+for i in 0..2 { objs.push(Dog.legs + pa) }
+print(len(objs), objs[0], objs[4], made)
+fn push_pa() { out.push(pa) }                       // the same instruction, whatever pa is
+push_pa()
+push_pa()
+fn while_lent(&x) {
+  tries(push_pa)
+  x += 1
+}
+while_lent(&pa)
+push_pa()
+tries(fn() { out.push(never_made) })
+tries(fn() { for i in 0..2 { out.push(never_made + i) } })
+print(len(out), out[-1], pa)
+mut typed_nums = Number[]
+fn push_as(text) {
+  if text { typed_nums.push(ps) } else { typed_nums.push(pa) }
+}
+push_as(false)
+push_as(false)
+tries(fn() { push_as(true) })
+tries(fn() { push_as(true) })
+push_as(false)
+print(typed_nums)
+fn local_list() {
+  mut l = []
+  for i in 0..3 {
+    l.push(pa + i)
+    l.push(ps)
+  }
+  l.push(pb)
+  l.push(Plain.v)
+  return l
+}
+print(local_list(), local_list() == local_list())
+mut pz = 1
+fn push_pz() { objs.push(pz) }
+push_pz()
+push_pz()
+class pz { mut q = 9 }
+push_pz()
+print(objs[-3], objs[-2], objs[-1])

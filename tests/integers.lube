@@ -1,6 +1,6 @@
 // Sized integers. (Comments can start with // or #.)
-let number1 = int32();      // default 0
-let number2 = int64(23);
+imut number1 = int32();      // default 0
+imut number2 = int64(23);
 print(number1, type(number1), number2, type(number2))
 
 // every size, signed and unsigned
@@ -12,8 +12,8 @@ print(int64("9223372036854775807"), int64("-9223372036854775808"), uint64("18446
 print(int32(3.99), int32(-3.99), int32(true), int32(" 42 "), int32("0x7f"), int32("1_000"), int8(int64(100)))
 
 // arithmetic keeps the type; a plain whole number adapts to it
-var n = int32(7)
-let two = int32(2)
+mut n = int32(7)
+imut two = int32(2)
 print(n + two, n - two, n * two, n / two, n % two, n ** two, type(n * two))
 print(-n / two, -n % two, n + 1, 100 - n, type(n + 1))
 n += 10
@@ -25,24 +25,24 @@ print(int32(5) == 5, int32(5) == int64(5), uint8(5) == 5.0, int8(-1) < uint64(0)
 print(int64("9007199254740993") == 9007199254740992, int64("9007199254740993") > 9007199254740992)
 
 // equal numbers are the same map key
-var names = {}
+mut names = {}
 names[1] = "one"
 names[int64(2)] = "two"
 print(names[int8(1)], names[2], names.has(uint16(2)), len(names))
 
 // usable anywhere a number is
-let xs = [10, 20, 30, 40]
+imut xs = [10, 20, 30, 40]
 print(xs[int8(1)], xs[uint8(3)], xs.slice(int32(1), int32(3)), list(0..int16(3)), "ab" * int32(2))
 print([int32(30), int32(10), int32(20)].sort(), sum([int16(100), int16(200)]), max(uint8(3), uint8(9)))
 print(abs(int32(-5)), floor(int32(5)), num(int32(5)) / 2, str(uint64(7)) + "!", "id-" + int64(42))
 
 // counting with a fixed-size integer
-var total = uint32(0)
+mut total = uint32(0)
 for i in 1..=1000 { total += i }
 print(total, type(total))
 
 // everything that would go wrong is an error instead
-let checks = [
+imut checks = [
   fn() => int8(300),
   fn() => uint8(-1),
   fn() => int32(2147483647) + 1,
@@ -64,7 +64,7 @@ let checks = [
 for check in checks {
   try { print("no error:", check()) } catch e { print(e) }
 }
-var small = int8(120)
+mut small = int8(120)
 try {
   for i in 0..10 { small += 1 }
 } catch e { print(e, "- small stopped at", small) }

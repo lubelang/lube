@@ -706,18 +706,24 @@ RFN(sample) {
         m = lube->list_len(counts);
         if ((double)m != p.n) return lube->error(vm, "sample(): the number of counts does not match the population");
         if (m > 64) cum = (double *)must_alloc(m * sizeof(double));
+        int neg = 0;
         for (size_t i = 0; i < m; i++) {
             double c;
             if (!whole_ok(lube->list_get(counts, i), &c)) {
                 if (cum != small) free(cum);
                 return lube->error(vm, "sample(): counts must be whole Numbers");
             }
+            if (c < 0) neg = 1;
             cum[i] = i ? cum[i - 1] + c : c;
         }
         total = m ? cum[m - 1] : 0;
-        if (total < 0) {
+        if (neg || total < 0) {
             if (cum != small) free(cum);
             return lube->error(vm, "sample(): counts cannot add up to less than 0");
+        }
+        if (total > MAX_WHOLE) {
+            if (cum != small) free(cum);
+            return lube->error(vm, "sample(): counts add up to more than 2^53");
         }
     } else {
         total = p.n;
@@ -888,7 +894,7 @@ RFN(vonmisesvariate) {
 /* What is wrong with gammavariate's alpha and beta, or NULL. */
 static const char *gamma_bad(double alpha, double beta) {
     if (alpha <= 0.0 || beta <= 0.0) return "alpha and beta must be more than 0";
-    if (!isfinite(alpha)) return "alpha must be finite (Python's never returns)";
+    if (!isfinite(2.0 * alpha)) return "alpha must be finite (Python's never returns)";
     return NULL;
 }
 

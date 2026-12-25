@@ -1,9 +1,9 @@
 // multi-byte characters at and across the 10-byte boundary
-let words = ["héllo", "日本語x", "日本語", "aaaaaaaaaé", "aaaaaaaaé", "aaaaaaaaaaé", "😀😀a", "😀😀ab", "😀😀abc", "ñ", "Ωmega", "ÀÉÎÕÜ", "straße", "ǅǆ", "\u{2764}\u{2764}\u{2764}x", "abcdefghi\u{e9}"]
+imut words = ["héllo", "日本語x", "日本語", "aaaaaaaaaé", "aaaaaaaaé", "aaaaaaaaaaé", "😀😀a", "😀😀ab", "😀😀abc", "ñ", "Ωmega", "ÀÉÎÕÜ", "straße", "ǅǆ", "\u{2764}\u{2764}\u{2764}x", "abcdefghi\u{e9}"]
 for w in words {
   print(w, len(w), String(w).length, upper(w), lower(w), reverse(w), chars(w), w[0], w[len(w) - 1], repr(w))
   print(slice(w, 0, 3), slice(w, 1), slice(w, 2, 9), slice(w, -3), split(w, ""), String(w).upper, String(w).lower, String(w).words, String(w).chars)
-  var n = 0
+  mut n = 0
   for ch in w { write(ch, "|"); n += 1 }
   print(" ", n, ord(w), List(w), len(List(w)))
   for i in 0..len(w) { write(ord(w[i]), " ") }

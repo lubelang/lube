@@ -5,10 +5,10 @@ print(m(1500), currency())
 currency("₱")
 print(m(1), currency(), m(1).currency, m(1).symbol, type(m(1).currency), m(1).currency == "PHP")
 currency("USD")
-let x = m(1234.5)
+imut x = m(1234.5)
 print(x.format({code: true}), x.format({thousands: ".", decimal: ","}), x.format({symbol: false}), x.format({symbol: "US$"}), x.format({thousands: "", decimal: "."}))
 print(x.format({thousands: " ' ", decimal: " dot "}), x.format({symbol: "a long symbol"}), x.format({thousands: "abcdefghijk"}))
-var opts = {thousands: "_"}
+mut opts = {thousands: "_"}
 opts.decimal = ":"
 print(x.format(opts))
 add_currency("BTC", "₿", 8)
@@ -21,7 +21,7 @@ try { add_currency("Q", "abcdefghijklmnop", 2) } catch e { print("error:", e) }
 try { print(m(1, "QQQ")) } catch e { print("error:", e) }
 try { print(x.format({thousands: 5})) } catch e { print("error:", e) }
 print(m(10, "USD").to("PHP", 58.25), m(100).split(3), m(100).allocate([1, 2]), sort([m(3), m(1), m(2)]), str(m(2)), type(str(m(2))), "{m(2)}" == str(m(2)))
-var money_map = {}
+mut money_map = {}
 money_map[str(m(1))] = 1
 money_map["$1.00"] = 2
 print(money_map)

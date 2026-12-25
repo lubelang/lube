@@ -6,7 +6,7 @@ error: this str[] can only hold str values, not a Number
 error: push() does not return a value, so there is nothing to use here
 error: f() does not return a value, so there is nothing to use here
 [1, 2, 10, 20]
-error: cannot change 'a': it was declared with let (use var for a variable that changes)
+error: cannot change 'a': it was declared with imut (use mut for a variable that changes)
 Bytes(01 41)
 [2, 2]
 [[0, 2], [0, 1]]

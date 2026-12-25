@@ -2,13 +2,13 @@
 // Without #strict the types are optional; where written, they are checked.
 
 class Shape {
-  var name = "shape"
+  mut name = "shape"
   fn area(): Number => 0
   fn describe(prefix: str = "a"): String => String("{prefix} {this.name}")
 }
 class Rect extends Shape {
-  var w = 1
-  var h = 1
+  mut w = 1
+  mut h = 1
   constructor(w: Number, h: Number) {
     this.w = w
     this.h = h
@@ -21,7 +21,7 @@ class Rect extends Shape {
   fn bigger(other: Shape): Bool => this.area() > other.area()
 }
 
-var r = Rect(2, 3)
+mut r = Rect(2, 3)
 print(r.area(), r.describe(), r.describe("the"), r.bigger(Shape()), r.bigger(Rect(9, 9)))
 r.scale(2)
 print(r)
@@ -35,7 +35,7 @@ try { r.describe(String("x")) } catch e { print(e) }
 // every built-in type can be written
 fn all_types(a: str, b: String, c: Number, d: Bool, e: Object, f: Map, g: List, h: Function, i: Range,
              j: int8, k: uint64, l: str[], m: Map[str, Number]): str => "all accepted"
-var scores = Map[str, Number]
+mut scores = Map[str, Number]
 print(all_types("a", String("b"), 1, true, [1], Map, [2], print, 0..1, 5, 6, str["x"], scores))
 try { all_types("a", "b", 1, true, [1], Map, [2], print, 0..1, 5, 6, str["x"], scores) } catch e { print(e) }
 try { all_types("a", String("b"), 1, true, 5, Map, [2], print, 0..1, 5, 6, str["x"], scores) } catch e { print(e) }
@@ -80,25 +80,25 @@ try { not_a_shape() } catch e { print(e) }
 
 // & parameters: the caller's variable must already have the type (nothing converts)
 fn grow(&xs: Number[], v: Number) { xs.push(v) }
-var nums = Number[]
+mut nums = Number[]
 grow(&nums, 4)
 nums.grow(5)
 print(nums)
-var plain_number = 5
+mut plain_number = 5
 fn bump(&n: int32) { n += 1 }
 try { bump(&plain_number) } catch e { print(e) }
-var counter = int32(1)
+mut counter = int32(1)
 bump(&counter)
 print(counter, type(counter))
 
-// a typed var parameter keeps its declared type
-fn reuse(var o: Object): Object {
+// a typed mut parameter keeps its declared type
+fn reuse(mut o: Object): Object {
   o = {k: 1}
   try { o = 5 } catch e { print(e) }
   return o
 }
 print(reuse([1]))
-fn countdown(var n: Number): Number {
+fn countdown(mut n: Number): Number {
   while n > 0 { n -= 1 }
   return n
 }
@@ -114,7 +114,7 @@ print(broken_default(7))
 // a class named in a type is looked up when the function runs
 fn uses_later(x: DefinedLater): Bool => x is DefinedLater
 class DefinedLater {
-  var v = 0
+  mut v = 0
 }
 print(uses_later(DefinedLater()))
 fn unknown_type(x: NoSuchClass) {}
@@ -123,14 +123,14 @@ fn unknown_default(x: NoSuchClass = 1) {}
 try { unknown_default() } catch e { print(e) }
 fn unknown_result(): NoSuchClass => 1
 try { unknown_result() } catch e { print(e) }
-let not_a_class = 5
+imut not_a_class = 5
 fn not_class_type(x: not_a_class) {}
 try { not_class_type(1) } catch e { print(e) }
 
 // lambdas can declare types too
 print([1, 2].map(fn(x: Number): Number => x * 10))
 try { [1, "two"].map(fn(x: Number): Number => x) } catch e { print(e) }
-let typed_lambda = fn(s: str): Number => len(s)
+imut typed_lambda = fn(s: str): Number => len(s)
 try { typed_lambda(5) } catch e { print(e) }
 
 // untyped functions are unchanged

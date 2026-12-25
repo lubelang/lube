@@ -68,12 +68,13 @@ static int count_frames(Interp *I) {
 /* The variables code paused in frame f can see: its locals that hold a
  * value at this point (the innermost of a name), then what it captured.
  * Returns how many (up to max). */
-static int frame_vars(Frame *f, DebugVar *out, int max) {
+static int frame_vars(Interp *I, Frame *f, DebugVar *out, int max) {
     FuncDecl *d = f->proto;
     int n = 0, pc = (int)(f->pc - d->code.code);
     for (int i = 0; i < d->code.nlocals; i++) {
         LocalInfo *l = &d->code.locals[i];
         if (pc < l->start || pc >= l->end) continue;
+        if (IS_NIL(I->stack[f->base + l->slot])) continue;  /* lent out with & or not yet initialized */
         int k = 0;
         while (k < n && out[k].name != l->name) k++;
         if (k == n && n == max) continue;
@@ -99,7 +100,7 @@ static int frame_vars(Frame *f, DebugVar *out, int max) {
         Frame *owner = f->prev;
         while (owner->base != f->base || owner->block) owner = owner->prev;
         DebugVar more[256];
-        int m = frame_vars(owner, more, 256);
+        int m = frame_vars(I, owner, more, 256);
         for (int i = 0; i < m && n < max; i++) {
             int k = 0;
             while (k < n && out[k].name != more[i].name) k++;
@@ -136,7 +137,7 @@ static FuncDecl *compile_in(Interp *I, Frame *f, const char *text) {
     d->is_arrow = 1;
     d->body = stmts->items[0]->as.expr;
     DebugVar vars[256];
-    int n = frame_vars(f, vars, 256);
+    int n = frame_vars(I, f, vars, 256);
     if (!resolve_debug(I, d, src, arena, lube_frame_src(f), vars, n)) {
         arena_free(arena);
         return NULL;
@@ -499,7 +500,7 @@ static void terminal_stop(Interp *I, const char *reason, const char *text) {
             }
         } else if (!strcmp(cmd, "locals")) {
             DebugVar vars[256];
-            int n = frame_vars(sel, vars, 256);
+            int n = frame_vars(I, sel, vars, 256);
             for (int i = 0; i < n; i++) {
                 Value v = var_value(I, sel, &vars[i]);
                 if (!IS_NIL(v)) show_value(I, vars[i].name->chars, v);
@@ -508,7 +509,7 @@ static void terminal_stop(Interp *I, const char *reason, const char *text) {
             for (size_t i = 0; i < I->globals->used; i++) {
                 MapEntry *e = &I->globals->entries[i];
                 Value origin;
-                if (!e->live || (map_get(I->constants, e->key, &origin) && (int)origin.as.number == ORIGIN_BUILTIN))
+                if (!MAP_LIVE(*e) || (map_get(I->constants, e->key, &origin) && (int)origin.as.number == ORIGIN_BUILTIN))
                     continue;
                 if (e->value.type != VAL_LENT) show_value(I, lube_shown(AS_STRING(e->key)), e->value);
             }
@@ -588,10 +589,20 @@ void lube_debug_terminal(Interp *I) {
     printf("Lube debugger: h lists the commands (Ctrl-C pauses the program)\n");
 }
 
+void lube_debug_free(Interp *I) {
+    Debugger *D = I->dbg;
+    if (!D) return;
+    for (int i = D->nbps - 1; i >= 0; i--) delete_breakpoint(D, i);
+    free(D->bps);
+    free(D);
+    I->dbg = NULL;
+}
+
 #else
 /* LCOV_EXCL_START: never debugged (nothing starts the debugger), so never called */
 void debug_hook(Interp *I) { (void)I; }
 void debug_error(Interp *I) { (void)I; }
 void debug_left_frame(Interp *I) { (void)I; }
+void lube_debug_free(Interp *I) { (void)I; }
 /* LCOV_EXCL_STOP */
 #endif

@@ -63,13 +63,11 @@ VM_OP(OP_SELF) {
     NEXT(1);
 }
 
-/* A global, found where it was (as global_slot finds it), and not a class to make an instance of. */
+/* A global, where it was found before (as global_slot finds it), and not a class to make an instance of. */
 VM_OP2(OP_GLOBAL, OP_GLOBAL_VALUE) {
-    int k = ARG_OF(in), at = CODE->gcache[k];
-    ObjMap *gm = I->globals;
-    if (LUBE_UNLIKELY(at < 0 || (size_t)at >= gm->used || !gm->entries[at].live || gm->entries[at].key.as.obj != K(k).as.obj))
-        GO_SLOW();
-    Value v = gm->entries[at].value;
+    int at = CODE->gcache[ARG_OF(in)].at;
+    if (LUBE_UNLIKELY(at < 0)) GO_SLOW();
+    Value v = I->globals->entries[at].value;
     if (LUBE_UNLIKELY(v.type == VAL_LENT || (OP_OF(in) == OP_GLOBAL_VALUE && IS_CLASS(v)))) GO_SLOW();
     PUSH(retain(v));
     NEXT(1);
@@ -245,6 +243,67 @@ VM_OP(OP_CMP_JUMP) {
     NEXT_AT();
 }
 
+/* The same two, with a global among the operands read in place (OPND_GLOBAL): where the code last found it, when
+ * it is there to read (see global_operand). Numbers here, and what compares strs where they are; anything else
+ * goes the long way, which reads each operand onto the stack first. */
+#define OPERAND(kind, w, top) \
+    ((kind) == OPND_GLOBAL ? global_operand(I, CODE, (int)(w)) : (kind) == OPND_LOCAL ? &LOCAL((int)(w)) \
+     : (kind) == OPND_CONST ? &K(w) : &(top))
+
+VM_PART(binary2g_other) {
+    int arg = ARG_OF(in), bop = arg & 0xff, ka = (arg >> 8) & 3, kb = arg >> 10;
+    const Value *b = OPERAND(kb, ip[2], TOP), *a = OPERAND(ka, ip[1], TOP);
+    Value v;
+    if (!str_eq_op(bop, *a, *b, &v) && !str_in_op(bop, *a, *b, &v)) GO_SLOW();
+    if (ka == OPND_STACK) {
+        Value gone = TOP;
+        TOP = v;
+        release(gone);
+    } else {
+        PUSH(v);
+    }
+    NEXT(3);
+}
+
+VM_OP(OP_BINARY2G) {
+    int arg = ARG_OF(in), bop = arg & 0xff, ka = (arg >> 8) & 3, kb = arg >> 10;
+    const Value *b = OPERAND(kb, ip[2], TOP), *a = OPERAND(ka, ip[1], TOP);
+    Value v;
+    if (LUBE_UNLIKELY(!a || !b)) GO_SLOW();
+    if (LUBE_UNLIKELY(!IS_NUM(*a) || !IS_NUM(*b))) GO_PART(binary2g_other);
+    if (LUBE_UNLIKELY(!num_op(bop, a->as.number, b->as.number, &v))) GO_SLOW();
+    if (ka == OPND_STACK) TOP = v;
+    else PUSH(v);
+    NEXT(3);
+}
+
+VM_PART(cmp_jumpg_other) {
+    int word = (int)ip[1], bop = word & 0xff, ka = (word >> 8) & 3, kb = word >> 10;
+    const Value *b = OPERAND(kb, ip[3], TOP), *a = OPERAND(ka, ip[2], TOP);
+    Value v;
+    if (!str_eq_op(bop, *a, *b, &v) && !str_in_op(bop, *a, *b, &v)) GO_SLOW();
+    if (v.as.boolean) ip += 4;
+    else GOTO_ARG(in);
+    if (ka == OPND_STACK) {
+        Value gone = POP();
+        RELEASE_AT(gone);
+    }
+    NEXT_AT();
+}
+
+VM_OP(OP_CMP_JUMPG) {
+    int word = (int)ip[1], bop = word & 0xff, ka = (word >> 8) & 3, kb = word >> 10;
+    const Value *b = OPERAND(kb, ip[3], TOP), *a = OPERAND(ka, ip[2], TOP);
+    Value v;
+    if (LUBE_UNLIKELY(!a || !b)) GO_SLOW();
+    if (LUBE_UNLIKELY(!IS_NUM(*a) || !IS_NUM(*b))) GO_PART(cmp_jumpg_other);
+    if (LUBE_UNLIKELY(!num_op(bop, a->as.number, b->as.number, &v))) GO_SLOW();  /* (else a Bool: two Numbers compared) */
+    DROP(ka == OPND_STACK);
+    if (v.as.boolean) ip += 4;
+    else GOTO_ARG(in);
+    NEXT_AT();
+}
+
 /* x op= value, a statement, x a local var: the Number cases here; the rest, the general way. */
 VM_PART(set_local_other) {
     SYNC();
@@ -266,7 +325,88 @@ VM_OP(OP_SET_LOCAL) {
     GO_PART(set_local_other);
 }
 
+/* x op= value, a statement, x a global var: a Number into a var that holds one, with no `on` block to run (none
+ * there is, or OP_WATCH_BEFORE found none: its nothing is under the value); the rest, the general way. The var was
+ * seen to be one by a store made that way, and nothing has become a constant, or stopped being one, since. */
+VM_PART(set_global_other) {
+    SYNC();
+    if (op_assign_global(I, f, CODE, (int)ip[2], ((int)ip[1] >> 8) & 1) < 0) GO_RAISE();
+    LOAD_SP();
+    NEXT(3);
+}
+
+VM_OP(OP_SET_GLOBAL) {
+    int word = (int)ip[1], aop = word & 0xff, before = (word >> 8) & 1, k = (word >> 9) - 1;
+    const GlobalAt *ga = &CODE->gcache[ARG_OF(in)];
+    Value rhs = k >= 0 ? K(k) : TOP;
+    if (LUBE_LIKELY(ga->var_epoch == I->epoch && IS_NUM(rhs) &&
+                    (before ? IS_NIL(PEEK(1 + (k < 0))) : !(I->nwatchers | I->nfwatch)))) {
+        Value *g = &I->globals->entries[ga->at].value;
+        if (LUBE_LIKELY(IS_NUM(*g)) &&
+            (aop == T_ASSIGN || num_op(compound_base(aop), g->as.number, rhs.as.number, &rhs))) {
+            *g = rhs;
+            DROP((k < 0) + before);
+            NEXT(3);
+        }
+    }
+    GO_PART(set_global_other);
+}
+
+VM_OP(OP_ASSIGN_GLOBAL) {  /* x[i] op= value, a statement, x a global var: with `on` blocks to run, the long way */
+    const AssignDesc *ad = &CODE->assigns[ARG_OF(in)];
+    int before = ad->before;
+    if (LUBE_LIKELY(!before && !(I->nwatchers | I->nfwatch))) {
+        const PlaceDesc *pd = &CODE->places[ad->place];
+        if (LUBE_LIKELY(ad->op == T_ASSIGN && pd->nkeys == 1 && !pd->is_field[0] && pd->var.kind == VAR_GLOBAL &&
+                        pd->var.cepoch == I->epoch && pd->var.corigin < 0)) {
+            Value key = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
+            if (LUBE_LIKELY(IS_SSTR(key))) {
+                Value *root = global_cached(I, &pd->var);
+                if (LUBE_LIKELY(root && IS_MAP(*root) && root->as.obj->rc == 1)) {
+                    ObjMap *m = AS_MAP(*root);
+                    if (LUBE_LIKELY(!m->klass && m->vtype == TT_ANY && m->ktype == TT_ANY)) {
+                        Value rhs = ad->kconst >= 0 ? retain(K(ad->kconst)) : PEEK(1);
+                        Value *slot = map_slot_sstr(m, key);
+                        Value old = *slot;
+                        *slot = rhs;
+                        DROP(ad->kconst >= 0 ? 1 : 2);
+                        ip += 1;
+                        RELEASE_AT(old);
+                    }
+                }
+            }
+        }
+    }
+    SYNC();
+    int watching = before || I->nwatchers || I->nfwatch;
+    if ((watching ? op_assign_global(I, f, CODE, ARG_OF(in), before) : op_assign(I, f, CODE, ARG_OF(in), 1)) < 0)
+        GO_RAISE();
+    LOAD_SP();
+    NEXT(1);
+}
+
 VM_OP2(OP_ASSIGN, OP_ASSIGN_DROP) {  /* DROP: a statement (the value is not kept) */
+    if (OP_OF(in) == OP_ASSIGN_DROP) {
+        const AssignDesc *ad = &CODE->assigns[ARG_OF(in)];
+        const PlaceDesc *pd = &CODE->places[ad->place];
+        if (ad->op == T_ASSIGN && pd->nkeys == 1 && !pd->is_field[0] && pd->var.kind == VAR_LOCAL &&
+            pd->var.changeable && pd->var.origin != ORIGIN_THIS && !(pd->var.watch && pd->var.watch->n)) {
+            Value key = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
+            Value *root = &LOCAL(pd->var.index);
+            if (LUBE_LIKELY(IS_SSTR(key) && IS_MAP(*root) && root->as.obj->rc == 1)) {
+                ObjMap *m = AS_MAP(*root);
+                if (LUBE_LIKELY(!m->klass && m->vtype == TT_ANY && m->ktype == TT_ANY)) {
+                    Value rhs = ad->kconst >= 0 ? retain(K(ad->kconst)) : PEEK(1);
+                    Value *slot = map_slot_sstr(m, key);
+                    Value old = *slot;
+                    *slot = rhs;
+                    DROP(ad->kconst >= 0 ? 1 : 2);
+                    ip += 1;
+                    RELEASE_AT(old);
+                }
+            }
+        }
+    }
     SYNC();
     if (op_assign(I, f, CODE, ARG_OF(in), OP_OF(in) == OP_ASSIGN_DROP) < 0) GO_RAISE();
     LOAD_SP();
@@ -274,6 +414,38 @@ VM_OP2(OP_ASSIGN, OP_ASSIGN_DROP) {  /* DROP: a statement (the value is not kept
 }
 
 VM_OP(OP_INTERP) {
+    if (LUBE_LIKELY(ARG_OF(in) == 2)) {
+        Value a = PEEK(2), b = PEEK(1);
+        if (LUBE_LIKELY(a.type == VAL_STR && b.type == VAL_NUM)) {
+            double d = b.as.number;
+            if (LUBE_LIKELY(d >= 0.0 && d < 4294967296.0)) {
+                uint32_t u = (uint32_t)d;
+                if (LUBE_LIKELY((double)u == d)) {
+                    static const char p2[] =
+                        "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+                        "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+                        "8081828384858687888990919293949596979899";
+                    char tmp[12], *end = tmp + sizeof tmp, *p = end;
+                    while (u >= 100) {
+                        uint32_t q = u / 100;
+                        memcpy(p -= 2, p2 + 2 * (u - q * 100), 2);
+                        u = q;
+                    }
+                    if (u >= 10) memcpy(p -= 2, p2 + 2 * u, 2);
+                    else *--p = (char)('0' + u);
+                    size_t dn = (size_t)(end - p), len0 = SSTR_LEN(a);
+                    if (LUBE_LIKELY(len0 + dn <= LUBE_SSTR_MAX)) {
+                        Value out = a;
+                        out.ikind = (unsigned char)(len0 + dn);
+                        memcpy(SSTR_CHARS(&out) + len0, p, dn);
+                        DROP(1);
+                        TOP = out;
+                        NEXT(1);
+                    }
+                }
+            }
+        }
+    }
     SYNC();
     op_interp(I, ARG_OF(in));
     LOAD_SP();
@@ -299,6 +471,15 @@ VM_OP(OP_NOT) {
     TOP = BOOL_VAL(!is_truthy(v));
     ip += 1;
     RELEASE_AT(v);
+}
+
+VM_OP(OP_BNOT) {
+    GO_SLOW();
+}
+
+VM_OP(OP_SET_UNSAFE) {
+    f->unsafe_depth = (unsigned char)ARG_OF(in);
+    NEXT(1);
 }
 
 VM_OP(OP_JUMP) {
@@ -353,13 +534,24 @@ VM_PART(index_other) {
 
 VM_OP(OP_INDEX) {
     Value idx = PEEK(1), obj = PEEK(2);
-    double d = IS_NUM(idx) ? idx.as.number : -1;
-    if (LUBE_UNLIKELY(!IS_LIST(obj) || !(d >= 0 && d < (double)AS_LIST(obj)->count && d == (double)(size_t)d)))
-        GO_PART(index_other);
-    DROP(1);
-    TOP = retain(AS_LIST(obj)->items[(size_t)d]);
-    ip += 1;
-    RELEASE_AT(obj);
+    if (IS_LIST(obj)) {
+        double d = IS_NUM(idx) ? idx.as.number : -1;
+        if (LUBE_LIKELY(d >= 0 && d < (double)AS_LIST(obj)->count && d == (double)(size_t)d)) {
+            DROP(1);
+            TOP = retain(AS_LIST(obj)->items[(size_t)d]);
+            ip += 1;
+            RELEASE_AT(obj);
+        }
+    } else if (IS_MAP(obj) && IS_SSTR(idx) && !AS_MAP(obj)->dict) {
+        Value *found = map_find_sstr(AS_MAP(obj), idx);
+        if (LUBE_LIKELY(found != NULL)) {
+            DROP(1);
+            TOP = retain(*found);
+            ip += 1;
+            RELEASE_AT(obj);
+        }
+    }
+    GO_PART(index_other);
 }
 
 /* obj[index], index (and perhaps obj) read in place: see OP_BINARY2. */
@@ -384,16 +576,107 @@ VM_OP(OP_INDEX2) {
     int ka = ARG_OF(in) & 3, kb = ARG_OF(in) >> 2;
     Value idx = kb == OPND_LOCAL ? LOCAL((int)ip[2]) : K(ip[2]);
     Value obj = ka == OPND_LOCAL ? LOCAL((int)ip[1]) : ka == OPND_CONST ? K(ip[1]) : TOP;
-    double d = IS_NUM(idx) ? idx.as.number : -1;
-    if (LUBE_UNLIKELY(!IS_LIST(obj) || !(d >= 0 && d < (double)AS_LIST(obj)->count && d == (double)(size_t)d)))
-        GO_PART(index2_other);
-    ip += 3;
-    if (ka == OPND_STACK) {
-        TOP = retain(AS_LIST(obj)->items[(size_t)d]);
-        RELEASE_AT(obj);
+    if (IS_LIST(obj)) {
+        double d = IS_NUM(idx) ? idx.as.number : -1;
+        if (LUBE_LIKELY(d >= 0 && d < (double)AS_LIST(obj)->count && d == (double)(size_t)d)) {
+            ip += 3;
+            if (ka == OPND_STACK) {
+                TOP = retain(AS_LIST(obj)->items[(size_t)d]);
+                RELEASE_AT(obj);
+            }
+            PUSH(retain(AS_LIST(obj)->items[(size_t)d]));
+            NEXT_AT();
+        }
+    } else if (IS_MAP(obj) && IS_SSTR(idx) && !AS_MAP(obj)->dict) {
+        Value *found = map_find_sstr(AS_MAP(obj), idx);
+        if (LUBE_LIKELY(found != NULL)) {
+            Value item = retain(*found);
+            ip += 3;
+            if (ka == OPND_STACK) {
+                TOP = item;
+                RELEASE_AT(obj);
+            }
+            PUSH(item);
+            NEXT_AT();
+        }
     }
-    PUSH(retain(AS_LIST(obj)->items[(size_t)d]));
-    NEXT_AT();
+    GO_PART(index2_other);
+}
+
+/* obj[index] with a global among the two (see OP_BINARY2G): an item of a List here; an Object's key, a str's
+ * character and the like, the general way, there too; a plugin's object (its "[]" may run code), the long way. */
+VM_PART(index2g_other) {
+    int ka = ARG_OF(in) & 3, kb = ARG_OF(in) >> 2;
+    const Value *idx = OPERAND(kb, ip[2], TOP), *obj = OPERAND(ka, ip[1], TOP);
+    if (IS_FOREIGN(*obj)) GO_SLOW();
+    SYNC();
+    Value v = index_get(I, *obj, *idx);
+    if (IS_ERR(v)) GO_RAISE();
+    if (ka == OPND_STACK) {
+        Value gone = TOP;
+        TOP = v;
+        release(gone);
+    } else {
+        PUSH(v);
+    }
+    NEXT(3);
+}
+
+VM_OP(OP_INDEX2G) {
+    int ka = ARG_OF(in) & 3, kb = ARG_OF(in) >> 2;
+    const Value *idx = OPERAND(kb, ip[2], TOP), *obj = OPERAND(ka, ip[1], TOP);
+    if (LUBE_UNLIKELY(!idx || !obj)) GO_SLOW();
+    if (IS_LIST(*obj)) {
+        double d = IS_NUM(*idx) ? idx->as.number : -1;
+        if (LUBE_LIKELY(d >= 0 && d < (double)AS_LIST(*obj)->count && d == (double)(size_t)d)) {
+            Value item = retain(AS_LIST(*obj)->items[(size_t)d]);
+            ip += 3;
+            if (ka == OPND_STACK) {
+                Value gone = TOP;
+                TOP = item;
+                RELEASE_AT(gone);
+            }
+            PUSH(item);
+            NEXT_AT();
+        }
+    } else if (IS_MAP(*obj) && IS_SSTR(*idx) && !AS_MAP(*obj)->dict) {
+        Value *found = map_find_sstr(AS_MAP(*obj), *idx);
+        if (LUBE_LIKELY(found != NULL)) {
+            Value item = retain(*found);
+            ip += 3;
+            if (ka == OPND_STACK) {
+                Value gone = TOP;
+                TOP = item;
+                RELEASE_AT(gone);
+            }
+            PUSH(item);
+            NEXT_AT();
+        }
+    }
+    GO_PART(index2g_other);
+}
+#undef OPERAND
+
+/* x.name, x a global holding an instance: read where it is; an Object's key, a package's member (math.pi) and
+ * the like, the general way, there too; a global to be read the long way, or a plugin's object (its property
+ * may run code): the long way. */
+VM_PART(field_global_other) {
+    const Value *obj = global_operand(I, CODE, ARG_OF(in));
+    if (IS_FOREIGN(*obj) || IS_COMPONENT(*obj)) GO_SLOW();
+    SYNC();
+    Value v = field_get(I, *obj, AS_STRING(K(ip[1])));
+    if (IS_ERR(v)) GO_RAISE();
+    PUSH(v);
+    NEXT(2);
+}
+
+VM_OP(OP_FIELD_GLOBAL) {
+    const Value *obj = global_operand(I, CODE, ARG_OF(in));
+    if (LUBE_UNLIKELY(!obj)) GO_SLOW();
+    int fs = IS_INSTANCE(*obj) ? field_slot(AS_MAP(*obj), AS_STRING(K(ip[1]))) : -1;
+    if (LUBE_UNLIKELY(fs < 0)) GO_PART(field_global_other);
+    PUSH(retain(AS_MAP(*obj)->entries[fs].value));
+    NEXT(2);
 }
 
 /* x.name, x a local holding an instance: read in place; else (field_local_other) the general way: an Object's
@@ -496,7 +779,8 @@ VM_OP2(OP_CALL, OP_CALL_FN) {
             nf->nloans = 0;
             nf->dbg_line = DBG_NO_LINE;
             nf->this_locked = nf->construct = nf->entry = nf->block = nf->slow_ret = 0;
-            nf->unused[0] = nf->unused[1] = nf->unused[2] = 0;
+            nf->unsafe_depth = 0;
+            nf->unused[0] = nf->unused[1] = 0;
             nf->base = nb;
             nf->opbase = nb + d->nslots;
             nf->argc = argc;
@@ -537,6 +821,66 @@ VM_PART(method_prep_other) {
     LOAD_SP();
     NEXT(1);
 }
+
+/* x.name(, x a global: a package's function (math.sqrt(: the one last called here, if its global is still where
+ * it was, as op_method_prep finds it, and package_callee), or what OP_METHOD_PREP below has for a local: the
+ * method of an instance's class last found here, x lent to it when x is a var (as place_changeable says: looked
+ * at since anything last became a constant); or a built-in, with x lent when it changes its first argument. */
+#if VM_SLIM_CALL
+VM_PART(method_prep_global) {
+    MethodDesc *md = &CODE->methods[ARG_OF(in)];
+    const VarRef *rv = &CODE->places[md->recv_place].var;
+    Value *root = global_cached(I, rv);
+    if (LUBE_UNLIKELY(!root || I->npending >= I->cap_pending)) GO_PART(method_prep_other);
+    PendingCall *p = &I->pending[I->npending];
+    p->callee = (int)(SP - I->stack);
+    p->has_slot = 1;
+    p->place.nkeys = 0;
+    p->place.root = rv;
+    if (IS_PACKAGE(*root)) {
+        ObjMap *g = I->globals;
+        int at = md->cache_gslot - 1;
+        if (md->cache_pkg == AS_PACKAGE(*root)->name && at >= 0 && (size_t)at < g->used && MAP_LIVE(g->entries[at]) &&
+            g->entries[at].key.as.obj == (Obj *)md->cache_key && IS_CALLABLE(g->entries[at].value)) {
+            I->npending++;
+            p->mode = SELF_NONE;
+            PUSH(retain(g->entries[at].value));
+            PUSH(NIL_VAL);
+            NEXT(1);
+        }
+    } else if (IS_INSTANCE(*root)) {
+        if (AS_MAP(*root)->klass == md->cache_class && md->cache_epoch == I->epoch && !IS_NIL(md->cache_method) &&
+            rv->cepoch == I->epoch) {
+            I->npending++;
+            PUSH(retain(md->cache_method));
+            if (rv->corigin < 0) {
+                p->mode = SELF_LEND;
+                PUSH(NIL_VAL);
+            } else {  /* a let: the method gets its value, and may not change it */
+                p->mode = SELF_LOCKED;
+                PUSH(retain(*root));
+            }
+            NEXT(1);
+        }
+    } else if ((root->type == VAL_STR || (root->type == VAL_OBJ && !IS_MAP(*root) && !LUBE_OWN_METHODS(OBJ_TYPE(*root)))) &&
+               md->fallback.kind == VAR_GLOBAL) {
+        Value *fn = global_cached(I, &md->fallback);
+        if (fn && IS_NATIVE(*fn)) {
+            I->npending++;
+            PUSH(retain(*fn));
+            if (AS_NATIVE(*fn)->changes_first) {
+                p->mode = SELF_LEND;
+                PUSH(NIL_VAL);
+            } else {
+                p->mode = SELF_VALUE;
+                PUSH(retain(*root));
+            }
+            NEXT(1);
+        }
+    }
+    GO_PART(method_prep_other);
+}
+#endif
 
 VM_OP(OP_METHOD_PREP) {
 #if VM_SLIM_CALL
@@ -585,23 +929,7 @@ VM_OP(OP_METHOD_PREP) {
                 NEXT(1);
             }
         }
-        /* math.sqrt(: a package in a global, and its function last called here still where it was (as
-         * op_method_prep finds it, and package_callee) */
-        ObjMap *g = I->globals;
-        int at = md->cache_gslot - 1;
-        if (pd->nkeys == 0 && rv->kind == VAR_GLOBAL && (root = global_cached(I, rv)) != NULL && IS_PACKAGE(*root) &&
-            md->cache_pkg == AS_PACKAGE(*root)->name && at >= 0 && (size_t)at < g->used && g->entries[at].live &&
-            g->entries[at].key.as.obj == (Obj *)md->cache_key && IS_CALLABLE(g->entries[at].value) &&
-            I->npending < I->cap_pending) {
-            PendingCall *p = &I->pending[I->npending++];
-            p->callee = (int)(SP - I->stack);
-            p->has_slot = 1;
-            p->place.nkeys = 0;
-            p->mode = SELF_NONE;
-            PUSH(retain(g->entries[at].value));
-            PUSH(NIL_VAL);
-            NEXT(1);
-        }
+        if (pd->nkeys == 0 && rv->kind == VAR_GLOBAL) GO_PART(method_prep_global);
     }
 #endif
     GO_PART(method_prep_other);
@@ -615,8 +943,9 @@ VM_PART(invoke_other) {
 }
 
 /* x.f(args), f a built-in: one that takes x by value (s.ends_with(t)), a package's (math.sqrt(x), with no x in
- * front), or one that changes x, a local that can change and that nothing watches (xs.push(v): x is lent to it,
- * and given back), given as many arguments as it takes: called here. */
+ * front), or one that changes x, a local that can change and that nothing watches, or such a global (see
+ * global_lendable) (xs.push(v): x is lent to it, and given back), given as many arguments as it takes: called
+ * here. */
 VM_PART(invoke_native) {
     const CallDesc *cd = &CODE->calls[ARG_OF(in)];
     PendingCall *pc = &I->pending[I->npending - 1];
@@ -624,22 +953,45 @@ VM_PART(invoke_native) {
     ObjNative *nf = AS_NATIVE(*cv);
     const VarRef *rv = pc->place.root;
     int lend = pc->mode == SELF_LEND, self = lend || pc->mode == SELF_VALUE, argc = self + cd->nargs;
+    Value *root = NULL;  /* x, to lend */
+    if (lend && nf->changes_first && pc->place.nkeys == 0) {
+        if (rv->kind == VAR_LOCAL) {
+            if (rv->changeable && !(rv->origin == ORIGIN_THIS && f->this_locked) && !(rv->watch && rv->watch->n))
+                root = &LOCAL(rv->index);
+        } else if (rv->kind == VAR_GLOBAL) {
+            root = global_lendable(I, rv);
+        }
+    }
     if (LUBE_UNLIKELY(cd->refs || !pc->has_slot || !(self || pc->mode == SELF_NONE) || argc < nf->min_args ||
-                      (nf->max_args >= 0 && argc > nf->max_args) ||
-                      (lend ? !nf->changes_first || pc->place.nkeys != 0 || rv->kind != VAR_LOCAL || !rv->changeable ||
-                                  (rv->origin == ORIGIN_THIS && f->this_locked) || (rv->watch && rv->watch->n)
-                            : nf->changes_first)))
+                      (nf->max_args >= 0 && argc > nf->max_args) || (lend ? !root : nf->changes_first)))
         GO_PART(invoke_other);  /* (the errors, and the other ways to lend) */
+    if (nf->fast_op && !lend && argc == 2 && IS_SSTR(cv[2 - self]) && IS_SSTR(cv[3 - self])) {
+        Value sa = cv[2 - self], sb = cv[3 - self];
+        size_t sl = SSTR_LEN(sa), pl = SSTR_LEN(sb);
+        int ok;
+        if (nf->fast_op == 1)
+            ok = pl == 1 ? (sl >= 1 && SSTR_CHARS(&sa)[sl - 1] == SSTR_CHARS(&sb)[0])
+                         : (pl <= sl && memcmp(SSTR_CHARS(&sa) + sl - pl, SSTR_CHARS(&sb), pl) == 0);
+        else
+            ok = pl == 1 ? (sl >= 1 && SSTR_CHARS(&sa)[0] == SSTR_CHARS(&sb)[0])
+                         : (pl <= sl && memcmp(SSTR_CHARS(&sa), SSTR_CHARS(&sb), pl) == 0);
+        I->npending--;
+        Value fnv = *cv;
+        *cv = BOOL_VAL(ok);
+        SET_SP(cv + 1);
+        ip += 1;
+        RELEASE_AT(fnv);
+    }
     I->npending--;
     if (lend) {  /* x is lent to it (in use meanwhile) */
-        Value *root = &LOCAL(rv->index);
         cv[1] = *root;
-        *root = NIL_VAL;
+        *root = rv->kind == VAR_LOCAL ? NIL_VAL : LENT_VAL;
     }
     SYNC();
     Value r = (I->calling = nf)->fn(I, argc, cv + 2 - self);
-    if (lend) {  /* ...and given back, whatever happened (pc may have moved: the built-in may have made calls) */
-        LOCAL(rv->index) = cv[1];
+    if (lend) {  /* ...and given back, whatever happened (pc may have moved: the built-in may have made calls;
+                    and a global's value too) */
+        *(rv->kind == VAR_LOCAL ? &LOCAL(rv->index) : global_cached(I, rv)) = cv[1];
         cv[1] = NIL_VAL;
     }
     if (IS_ERR(r)) GO_RAISE();
@@ -663,14 +1015,18 @@ VM_OP(OP_INVOKE) {
         int argc = 1 + cd->nargs, nb = pc->callee + 1;
         const VarRef *rv = pc->place.root;
         int lend = pc->mode == SELF_LEND;
+        Value *root = NULL;  /* x, to lend: a local nothing watches, or such a global (see global_lendable) */
+        if (lend && pc->place.nkeys == 0) {
+            if (rv->kind == VAR_LOCAL) root = rv->watch && rv->watch->n ? NULL : &LOCAL(rv->index);
+            else if (rv->kind == VAR_GLOBAL) root = global_lendable(I, rv);
+        }
         if (LUBE_LIKELY(d->fast_margc == argc + 1 && !f->last && nb + d->frame_need <= LUBE_STACK_MAX &&
-                        (lend ? pc->place.nkeys == 0 && rv->kind == VAR_LOCAL && !(rv->watch && rv->watch->n)
+                        (lend ? root != NULL && (!d->owner || (IS_INSTANCE(*root) && AS_MAP(*root)->klass == d->owner))
                               : pc->mode == SELF_LOCKED))) {
             I->npending--;
             if (lend) {
-                Value *root = &LOCAL(rv->index);
                 cv[1] = *root;  /* (its arguments are in place after it) */
-                *root = NIL_VAL;
+                *root = rv->kind == VAR_LOCAL ? NIL_VAL : LENT_VAL;
             }
             Value *top = cv + 1 + d->nslots;
             for (Value *p = SP; p < top; p++) *p = NIL_VAL;
@@ -688,7 +1044,8 @@ VM_OP(OP_INVOKE) {
             nf->this_locked = (unsigned char)!lend;
             nf->construct = nf->entry = nf->block = 0;
             nf->slow_ret = lend ? 2 : 0;
-            nf->unused[0] = nf->unused[1] = nf->unused[2] = 0;
+            nf->unsafe_depth = 0;
+            nf->unused[0] = nf->unused[1] = 0;
             nf->base = nb;
             nf->opbase = nb + d->nslots;
             nf->argc = argc;
@@ -700,7 +1057,26 @@ VM_OP(OP_INVOKE) {
             NEXT_AT();
         }
     }
-    if (IS_NATIVE(*cv)) GO_PART(invoke_native);
+    if (IS_NATIVE(*cv)) {
+        ObjNative *nf = AS_NATIVE(*cv);
+        if (nf->fast_op && !cd->refs && pc->has_slot && pc->mode == SELF_VALUE && cd->nargs == 1 &&
+            IS_SSTR(cv[1]) && IS_SSTR(cv[2])) {
+            Value sa = cv[1], sb = cv[2];
+            size_t sl = SSTR_LEN(sa), pl = SSTR_LEN(sb);
+            int ok = nf->fast_op == 1
+                         ? (pl == 1 ? (sl >= 1 && SSTR_CHARS(&sa)[sl - 1] == SSTR_CHARS(&sb)[0])
+                                    : (pl <= sl && memcmp(SSTR_CHARS(&sa) + sl - pl, SSTR_CHARS(&sb), pl) == 0))
+                         : (pl == 1 ? (sl >= 1 && SSTR_CHARS(&sa)[0] == SSTR_CHARS(&sb)[0])
+                                    : (pl <= sl && memcmp(SSTR_CHARS(&sa), SSTR_CHARS(&sb), pl) == 0));
+            I->npending--;
+            Value fnv = *cv;
+            *cv = BOOL_VAL(ok);
+            SET_SP(cv + 1);
+            ip += 1;
+            RELEASE_AT(fnv);
+        }
+        GO_PART(invoke_native);
+    }
 #endif
     GO_PART(invoke_other);
 }
@@ -767,7 +1143,7 @@ VM_PART(return_lent) {
     ip = f->pc + 1;
     CALL_REGS(f->proto, f->slots);
     if (--callee->obj.rc == 0) obj_destroy(&callee->obj);
-    Value *root = &LOCAL(rv->index), old = *root;
+    Value *root = rv->kind == VAR_LOCAL ? &LOCAL(rv->index) : global_cached(I, rv), old = *root;
     *root = self;
     release(old);
     NEXT_AT();
@@ -864,7 +1240,7 @@ VM_PART(for_next_other) {
     } else if (IS_MAP(st[0])) {  /* keys (and values) */
         ObjMap *m = AS_MAP(st[0]);
         size_t i = (size_t)st[1].as.number;
-        while (i < m->used && !m->entries[i].live) i++;
+        while (i < m->used && !MAP_LIVE(m->entries[i])) i++;
         if (i >= m->used) {
             GOTO_ARG(in);
             NEXT_AT();
@@ -955,29 +1331,53 @@ VM_OP(OP_PUSH_CHECK) {
     MethodDesc *md = &CODE->methods[ARG_OF(in)];
     const VarRef *rv = &CODE->places[md->recv_place].var;
     Value *root = &LOCAL(rv->index);
-    if (((IS_LIST(*root) && AS_LIST(*root)->elem == TT_ANY) || IS_BYTES(*root)) && !(rv->watch && rv->watch->n)) {
+    if (PUSH_TAKES(*root) && !(rv->watch && rv->watch->n)) {
         Value *push = global_cached(I, &md->fallback);
         if (LUBE_UNLIKELY(!push)) GO_SLOW();  /* (found the long way, and where it is remembered) */
-        if (IS_NATIVE(*push) && AS_NATIVE(*push)->changes_first == 2) NEXT(2);
+        if (IS_NATIVE(*push) && AS_NATIVE(*push)->changes_first == 2 && push_value_quiet(I, CODE, md)) NEXT(2);
     }
     GOTO_WORD(ip[1]);
     NEXT_AT();
 }
 
 /* ...appended as n_push does it (to a copy, if the List is shared: xs.push(xs)). */
+#define PUSH_DO(root)                                                                              \
+    do {                                                                                           \
+        if (LUBE_UNLIKELY(!IS_LIST(*root))) GO_SLOW(); /* (Bytes) */                               \
+        if (LUBE_UNLIKELY(!PUSH_FITS(AS_LIST(*root)->elem, TOP))) GO_SLOW(); /* (the call) */      \
+        if (LUBE_UNLIKELY(root->as.obj->rc != 1)) make_unique(root);                               \
+        ObjList *l = AS_LIST(*root);                                                               \
+        if (LUBE_LIKELY(l->count < l->capacity)) l->items[l->count++] = TOP; /* (the List's now) */ \
+        else list_push(l, TOP);                                                                    \
+        GOTO_WORD(ip[1]);                                                                          \
+        if (OP_OF(*ip) == OP_POP) { /* (a statement: its nothing would be dropped) */              \
+            ip++;                                                                                  \
+            DROP(1);                                                                               \
+        } else {                                                                                   \
+            TOP = NIL_VAL;                                                                         \
+        }                                                                                          \
+        NEXT_AT();                                                                                 \
+    } while (0)
+
 VM_OP(OP_PUSH_DO) {
     Value *root = &LOCAL(ARG_OF(in));
-    if (LUBE_UNLIKELY(!IS_LIST(*root))) GO_SLOW();  /* (Bytes) */
-    if (LUBE_UNLIKELY(root->as.obj->rc != 1)) make_unique(root);
-    ObjList *l = AS_LIST(*root);
-    if (LUBE_LIKELY(l->count < l->capacity)) l->items[l->count++] = TOP;  /* (the List takes it over) */
-    else list_push(l, TOP);
-    GOTO_WORD(ip[1]);
-    if (OP_OF(*ip) == OP_POP) {  /* (a statement: its nothing would be dropped) */
-        ip++;
-        DROP(1);
-    } else {
-        TOP = NIL_VAL;
+    PUSH_DO(root);
+}
+
+/* The same, xs a global var (see global_push_root). */
+VM_OP(OP_GPUSH_CHECK) {
+    MethodDesc *md = &CODE->methods[ARG_OF(in)];
+    if (global_push_root(I, &CODE->places[md->recv_place].var)) {
+        Value *push = global_cached(I, &md->fallback);
+        if (LUBE_UNLIKELY(!push)) GO_SLOW();  /* (found the long way, and where it is remembered) */
+        if (IS_NATIVE(*push) && AS_NATIVE(*push)->changes_first == 2 && push_value_quiet(I, CODE, md)) NEXT(2);
     }
+    GOTO_WORD(ip[1]);
     NEXT_AT();
 }
+
+VM_OP(OP_GPUSH_DO) {
+    Value *root = global_cached(I, &CODE->places[CODE->methods[ARG_OF(in)].recv_place].var);
+    PUSH_DO(root);
+}
+#undef PUSH_DO

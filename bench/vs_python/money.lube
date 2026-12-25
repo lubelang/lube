@@ -6,22 +6,22 @@ import random
 
 fn units(xs) => map(xs, fn(x) => x.units)
 fn weighted(xs) {  // a checksum that depends on the order
-  var s = 0
+  mut s = 0
   for i, x in xs { s += (i + 1) * x }
   return s
 }
 
 for n in [1000, 100000] {
   random.seed(5)
-  let cents = map(list(0..n), fn(i) => random.randint(1, 10000000))
-  let nums = map(cents, fn(c) => c / 100)
-  let texts = map(cents, fn(c) => "{floor(c / 100)}.{pad_left(c % 100, 2, "0")}")
-  let ms = map(nums, fn(x) => m(x))
+  imut cents = map(list(0..n), fn(i) => random.randint(1, 10000000))
+  imut nums = map(cents, fn(c) => c / 100)
+  imut texts = map(cents, fn(c) => "{floor(c / 100)}.{pad_left(c % 100, 2, "0")}")
+  imut ms = map(nums, fn(x) => m(x))
 
   bench("from_number", n, fn() => map(nums, fn(x) => m(x)))
   bench("from_text", n, fn() => map(texts, fn(t) => m(t)))
   bench("add_loop", n, fn() {
-    var t = m(0)
+    mut t = m(0)
     for x in ms { t += x }
     return t
   })
@@ -31,14 +31,14 @@ for n in [1000, 100000] {
   bench("multiply_int", n, fn() => map(ms, fn(x) => x * 3))
   bench("divide_round", n, fn() => map(ms, fn(x) => x / 3))
   bench("tax_total", n, fn() {
-    var t = m(0)
+    mut t = m(0)
     for x in ms { t += x * 0.0725 }
     return t
   })
   bench("compound_interest", n, fn() {
-    var t = m(0)
+    mut t = m(0)
     for x in ms {
-      var b = x
+      mut b = x
       for k in 0..12 { b = b * 1.01 }
       t += b
     }

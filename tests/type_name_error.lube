@@ -1,2 +1,2 @@
 // type names are reserved
-let List = [1, 2]
+imut List = [1, 2]

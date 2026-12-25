@@ -513,7 +513,7 @@ static void resolve_component(Resolver *R, FuncDecl *d) {
         rerror(R, d->line, "a component is declared at the top level of a file, as fn Name(...) component { ... }");
     for (int i = 0; i < d->nparams; i++)
         if (d->modes[i] != PARAM_LET)
-            rerror(R, d->line, "a component's parameters are plain: '%s' cannot take & or var", d->params[i]->chars);
+            rerror(R, d->line, "a component's parameters are plain: '%s' cannot take & or mut", d->params[i]->chars);
     d->comp_slot = f->nslots++;
     if (f->nslots > f->max_slots) f->max_slots = f->nslots;
     NodeList *stmts = &d->body->as.block.stmts;
@@ -571,7 +571,7 @@ static void resolve_component(Resolver *R, FuncDecl *d) {
             FuncDecl *h = s->as.let.value->as.func;
             for (int k = 0; k < h->nparams; k++)
                 if (h->modes[k] != PARAM_LET || h->defaults[k])
-                    rerror(R, h->line, "a handler's parameters are plain: '%s' cannot take &, var or a default",
+                    rerror(R, h->line, "a handler's parameters are plain: '%s' cannot take &, mut or a default",
                            h->params[k]->chars);
             if (h->ret.set) rerror(R, h->line, "a handler cannot have a return type");
             if (!strcmp(h->name->chars, "view") || !strcmp(h->name->chars, "leave"))
@@ -661,8 +661,8 @@ static void resolve_node(Resolver *R, Node *n) {
         n->as.var = lookup(R, R->fn, name, 1);
         for (int i = 0; n->as.var.kind == VAR_GLOBAL && !R->in_view && i < R->nview_lets; i++)
             if (R->view_lets[i] == name)
-                rerror(R, n->line, "'%s' is a let of the component, worked out again with each view: only the view sees "
-                                   "it (make it a var to keep it, or work it out where it is needed)", name->chars);
+                rerror(R, n->line, "'%s' is an imut of the component, worked out again with each view: only the view sees "
+                                   "it (make it a mut to keep it, or work it out where it is needed)", name->chars);
         if (n->as.var.kind == VAR_GLOBAL && !strcmp(name->chars, "this"))
             rerror(R, n->line, "'this' can only be used inside a class's methods and constructor");
         break;
@@ -817,6 +817,9 @@ static void resolve_node(Resolver *R, Node *n) {
     }
     case N_BLOCK:
         resolve_block(R, n);
+        break;
+    case N_UNSAFE:
+        resolve_block(R, n->as.unsafe_b.body);
         break;
     case N_IF:
         resolve(R, n->as.if_s.cond);

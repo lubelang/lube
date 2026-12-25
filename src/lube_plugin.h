@@ -51,8 +51,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LUBE_PLUGIN_API 3  /* this header's version; later ones only add to LubeAPI (2: operators, ranges,
-                              plugins that use each other; 3: take_error) */
+#define LUBE_PLUGIN_API 4  /* this header's version; later ones only add to LubeAPI (2: operators, ranges,
+                              plugins that use each other; 3: take_error; 4: unsafe, exact ints, shareable) */
 
 #ifdef _WIN32
 #define LUBE_PLUGIN_EXPORT __declspec(dllexport)
@@ -201,6 +201,24 @@ typedef struct LubeAPI {
      * says into buf, as "file:line: message" when Lube code raised it, and returns snprintf's count. The error
      * is then gone: the plugin returns a value of its own, not the failed one. */
     int (*take_error)(LubeVM *vm, char *buf, size_t size);
+
+    /* --- version 4 (systems-level programming) --- */
+    /* Whether the current Lube frame is inside an `unsafe { ... }` block. */
+    int (*in_unsafe)(LubeVM *vm);
+    /* Exact 64-bit integer extraction (succeeds for sized integers and exact whole Numbers in range). */
+    int (*int64)(LubeValue v, int64_t *out);
+    int (*uint64)(LubeValue v, uint64_t *out);
+    /* Sized integer kind: 0..7 = int8, int16, int32, int64, uint8, uint16, uint32, uint64; -1 if not a sized int. */
+    int (*int_kind)(LubeValue v);
+    /* Constructs a sized integer value (kind 0..3 signed from s, 4..7 unsigned from u). */
+    LubeValue (*sized_int)(int kind, int64_t s, uint64_t u);
+    /* Marks a plugin type as shareable across isolates (spawn/channel).
+     *   share(data)       returns a process-wide handle with +1 reference count
+     *   retain_h(handle)  increments the handle's reference count and returns it
+     *   unshare(handle)   decrements the handle's reference count (frees if 0)
+     *   attach(data, h)   initializes a fresh foreign object's data taking ownership of one reference to h */
+    void (*shareable)(LubeType *type, void *(*share)(const void *data), void *(*retain_h)(void *handle),
+                      void (*unshare)(void *handle), void (*attach)(void *data, void *handle));
 } LubeAPI;
 
 #ifdef __cplusplus

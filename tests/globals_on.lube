@@ -1,0 +1,170 @@
+// Globals with `on` blocks watching them, globals lent out with &, and names made again as something else: the
+// VM's shortcuts for globals (see globals.lube) stand aside for each. This file's output was the same before
+// the shortcuts were there.
+fn tries(f) { try { f() } catch e { print("error:", e) } }
+
+// ---------- `on` blocks: every way a global is assigned runs them as before ----------
+mut score = 0
+mut best = 0
+mut log = str[]
+mut grid = [[0, 0], [0, 0]]
+mut player = {hp: 10, name: "ada"}
+score += 1              // before any block: nothing to run (and the var is remembered as one)
+score = 2
+grid[0][0] = 1
+log.push("start")
+on score (old, new) { print("score", old, "->", new) }
+on log (old, new) { print("log", len(old), "->", len(new)) }
+on grid (old, new) { print("grid", old, "->", new) }
+on player.hp (old, new) { print("hp", old, "->", new) }
+score += 1
+score = 3               // the same: nothing runs
+score = 10
+score -= best
+score = score + 1
+score = best + score
+for i in 0..3 { score += i }
+for i in 0..2 { score = score }
+imut amount = 5
+score += amount
+score *= amount - 4
+grid[0][1] = 2
+grid[1] = [3, 4]
+grid[1][0] += 0         // the same
+grid[1][amount - 4] += 1
+log.push("a")
+log.push("b {amount}")
+push(&log, "c")
+log += ["d"]
+player.hp -= 3
+player.name = "bob"     // not what the block watches
+player["hp"] = 7        // the same
+player.hp = score
+print(score, grid, log, player)
+
+// an assignment used as a value
+imut was = (score = 77)
+best = score = 78
+print(was, best, score = 78, score += 1, grid[0][0] = 5, log[0] = "begin")
+score = 19
+grid[0][0] = 1
+log[0] = "start"
+best = 0
+
+// what the right side does to the var is seen from where the statement began
+fn bump() {
+  score = 500
+  return 1
+}
+score = bump()
+print("score is", score)
+score += bump()
+print("score is", score)
+fn grow() {
+  log.push("grown")
+  return 0
+}
+log[grow()] = "first"
+print(log)
+
+// an assignment that fails changes nothing, and runs nothing
+tries(fn() { score = "high" })
+tries(fn() { score += "high" })
+tries(fn() { grid[5] = 1 })
+tries(fn() { log.push(5) })
+for i in 0..2 { tries(fn() { score /= 0 }) }
+print(score, grid, log)
+
+// a block that fails, a block made later, a block's own changes
+mut fragile = 1
+on fragile (old, new) { if new > 2 { throw "too high: {new}" } }
+fragile = 2
+tries(fn() { fragile = 3 })
+tries(fn() { fragile += 1 })
+print(fragile)
+mut late = 0
+for i in 0..3 { late += 1 }
+on late (old, new) { print("late", old, "->", new) }
+for i in 0..2 { late += 1 }
+late = 0
+mut looped = 0
+on looped (old, new) {
+  print("looped", old, "->", new)
+  if new < 3 { looped = new + 1 }
+}
+looped = 1
+print(looped)
+
+// a block in a function, watching a global another function changes
+mut shared = 0
+fn changes() {
+  shared += 1
+  shared = shared * 2
+}
+fn watches() {
+  mut seen = 0
+  on shared (old, new) { seen += new }
+  shared = 5
+  changes()
+  shared += 10
+  return seen
+}
+print(watches(), shared)
+shared = 1              // the block is gone
+print(shared)
+
+// ---------- a global lent out with & is in use meanwhile ----------
+mut lent = [1, 2]
+mut num = 1
+fn uses(&xs) {
+  tries(fn() { lent.push(3) })
+  tries(fn() { lent[0] = 9 })
+  tries(fn() { lent = [] })
+  tries(fn() { print(lent[0]) })
+  tries(fn() { print(lent == lent) })
+  tries(fn() { if lent == [] { print("no") } })
+  tries(fn() { print(len(lent)) })
+  xs.push(4)
+}
+uses(&lent)
+fn uses_num(&x) {
+  tries(fn() { num += 1 })
+  tries(fn() { num = 7 })
+  tries(fn() { print(num + 1) })
+  tries(fn() { if num < 2 { print("no") } })
+  x += 10
+}
+uses_num(&num)
+print(lent, num)
+
+// ---------- a name made again as something else: code that knew it finds out ----------
+mut thing = 1
+fn add_one() { thing += 1 }
+fn set_it() { thing = 50 }
+fn read_it() => thing + 1
+fn push_it() { thing.push(1) }
+add_one()
+set_it()
+add_one()
+print(read_it(), thing)
+mut thing = [1]
+tries(add_one)
+push_it()
+print(thing, len(thing))
+tries(set_it)
+class thing { mut v = 7 }
+tries(add_one)
+tries(set_it)
+tries(read_it)
+tries(push_it)
+print(thing.v)
+mut count = 0
+fn counts() {
+  for i in 0..3 { count += 1 }
+  return count
+}
+print(counts())
+mut count = "none"
+tries(counts)
+mut count = 10
+print(counts(), count)

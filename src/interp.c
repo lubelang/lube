@@ -288,12 +288,15 @@ static void set_global_type(Interp *I, ObjString *name, TypeDesc d) {
 /* A var keeps the type it starts with (values of a subtype are fine).
  * Takes over v; returns the value to store, or raises an error. */
 static Value keep_type(Interp *I, const VarRef *r, Value v) {
-    TypeDesc *d = r->kind == VAR_LOCAL ? &I->decl[I->frame->base + r->index] : global_type(I, r->name);
+    TypeDesc *d = r->kind == VAR_LOCAL       ? &I->decl[I->frame->base + r->index]
+                  : r->cepoch != I->epoch    ? global_type(I, r->name)
+                  : r->ctype >= 0            ? &I->global_types[r->ctype]  /* (as global_origin_ref found it) */
+                                             : NULL;
     Value out;
     if (!d || desc_accepts(*d, v, &out)) return d ? out : v;
     const char *hint = d->kind == TD_STROBJ && IS_STRING(v) ? " (convert it with String(x))"
                        : d->kind == TD_STR && IS_STROBJ(v) ? " (use x.value for its str)" : "";
-    Value e = lube_error(I, "'%s' is %s, so it cannot hold %s: a var keeps the type it starts with%s",
+    Value e = lube_error(I, "'%s' is %s, so it cannot hold %s: a mut keeps the type it starts with%s",
                        lube_shown(r->name), with_article(desc_name(*d)), a_type(v), hint);
     release(v);
     return e;
@@ -320,7 +323,7 @@ static inline int field_slot(ObjMap *m, ObjString *name) {
     ObjClass *c = m->klass;
     for (int f = 0; f < c->nfields; f++)
         if (c->field_names[f] == name)
-            return (size_t)f < m->used && m->entries[f].live && m->entries[f].key.as.obj == (Obj *)name ? f : -1;
+            return (size_t)f < m->used && MAP_LIVE(m->entries[f]) && m->entries[f].key.as.obj == (Obj *)name ? f : -1;
     return -1;
 }
 
@@ -383,33 +386,50 @@ static Value *lookup_global(Interp *I, ObjString *name, int *failed) {
     return r > 0 ? map_find(I->globals, OBJ_VAL(name)) : NULL;
 }
 
-/* The global r names, found through r's cache (checked: the entry must
- * still be that global's, as in global_slot). */
+/* Which entry of I->globals holds the value g points at. A global, once made, is never removed, and the
+ * entries keep their order: the code that found it remembers this number (GlobalAt, VarRef.gslot) and reads
+ * the entry again without looking for the name. */
+static int global_index(Interp *I, const Value *g) {
+    return (int)((const MapEntry *)(const void *)((const char *)g - offsetof(MapEntry, value)) - I->globals->entries);
+}
+
+/* The global r names when r remembers where it is: else NULL, and global_ref finds it (and may run code). */
+static inline Value *global_cached(Interp *I, const VarRef *r) {
+    return r->gslot ? &I->globals->entries[r->gslot - 1].value : NULL;
+}
+
+/* May the global r names be lent to a call where it stands (OP_INVOKE in execute's loop, as it lends a local)?
+ * One found before, not lent out already, that is a var (as global_origin_ref last said, with nothing become a
+ * constant since), with no `on` block that could be watching it. Its value's place, or NULL: the general way
+ * looks closer. */
+static inline Value *global_lendable(Interp *I, const VarRef *r) {
+    Value *g = global_cached(I, r);
+    return g && g->type != VAL_LENT && r->cepoch == I->epoch && r->corigin < 0 && !I->nwatchers && !I->nfwatch ? g : NULL;
+}
+
+/* The global r names, found through r's cache. */
 static Value *global_ref(Interp *I, const VarRef *r, int *failed) {
-    ObjMap *g = I->globals;
-    int at = r->gslot - 1;
-    if (at >= 0 && (size_t)at < g->used && g->entries[at].live && g->entries[at].key.as.obj == (Obj *)r->name) {
-        *failed = 0;
-        return &g->entries[at].value;
-    }
-    Value *v = lookup_global(I, r->name, failed);
-    if (v) ((VarRef *)r)->gslot = (int)((MapEntry *)(void *)((char *)v - offsetof(MapEntry, value)) - I->globals->entries) + 1;
+    Value *v = global_cached(I, r);
+    *failed = 0;
+    if (v) return v;
+    v = lookup_global(I, r->name, failed);
+    if (v) ((VarRef *)r)->gslot = global_index(I, v) + 1;
     return v;
 }
 
 /* Is there a global r names (through r's cache)? (Not made, when lazy.) */
 static int global_exists(Interp *I, const VarRef *r) {
-    ObjMap *g = I->globals;
-    int at = r->gslot - 1;
-    if (at >= 0 && (size_t)at < g->used && g->entries[at].live && g->entries[at].key.as.obj == (Obj *)r->name) return 1;
-    return map_find(g, OBJ_VAL(r->name)) != NULL;
+    return r->gslot || map_find(I->globals, OBJ_VAL(r->name)) != NULL;
 }
 
-/* global_origin for r, through r's cache. */
+/* global_origin for r, through r's cache (which remembers where its declared type is too, for keep_type: a
+ * global gets one, or becomes a constant, only where I->epoch changes). */
 static int global_origin_ref(Interp *I, const VarRef *r, Origin *origin) {
     if (r->cepoch != I->epoch) {
         Origin o;
+        Value type_at;
         ((VarRef *)r)->corigin = global_origin(I, r->name, &o) ? (int)o : -1;
+        ((VarRef *)r)->ctype = map_get(I->global_type_index, OBJ_VAL(r->name), &type_at) ? (int)type_at.as.number : -1;
         ((VarRef *)r)->cepoch = I->epoch;
     }
     if (r->corigin < 0) return 0;
@@ -446,6 +466,10 @@ static const char *op_symbol(TokenType op) {
     case T_PERCENT: return "%";
     case T_POW: return "**";
     case T_AT: return "@";
+    case T_AMP: return "&";
+    case T_CARET: return "^";
+    case T_SHL: return "<<";
+    case T_SHR: return ">>";
     case T_LT: return "<";
     case T_LE: return "<=";
     case T_GT: return ">";
@@ -459,6 +483,10 @@ static TokenType compound_base(TokenType op) {
     case T_MINUS_EQ: return T_MINUS;
     case T_STAR_EQ: return T_STAR;
     case T_SLASH_EQ: return T_SLASH;
+    case T_AMP_EQ: return T_AMP;
+    case T_CARET_EQ: return T_CARET;
+    case T_SHL_EQ: return T_SHL;
+    case T_SHR_EQ: return T_SHR;
     default: return T_PERCENT;  /* T_PERCENT_EQ */
     }
 }
@@ -607,6 +635,8 @@ static Value binary_op(Interp *I, TokenType op, Value a, Value b) {
         case T_NEQ: return BOOL_VAL(numeric_compare(a, b) != 0);
         case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT: case T_POW:
             return int_arith(I, op, a, b);
+        case T_AMP: case T_CARET: case T_SHL: case T_SHR:
+            return int_bitwise(I, op, a, b);
         default: break;
         }
     }
@@ -640,7 +670,7 @@ static Value binary_op(Interp *I, TokenType op, Value a, Value b) {
             ObjMap *out = map_copy(AS_MAP(a));
             ObjMap *y = AS_MAP(b);
             for (size_t i = 0; i < y->used; i++) {
-                if (!y->entries[i].live) continue;
+                if (!MAP_LIVE(y->entries[i])) continue;
                 Value k = y->entries[i].key;
                 Value v = map_key_ok(out, k) ? lube_check_elem(I, type_name(a), out->vtype, y->entries[i].value)
                                              : bad_key(I, out, k);
@@ -898,7 +928,7 @@ static Value *root_slot(Interp *I, Place *p) {
     Value *g = global_ref(I, r, &failed);
     if (failed) return NULL;
     if (!g) {
-        lube_error(I, "undefined variable '%s' (declare it first with 'var %s = ...')", lube_shown(r->name),
+        lube_error(I, "undefined variable '%s' (declare it first with 'mut %s = ...')", lube_shown(r->name),
                  lube_shown(r->name));
         return NULL;
     }
@@ -1171,6 +1201,7 @@ static Value check_return(Interp *I, FuncDecl *d, const char *name, Value result
 static Value call_from_c(Interp *I, Value fn, int has_self, Value self, int argc, Value *argv) {
     int n = argc + has_self;
     if (!stack_room(I, n)) return lube_error(I, "stack overflow: too much recursion");
+    retain(fn);
     int base = I->sp;
     if (has_self) I->stack[base] = retain(self);
     for (int i = 0; i < argc; i++) I->stack[base + has_self + i] = retain(argv[i]);
@@ -1179,6 +1210,7 @@ static Value call_from_c(Interp *I, Value fn, int has_self, Value self, int argc
     Value r = call_value(I, fn, n, base);
     I->this_locked_next = 0;
     pop_to(I, base);
+    release(fn);
     return r;
 }
 
@@ -1771,6 +1803,7 @@ LUBE_INLINE void frame_init(Interp *I, Frame *f, Frame *prev, ObjFunction *fn, F
     f->construct = 0;
     f->entry = 0;
     f->block = 0;
+    f->unsafe_depth = 0;
     f->opbase = opbase;
     f->loans = NULL;
     f->nloans = 0;
@@ -1785,10 +1818,20 @@ LUBE_INLINE void frame_init(Interp *I, Frame *f, Frame *prev, ObjFunction *fn, F
  * call itself (arguments of other types, which it reports; an error the
  * machine code leaves to it; calls too deep; the debugger). */
 #define NATIVE_DEPTH 20000  /* (C stack enough for this many) */
+static int native_left(Interp *I) {
+    char here;
+    int left = LUBE_MAX_FRAMES - VM_DEPTH(I);
+    if (left > NATIVE_DEPTH) left = NATIVE_DEPTH;
+    size_t used = &here < I->stack_base ? (size_t)(I->stack_base - &here) : 0;
+    size_t avail = used < I->stack_budget ? I->stack_budget - used : 0;
+    int by_stack = (int)(avail / 512);
+    return by_stack < left ? by_stack : left;
+}
+
 static int native_call(Interp *I, FuncDecl *d, int base, int argc, Value *out) {
     const char *sig = d->native->sig;
     double args[8], result;
-    int left = LUBE_MAX_FRAMES - VM_DEPTH(I) < NATIVE_DEPTH ? LUBE_MAX_FRAMES - VM_DEPTH(I) : NATIVE_DEPTH;
+    int left = native_left(I);
     if (d->native->fnval) {  /* a value back (its own: the VM's now) */
         return !d->native->fnval(I, &I->stack[base], out, left);
     } else if (d->native->fnv) {  /* records: its wrapper takes the arguments as they are */
@@ -1930,7 +1973,7 @@ void lube_cell_release(CompCell *cell) {
     if (--cell->rc == 0) free(cell);
 }
 
-static ObjComponent *new_component(ObjFunction *fn) {
+static ObjComponent *new_component(Interp *I, ObjFunction *fn) {
     ObjComponent *c = (ObjComponent *)alloc_object(sizeof(ObjComponent), OBJ_COMPONENT);
     c->decl = fn->decl;
     c->fn = fn;
@@ -1938,6 +1981,11 @@ static ObjComponent *new_component(ObjFunction *fn) {
     c->cell = xmalloc(sizeof(CompCell));
     c->cell->rc = 1;
     c->cell->comp = c;
+    c->owner = I;
+    c->prev = NULL;
+    c->next = I->components;
+    if (I->components) I->components->prev = c;
+    I->components = c;
     c->slots = NULL;
     c->types = NULL;
     c->blocks = NULL;
@@ -2062,15 +2110,25 @@ static Value component_view(Interp *I, ObjComponent *c) {
 static Value component_leave(Interp *I, ObjComponent *c) {
     if (c->left) return NIL_VAL;
     if (c->depth) return lube_error(I, "%s cannot leave while its body or one of its blocks runs", c->decl->name->chars);
+    retain(OBJ_VAL(c));
     for (int i = 0; i < c->nblocks && !c->left; i++) {
         if (c->blocks[i].od->kind != ON_LEAVE) continue;
         Value r = component_run(I, c, c->blocks[i].od, NULL);
-        if (IS_ERR(r)) return r;
+        if (IS_ERR(r)) {
+            release(OBJ_VAL(c));
+            return r;
+        }
         release(r);
     }
     c->left = 1;
     for (int i = 0; i < c->nblocks; i++) release(c->blocks[i].token);
     c->nblocks = 0;
+    for (int i = 0; c->slots && i < c->decl->nslots; i++) {
+        Value s = c->slots[i];
+        c->slots[i] = NIL_VAL;
+        release(s);
+    }
+    release(OBJ_VAL(c));
     return NIL_VAL;
 }
 
@@ -2155,7 +2213,7 @@ static Value component_method(Interp *I, ObjComponent *c, ObjString *name) {
 int lube_take_error(Interp *I, char *buf, size_t size) {
     Value e = I->error_val;
     I->error_val = NIL_VAL;
-    ObjString *msg = IS_TEXT(e) ? (ObjString *)retain(OBJ_VAL(text_of(e))).as.obj : value_repr(e);
+    ObjString *msg = IS_TEXT(e) ? str_object(e) : value_repr(e);
     Source *src = I->error_src;
     int n = src ? snprintf(buf, size, "%s:%d: %s", src->path, I->error_line, msg->chars)
                 : snprintf(buf, size, "%s", msg->chars);
@@ -2217,13 +2275,11 @@ static void free_loans(Interp *I, Loan *loans, int n) {
 /* The global named by constant k, found through the code's cache (NULL
  * with *failed set when making it in an isolate raised an error). */
 static Value *global_slot(Interp *I, Code *code, int k, int *failed) {
-    ObjMap *g = I->globals;
-    int at = code->gcache[k];
+    int at = code->gcache[k].at;
     *failed = 0;
-    if (at >= 0 && (size_t)at < g->used && g->entries[at].live && g->entries[at].key.as.obj == code->consts[k].as.obj)
-        return &g->entries[at].value;
+    if (at >= 0) return &I->globals->entries[at].value;
     Value *v = lookup_global(I, AS_STRING(code->consts[k]), failed);
-    if (v) code->gcache[k] = (int)((MapEntry *)(void *)((char *)v - offsetof(MapEntry, value)) - I->globals->entries);
+    if (v) code->gcache[k].at = global_index(I, v);
     return v;
 }
 
@@ -2333,7 +2389,7 @@ static Value leave(Interp *I, Value r) {
     if (loans) r = return_loans(I, base, loans, nloans, r);
 #if VM_SLIM_CALL
     if (lent) {  /* (as return_loans gives a loan back: nothing watches x, or the call would have had a Loan) */
-        Value self = I->stack[base], *root = &SLOT(lent->index);
+        Value self = I->stack[base], *root = lent->kind == VAR_LOCAL ? &SLOT(lent->index) : global_cached(I, lent);
         I->stack[base] = NIL_VAL;
         release(*root);
         *root = self;
@@ -2438,9 +2494,11 @@ static Value package_callee(Interp *I, Value pkgv, MethodDesc *md) {
     ObjString *pkg = AS_PACKAGE(pkgv)->name;
     ObjMap *g = I->globals;
     int at = md->cache_gslot - 1;
-    if (md->cache_pkg == pkg && at >= 0 && (size_t)at < g->used && g->entries[at].live &&
-        g->entries[at].key.as.obj == (Obj *)md->cache_key)
+    if (md->cache_pkg == pkg && at >= 0 && (size_t)at < g->used && MAP_LIVE(g->entries[at]) &&
+        g->entries[at].key.as.obj == (Obj *)md->cache_key) {
+        if (g->entries[at].value.type == VAL_LENT) return lube_error(I, IN_USE, md->name->chars);
         return retain(g->entries[at].value);
+    }
     Value v = package_member(I, pkgv, md->name);
     if (IS_ERR(v)) return v;
     ObjString *key = lube_global_key(I, pkg, md->name);
@@ -2637,6 +2695,12 @@ LUBE_NOINLINE static int invoke(Interp *I, Code *code, CallDesc *cd, Value *out)
         loans[j].lwatched = lwatched;
         loans[j].before = before;
         I->stack[ci + 1 + loans[j].pos] = v;
+        if (j == 0 && mode == SELF_LEND && IS_FUNCTION(callee) && AS_FUNCTION(callee)->decl->owner &&
+            (!IS_INSTANCE(v) || !is_subclass(AS_MAP(v)->klass, AS_FUNCTION(callee)->decl->owner))) {
+            lube_error(I, "%s() expects %s, got %s", callee_name(callee),
+                       with_article(AS_FUNCTION(callee)->decl->owner->name->chars), type_name(v));
+            goto fail;
+        }
     }
     return start_call(I, ci, argc, loans, k, mode == SELF_LOCKED && IS_FUNCTION(callee), out);
 fail:
@@ -2663,6 +2727,10 @@ LUBE_NOINLINE static int class_begin(Interp *I, ClassDesc *cd) {
         release(p);
         if (!parent) {
             lube_error(I, "'%s' is not a class, so %s cannot extend it", lube_shown(cd->parent.name), cd->name->chars);
+            return -1;
+        }
+        if (parent->foreign) {
+            lube_error(I, "%s cannot extend %s: a plugin's type cannot be subclassed", cd->name->chars, parent->name->chars);
             return -1;
         }
         for (ObjClass *a = parent; into && a; a = a->parent) {
@@ -2747,7 +2815,7 @@ static int check_items(Interp *I, OnDesc *od) {
             Value *g = lookup_global(I, name, &failed);
             if (!g) {
                 if (!failed)
-                    lube_error(I, "there is no global variable '%s' to watch (declare it with var first)", lube_shown(name));
+                    lube_error(I, "there is no global variable '%s' to watch (declare it with mut first)", lube_shown(name));
                 return -1;
             }
             if (global_origin(I, name, &origin)) {  /* a let, fn, class or built-in */
@@ -2913,7 +2981,7 @@ LUBE_NOINLINE static int op_method_prep(Interp *I, Code *code, MethodDesc *md) {
              * (as package_callee finds it) */
             ObjMap *g = I->globals;
             int at = md->cache_gslot - 1;
-            if (at >= 0 && (size_t)at < g->used && g->entries[at].live &&
+            if (at >= 0 && (size_t)at < g->used && MAP_LIVE(g->entries[at]) &&
                 g->entries[at].key.as.obj == (Obj *)md->cache_key && IS_CALLABLE(g->entries[at].value)) {
                 push_call(I, retain(g->entries[at].value), SELF_NONE, NIL_VAL, NULL);
                 return 0;
@@ -2962,7 +3030,8 @@ LUBE_NOINLINE static int op_invoke(Interp *I, Frame *f, Code *code, CallDesc *cd
         for (int i = 1; ok && d->types && i < argc; i++) ok = !d->types[i].set || IS_NUM(I->stack[base + i]);
         Value *root = !ok ? NULL : rv->kind == VAR_LOCAL ? &SLOT(rv->index) : global_ref(I, rv, &failed);
         if (failed) return -1;
-        if (root && root->type != VAL_LENT) {
+        if (root && root->type != VAL_LENT &&
+            (!d->owner || (IS_INSTANCE(*root) && is_subclass(AS_MAP(*root)->klass, d->owner)))) {
             if (d->native) {  /* its machine code, x lent to it (and given back changed, when it ran) */
                 I->stack[base] = *root;
                 int ran = call_native(I, d, base, argc, &r);
@@ -3115,10 +3184,14 @@ LUBE_NOINLINE static int op_assign(Interp *I, Frame *f, Code *code, int assign_a
         Origin origin;
         int failed;
         Value *g = global_slot(I, code, ad->global, &failed);
-        if (failed) return -1;
+        if (failed) {
+            if (!(drop && ad->kconst >= 0)) release(rhs);
+            return -1;
+        }
         if (!g || g->type == VAL_LENT || global_origin_ref(I, &pd->var, &origin) ||
             (ad->op != T_ASSIGN && !IS_NUM(*g)))
             goto assign_general;  /* errors and the rest: the general way */
+        code->gcache[ad->global].var_epoch = I->epoch;  /* (a var: OP_SET_GLOBAL stores a Number itself from here on) */
         if (ad->op == T_ASSIGN)  /* (a var holding a plain Number is a Number, or untyped) */
             r = IS_NUM(*g) && IS_NUM(rhs) ? rhs : keep_type(I, &pd->var, rhs);
         else if (!IS_NUM(*g) || !num_op(compound_base(ad->op), g->as.number, rhs.as.number, &r))
@@ -3144,6 +3217,110 @@ assign_general: {
     else PUSH(r);
     return 0;
 }
+}
+
+/* What OP_PUSH_CHECK lets OP_PUSH_DO append to with no call: Bytes, and a List of any values, or of Numbers, strs
+ * or Bools, to which a value of its type is appended as it is (PUSH_FITS: any other goes on to the call, which
+ * says what is wrong with it). */
+#define PUSH_TAKES(xs) \
+    ((IS_LIST(xs) && (AS_LIST(xs)->elem == TT_ANY || AS_LIST(xs)->elem == TT_NUMBER || AS_LIST(xs)->elem == TT_STRING || \
+                      AS_LIST(xs)->elem == TT_BOOL)) || IS_BYTES(xs))
+#define PUSH_FITS(elem, v) \
+    ((elem) == TT_ANY || ((elem) == TT_NUMBER ? IS_NUM(v) : (elem) == TT_STRING ? IS_STRING(v) : IS_BOOL(v)))
+
+/* OP_SET_GLOBAL and OP_ASSIGN_GLOBAL: place op= value as a statement, the place a global var or in one, its keys
+ * and the value on the stack. The `on` blocks watching the global run if this changed it: its value before is
+ * under the keys (has_before: OP_WATCH_BEFORE put it there, before the keys and the value ran), or is looked at
+ * here (they ran none of the program's code). 0, or -1: an error is raised. */
+LUBE_NOINLINE static int op_assign_global(Interp *I, Frame *f, Code *code, int assign_at, int has_before) {
+    AssignDesc *ad = &code->assigns[assign_at];
+    PlaceDesc *pd = &code->places[ad->place];
+    ObjString *name = pd->var.name;
+    Value before = NIL_VAL;
+    if (has_before) before = I->stack[I->sp - pd->nkeys - (ad->kconst < 0) - 1];
+    else if (I->nwatchers || I->nfwatch) before = value_before(I, watched_name(I, name));
+    if (IS_NIL(before)) {  /* nothing watches it */
+        if (op_assign(I, f, code, assign_at, 1) < 0) return -1;
+        I->sp -= has_before;
+        return 0;
+    }
+    if (ad->kconst >= 0) PUSH(K(ad->kconst));  /* (the value is kept this time: on the stack, as any other) */
+    if (op_assign(I, f, code, assign_at, 0) < 0) {
+        if (!has_before) release(before);  /* (else it goes with the stack) */
+        return -1;
+    }
+    Value r = POP();
+    I->sp -= has_before;
+    r = after_change(I, name, before, r);
+    release(before);
+    if (IS_ERR(r)) return -1;
+    release(r);
+    return 0;
+}
+
+/* May xs.push(v) append to the global rv names with no call (OP_GPUSH_CHECK)? A var, in a global found before,
+ * that holds a List of any values or Bytes, with no `on` block that could be watching it. Its value's place, or
+ * NULL: the call finds out what is the matter, and what this looks at next time. */
+static inline Value *global_push_root(Interp *I, const VarRef *rv) {
+    Value *root = global_cached(I, rv);
+    if (!root || rv->cepoch != I->epoch || rv->corigin >= 0 || I->nwatchers || I->nfwatch) return NULL;
+    return PUSH_TAKES(*root) ? root : NULL;
+}
+
+/* The global named by constant k as OP_GLOBAL_VALUE reads it (a new reference): made on its first use in an
+ * isolate, and a class's own name alone makes an instance. Either may run code. ERR_VAL: an error is raised. */
+static Value global_value(Interp *I, Code *code, int k) {
+    ObjString *name = AS_STRING(K(k));
+    Origin origin;
+    int failed;
+    Value *g = global_slot(I, code, k, &failed);
+    if (!g || g->type == VAL_LENT) {
+        if (!failed) global_error(I, name, g);
+        return ERR_VAL;
+    }
+    if (!IS_CLASS(*g) || !global_origin(I, name, &origin) || origin != ORIGIN_CLASS) return retain(*g);
+    if (!stack_room(I, 1)) return lube_error(I, "stack overflow: too much recursion"); /* LCOV_EXCL_LINE: checked by the frame */
+    int ci = I->sp;
+    Value made = NIL_VAL;
+    PUSH(retain(*g));
+    if (start_call(I, ci, 0, NULL, 0, 0, &made)) {  /* its constructor has a frame: run here, to its end */
+        I->frame->entry = 1;
+        made = execute(I);
+        pop_to(I, ci);
+    }
+    return made;
+}
+
+/* A global that OP_BINARY2G and the like read where it is: found before, not lent out with &, and no class. Else
+ * NULL: the long way reads it (global_value), and says what is wrong or runs what there is to run. */
+static inline const Value *global_operand(Interp *I, const Code *code, int k) {
+    int at = code->gcache[k].at;
+    if (at < 0) return NULL;
+    const Value *v = &I->globals->entries[at].value;
+    return v->type == VAL_LENT || IS_CLASS(*v) ? NULL : v;
+}
+
+/* xs.push(v): do the globals v reads by name (MethodDesc.push_globals) all read as they are? Then v runs none of
+ * the program's code (compile.c's quiet_with says so for the rest of it), and OP_PUSH_CHECK may go on to it. */
+static inline int push_value_quiet(Interp *I, const Code *code, const MethodDesc *md) {
+    for (int i = 0; i < md->npush_globals; i++)
+        if (!global_operand(I, code, md->push_globals[i])) return 0;
+    return 1;
+}
+
+/* OP_BINARY2G, OP_CMP_JUMPG and OP_INDEX2G the long way: the operands they read in place (of kinds ka and kb, at
+ * w[0] and w[1]) go on the stack, a global as global_value reads it. The left one goes first: reading the right
+ * one may run code, which must not change what the left one was. 0: an error is raised. */
+static int stack_operands(Interp *I, Frame *f, Code *code, int ka, int kb, const Instr *w) {
+    for (int i = 0; i < 2; i++) {
+        int kind = i ? kb : ka;
+        if (kind == OPND_STACK) continue;
+        Value v = kind == OPND_GLOBAL ? global_value(I, code, (int)w[i])
+                                      : retain(kind == OPND_LOCAL ? I->stack[f->base + (int)w[i]] : K(w[i]));
+        if (IS_ERR(v)) return 0;
+        PUSH(v);
+    }
+    return 1;
 }
 
 /* OP_INTERP: the n values on top of the stack, as one str (formatting runs no code of the program). Its usual
@@ -3205,6 +3382,7 @@ LUBE_NOINLINE static int vm_unwind(Interp *I) {
             trace_reset(I);
             if (h->catch_slot >= 0) set_slot(I, h->catch_slot, err);
             else release(err);
+            f->unsafe_depth = (unsigned char)h->unsafe_depth;
             f->pc = code->code + h->target;
             return VM_NEXT;
         }
@@ -3365,22 +3543,36 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             PUSH(r);
             break;
         }
-        case OP_BINARY2: {  /* a op b, b (and perhaps a) read in place: a local, or a Number or str written out */
+        case OP_BINARY2:  /* a op b, b (and perhaps a) read in place: a local, or a Number or str written out */
+        case OP_BINARY2G: {  /* ...or a global: here, each read onto the stack first (see stack_operands) */
             int arg = ARG_OF(in), op = arg & 0xff, ka = (arg >> 8) & 3, kb = arg >> 10;
-            Value b = kb == OPND_LOCAL ? I->stack[f->base + (int)ip[1]] : K(ip[1]);
-            Value a = ka == OPND_LOCAL ? I->stack[f->base + (int)ip[0]] : ka == OPND_CONST ? K(ip[0]) : TOP;
+            if (OP_OF(in) == OP_BINARY2G) {
+                if (!stack_operands(I, f, code, ka, kb, ip)) goto error;
+                ka = kb = OPND_STACK;
+            }
+            int stacked = (ka == OPND_STACK) + (kb == OPND_STACK);
+            Value b = kb == OPND_LOCAL ? I->stack[f->base + (int)ip[1]] : kb == OPND_CONST ? K(ip[1]) : TOP;
+            Value a = ka == OPND_LOCAL   ? I->stack[f->base + (int)ip[0]]
+                      : ka == OPND_CONST ? K(ip[0])
+                                         : I->stack[I->sp - stacked];
             ip += 2;
             if (!IS_NUM(a) || !IS_NUM(b) || !num_op(op, a.as.number, b.as.number, &r)) {
                 if (!str_eq_op(op, a, b, &r) && !str_in_op(op, a, b, &r)) r = binary_op(I, (TokenType)op, a, b);
                 if (ka == OPND_STACK) release(a);
+                if (kb == OPND_STACK) release(b);
             }
-            if (ka == OPND_STACK) I->sp--;
+            I->sp -= stacked;
             if (IS_ERR(r)) goto error;
             PUSH(r);
             break;
         }
-        case OP_CMP_JUMP: {  /* if a < b (or another comparison) is false: jump; a and b as in OP_BINARY2 */
+        case OP_CMP_JUMP:  /* if a < b (or another comparison) is false: jump; a and b as in OP_BINARY2 */
+        case OP_CMP_JUMPG: {
             int word = (int)ip[0], op = word & 0xff, ka = (word >> 8) & 3, kb = word >> 10;
+            if (OP_OF(in) == OP_CMP_JUMPG) {
+                if (!stack_operands(I, f, code, ka, kb, ip + 1)) goto error;
+                ka = kb = OPND_STACK;
+            }
             int stacked = (ka == OPND_STACK) + (kb == OPND_STACK);
             Value b = kb == OPND_LOCAL ? I->stack[f->base + (int)ip[2]] : kb == OPND_CONST ? K(ip[2]) : TOP;
             Value a = ka == OPND_LOCAL   ? I->stack[f->base + (int)ip[1]]
@@ -3419,6 +3611,13 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             ip += 2;
             goto assign_with;
         }
+        case OP_SET_GLOBAL:  /* x op= value, a statement, x a global var (interp_ops.h has the Number cases) */
+            if (op_assign_global(I, f, code, (int)ip[1], ((int)ip[0] >> 8) & 1) < 0) goto error;
+            ip += 2;
+            break;
+        case OP_ASSIGN_GLOBAL:  /* x[i] op= value, a statement, x a global var */
+            if (op_assign_global(I, f, code, ARG_OF(in), code->assigns[ARG_OF(in)].before) < 0) goto error;
+            break;
         case OP_NEG: {
             Value v = POP();
             if (IS_INT(v)) r = int_negate(I, v);
@@ -3437,6 +3636,17 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             PUSH(BOOL_VAL(!t));
             break;
         }
+        case OP_BNOT: {
+            Value v = POP();
+            r = int_bnot(I, v);
+            release(v);
+            if (IS_ERR(r)) goto error;
+            PUSH(r);
+            break;
+        }
+        case OP_SET_UNSAFE:
+            f->unsafe_depth = (unsigned char)ARG_OF(in);
+            break;
         case OP_JUMP:
             ip = JUMP_TO(in);
             break;
@@ -3513,29 +3723,40 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             PUSH(r);
             break;
         }
-        case OP_INDEX2: {  /* obj[index], index (and perhaps obj) read in place: see OP_BINARY2 */
+        case OP_INDEX2:  /* obj[index], index (and perhaps obj) read in place: see OP_BINARY2 */
+        case OP_INDEX2G: {
             int ka = ARG_OF(in) & 3, kb = ARG_OF(in) >> 2;
-            Value idx = kb == OPND_LOCAL ? I->stack[f->base + (int)ip[1]] : K(ip[1]);
-            Value obj = ka == OPND_LOCAL ? I->stack[f->base + (int)ip[0]] : ka == OPND_CONST ? K(ip[0]) : TOP;
+            if (OP_OF(in) == OP_INDEX2G) {
+                if (!stack_operands(I, f, code, ka, kb, ip)) goto error;
+                ka = kb = OPND_STACK;
+            }
+            int stacked = (ka == OPND_STACK) + (kb == OPND_STACK);
+            Value idx = kb == OPND_LOCAL ? I->stack[f->base + (int)ip[1]] : kb == OPND_CONST ? K(ip[1]) : TOP;
+            Value obj = ka == OPND_LOCAL   ? I->stack[f->base + (int)ip[0]]
+                        : ka == OPND_CONST ? K(ip[0])
+                                           : I->stack[I->sp - stacked];
             ip += 2;
             double d = IS_NUM(idx) ? idx.as.number : -1;
             if (IS_LIST(obj) && d >= 0 && d < (double)AS_LIST(obj)->count && d == (double)(size_t)d)
                 r = retain(AS_LIST(obj)->items[(size_t)d]);
             else
                 r = index_get(I, obj, idx);
-            if (ka == OPND_STACK) {
-                release(obj);
-                I->sp--;
-            }
+            if (ka == OPND_STACK) release(obj);
+            if (kb == OPND_STACK) release(idx);
+            I->sp -= stacked;
             if (IS_ERR(r)) goto error;
             PUSH(r);
             break;
         }
-        case OP_FIELD_LOCAL: {  /* x.name, x a local: read in place */
-            Value obj = I->stack[f->base + ARG_OF(in)];
+        case OP_FIELD_LOCAL:  /* x.name, x a local: read in place */
+        case OP_FIELD_GLOBAL: {  /* ...or a global: read as global_value reads it */
+            int global = OP_OF(in) == OP_FIELD_GLOBAL;
+            Value obj = global ? global_value(I, code, ARG_OF(in)) : I->stack[f->base + ARG_OF(in)];
+            if (IS_ERR(obj)) goto error;
             ObjString *name = AS_STRING(K(*ip++));
             int fs = IS_INSTANCE(obj) ? field_slot(AS_MAP(obj), name) : -1;
             r = fs >= 0 ? retain(AS_MAP(obj)->entries[fs].value) : field_get(I, obj, name);
+            if (global) release(obj);
             if (IS_ERR(r)) goto error;
             PUSH(r);
             break;
@@ -3589,15 +3810,34 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             const VarRef *rv = &code->places[md->recv_place].var;
             Value *root = &I->stack[f->base + rv->index], *fn;
             int failed = 0;
-            if (((IS_LIST(*root) && AS_LIST(*root)->elem == TT_ANY) || IS_BYTES(*root)) && !(rv->watch && rv->watch->n) &&
+            if (PUSH_TAKES(*root) && !(rv->watch && rv->watch->n) && push_value_quiet(I, code, md) &&
                 (fn = global_ref(I, &md->fallback, &failed)) != NULL && IS_NATIVE(*fn) && AS_NATIVE(*fn)->changes_first == 2)
                 ip++;
             else if (failed) goto error;
             else ip = JUMP_TO_WORD(ip[0]);
             break;
         }
-        case OP_PUSH_DO: {  /* ...appended as n_push does it (to a copy, if the List is shared: xs.push(xs)) */
-            Value *root = &I->stack[f->base + ARG_OF(in)], v = POP();
+        case OP_GPUSH_CHECK: {  /* the same, xs a global var */
+            MethodDesc *md = &code->methods[ARG_OF(in)];
+            Value *fn;
+            int failed = 0;
+            if (global_push_root(I, &code->places[md->recv_place].var) && push_value_quiet(I, code, md) &&
+                (fn = global_ref(I, &md->fallback, &failed)) != NULL && IS_NATIVE(*fn) && AS_NATIVE(*fn)->changes_first == 2)
+                ip++;
+            else if (failed) goto error;
+            else ip = JUMP_TO_WORD(ip[0]);
+            break;
+        }
+        case OP_PUSH_DO:  /* ...appended as n_push does it (to a copy, if the List is shared: xs.push(xs)) */
+        case OP_GPUSH_DO: {
+            Value *root = OP_OF(in) == OP_PUSH_DO ? &I->stack[f->base + ARG_OF(in)]
+                                                  : global_cached(I, &code->places[code->methods[ARG_OF(in)].recv_place].var);
+            Value v = POP();
+            if (IS_LIST(*root) && !PUSH_FITS(AS_LIST(*root)->elem, v)) {  /* not what it holds: the call (v again) */
+                release(v);
+                ip++;
+                break;
+            }
             if (IS_LIST(*root)) {
                 make_unique(root);
                 list_push(AS_LIST(*root), v);  /* (the List takes it over) */
@@ -3752,7 +3992,7 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             } else {  /* a map or object: keys (and values) */
                 ObjMap *m = AS_MAP(it);
                 size_t i = (size_t)pos;
-                while (i < m->used && !m->entries[i].live) i++;
+                while (i < m->used && !MAP_LIVE(m->entries[i])) i++;
                 if (i >= m->used) {
                     done = 1;
                 } else {
@@ -3845,7 +4085,7 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             break;
         }
         case OP_COMPONENT_BEGIN: {  /* fn ... component: the component, in its hidden slot while its body runs */
-            ObjComponent *c = new_component(f->fn);
+            ObjComponent *c = new_component(I, f->fn);
             set_slot(I, ARG_OF(in), OBJ_VAL(c));
             c->depth = VM_DEPTH(I);
             break;
@@ -3919,7 +4159,7 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
         case OP_NATIVE_LOOP: {  /* its machine code ran the loop (else, when it gave up, the bytecode runs it) */
             int skip = (int)*ip++;
             double unused;
-            int left = LUBE_MAX_FRAMES - VM_DEPTH(I) < NATIVE_DEPTH ? LUBE_MAX_FRAMES - VM_DEPTH(I) : NATIVE_DEPTH;
+            int left = native_left(I);
             if (!I->dbg && !lube_natives[ARG_OF(in)].fnv(I, NULL, &unused, left)) ip = code->code + skip;
             break;
         }
@@ -4038,22 +4278,22 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
 #else
 #define DBG_CHECK() do { if (I->dbg) goto slow; } while (0)
 #endif
-#ifdef VM_STATS  /* a counting build: which instructions go the long way, and how many run here */
-static unsigned long vm_slow_count[256], vm_fast_count;
+#ifdef VM_STATS  /* a counting build: how many times each instruction ran, and how many of those went the long way */
+static unsigned long vm_slow_count[256], vm_run_count[256];
 static void vm_stats_print(void) {
     static const char *const names[] = {
 #define LUBE_OP_NAME(op) #op,
         LUBE_OPCODES(LUBE_OP_NAME)
 #undef LUBE_OP_NAME
     };
-    unsigned long slow = 0;
-    for (int i = 0; i < OP_COUNT; i++) slow += vm_slow_count[i];
-    fprintf(stderr, "vm: %lu instructions in the loop, %lu the long way (%.1f%%)\n", vm_fast_count - slow, slow,
-            100.0 * (double)slow / (double)(vm_fast_count ? vm_fast_count : 1));
+    unsigned long slow = 0, run = 0;
+    for (int i = 0; i < OP_COUNT; i++) slow += vm_slow_count[i], run += vm_run_count[i];
+    fprintf(stderr, "vm: %lu instructions in the loop, %lu the long way (%.1f%%)\n", run - slow, slow,
+            100.0 * (double)slow / (double)(run ? run : 1));
     for (int i = 0; i < OP_COUNT; i++)
-        if (vm_slow_count[i]) fprintf(stderr, "  %-18s %lu\n", names[i], vm_slow_count[i]);
+        if (vm_run_count[i]) fprintf(stderr, "  %-18s %12lu %12lu\n", names[i], vm_run_count[i], vm_slow_count[i]);
 }
-#define COUNT_FAST() (vm_fast_count++)
+#define COUNT_FAST() (vm_run_count[OP_OF(in)]++)
 #define COUNT_SLOW() (vm_slow_count[OP_OF(*ip)]++)
 #else
 #define COUNT_FAST() ((void)0)
@@ -4064,19 +4304,12 @@ static void vm_stats_print(void) {
 #define VM_FAST_OPS(X)                                                                                               \
     X(OP_CONST) X(OP_POP) X(OP_POPN) X(OP_LOCAL) X(OP_CAPTURE) X(OP_SELF) X(OP_GLOBAL) X(OP_GLOBAL_VALUE)            \
     X(OP_DEF_LOCAL) X(OP_CLEAR) X(OP_NEED_VALUE) X(OP_LIST) X(OP_MAP) X(OP_CHECK_KEY) X(OP_BINARY) X(OP_BINARY2)     \
-    X(OP_CMP_JUMP) X(OP_SET_LOCAL) X(OP_NEG) X(OP_NOT) X(OP_JUMP) X(OP_JUMP_IF_FALSE) X(OP_AND) X(OP_OR) X(OP_LOOP)  \
+    X(OP_CMP_JUMP) X(OP_SET_LOCAL) X(OP_NEG) X(OP_NOT) X(OP_BNOT) X(OP_SET_UNSAFE) X(OP_JUMP) X(OP_JUMP_IF_FALSE) X(OP_AND) X(OP_OR) X(OP_LOOP)  \
     X(OP_INDEX) X(OP_INDEX2) X(OP_FIELD_LOCAL) X(OP_FIELD) X(OP_CLOSURE) X(OP_CHECK_CALLABLE) X(OP_CALL)             \
     X(OP_CALL_FN) X(OP_RETURN) X(OP_RETURN_NIL) X(OP_FOR_PREP) X(OP_FOR_NEXT) X(OP_WATCH_BEFORE) X(OP_WATCH_AFTER)   \
     X(OP_ARG_DEFAULT) X(OP_PUSH_CHECK) X(OP_PUSH_DO) X(OP_INTERP) X(OP_METHOD_PREP) X(OP_INVOKE) X(OP_ASSIGN)        \
-    X(OP_ASSIGN_DROP) X(OP_THROW)
-
-/* The global r names when r's cache still holds: else NULL, and global_ref finds it (and may run code). */
-static inline Value *global_cached(Interp *I, const VarRef *r) {
-    ObjMap *g = I->globals;
-    int at = r->gslot - 1;
-    return at >= 0 && (size_t)at < g->used && g->entries[at].live && g->entries[at].key.as.obj == (Obj *)r->name
-               ? &g->entries[at].value : NULL;
-}
+    X(OP_ASSIGN_DROP) X(OP_THROW) X(OP_SET_GLOBAL) X(OP_ASSIGN_GLOBAL) X(OP_GPUSH_CHECK) X(OP_GPUSH_DO)             \
+    X(OP_BINARY2G) X(OP_CMP_JUMPG) X(OP_INDEX2G) X(OP_FIELD_GLOBAL)
 
 /* What execute() returns when vm_step, op_return or vm_unwind says the frame it was entered for is done. */
 static Value vm_result(Interp *I, int st) {
@@ -4710,6 +4943,7 @@ static Value package_member(Interp *I, Value pkgv, ObjString *name) {
     Value *g = lookup_global(I, lube_global_key(I, pkg, name), &failed);
     if (failed) return ERR_VAL;
     if (!g) return lube_error(I, "package %s has no '%s'", pkg->chars, name->chars);
+    if (g->type == VAL_LENT) return lube_error(I, IN_USE, name->chars);
     return retain(*g);
 }
 
@@ -4841,7 +5075,7 @@ ObjList *lube_hot_reload(Interp *I) {
     if (I->hot_busy) return done;
     ObjMap *w = I->watch;
     for (size_t i = 0; i < w->used; i++) {
-        if (!w->entries[i].live) continue;
+        if (!MAP_LIVE(w->entries[i])) continue;
         Value path = w->entries[i].key;
         size_t len;
         char *now = read_file(AS_STRING(path)->chars, &len);
@@ -4942,14 +5176,17 @@ void lube_define(Interp *I, const char *name, Value v) {
 }
 
 Interp *lube_new(char *stack_base) {
+    lube_pool_vm_open();
     Interp *I = lube_pages(sizeof(Interp));  /* (zeroed: most of it is the stack, touched only as deep as it goes) */
+    I->id = lube_next_id();
     I->ret_val = NIL_VAL;
     I->error_val = NIL_VAL;
     I->epoch = 1;  /* (zeroed caches are stale) */
     lube_api_bind(I);  /* (this thread's interpreter: where lube->str() looks for a plugin's arguments) */
     I->stack_base = stack_base;
-    size_t margin = LUBE_STACK_SIZE / 8 > 512u * 1024u ? LUBE_STACK_SIZE / 8 : 512u * 1024u;
-    I->stack_budget = LUBE_STACK_SIZE - margin;
+    size_t room = lube_stack_room(stack_base);
+    size_t margin = room / 8 > 64u * 1024u ? room / 8 : 64u * 1024u;
+    I->stack_budget = room > margin ? room - margin : 0;
     I->rng = (uint64_t)time(NULL) ^ ((uint64_t)(uintptr_t)I << 16) ^ 0x9E3779B97F4A7C15ULL;
     if (I->rng == 0) I->rng = 1;
     sb_init(&I->trace);
@@ -4991,6 +5228,8 @@ size_t lube_free(Interp *I) {
     release(OBJ_VAL(I->global_type_index));
     for (int i = 0; i < I->nwatchers; i++) release(I->watchers[i].fn);
     free(I->watchers);
+    free(I->fwatch);
+    lube_debug_free(I);
     release(OBJ_VAL(I->hot_old));
     release(OBJ_VAL(I->watch));
     if (I->lazy) release(OBJ_VAL(I->lazy));
@@ -4998,6 +5237,32 @@ size_t lube_free(Interp *I) {
     if (I->pkg_names) release(OBJ_VAL(I->pkg_names));
     if (I->main_aliases) release(OBJ_VAL(I->main_aliases));
     free(I->root);
+    if (I->components) {  /* break any cycles among surviving components (e.g., a component holding itself) */
+        size_t n = 0;
+        for (ObjComponent *c = I->components; c; c = c->next) n++;
+        ObjComponent **list = xmalloc(sizeof(ObjComponent *) * n);
+        size_t k = 0;
+        for (ObjComponent *c = I->components; c; c = c->next) {
+            retain(OBJ_VAL(c));
+            list[k++] = c;
+        }
+        for (size_t i = 0; i < k; i++) {
+            ObjComponent *c = list[i];
+            for (int j = 0; c->slots && j < c->decl->nslots; j++) {
+                Value s = c->slots[j];
+                c->slots[j] = NIL_VAL;
+                release(s);
+            }
+            for (int j = 0; j < c->nblocks; j++) {
+                Value t = c->blocks[j].token;
+                c->blocks[j].token = NIL_VAL;
+                release(t);
+            }
+            c->nblocks = 0;
+        }
+        for (size_t i = 0; i < k; i++) release(OBJ_VAL(list[i]));
+        free(list);
+    }
     release(OBJ_VAL(I->classes));  /* after every instance is gone */
     free(I->foreign_classes);      /* (the classes were in I->classes) */
     if (I->bundle) release(OBJ_VAL(I->bundle));
@@ -5029,5 +5294,7 @@ size_t lube_free(Interp *I) {
     for (int i = 0; i < I->nloan_pool; i++) free(I->loan_pool[i]);
     free(I->loan_pool);
     lube_pages_free(I, sizeof(Interp));
-    return lube_live_objects;
+    size_t alive = lube_live_count();
+    lube_pool_vm_close();
+    return alive;
 }

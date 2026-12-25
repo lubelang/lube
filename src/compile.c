@@ -37,6 +37,7 @@ typedef struct Loop {
     int is_for;
     int continue_at;            /* while: the condition; for: FOR_NEXT */
     Block *outer;               /* the blocks around the loop (not cleared by break) */
+    int unsafe_depth;           /* unsafe nesting when the loop was entered */
     int *breaks;                /* jumps to patch to the loop's end */
     int nbreaks, capbreaks;
     struct Loop *prev;
@@ -49,6 +50,7 @@ typedef struct {
     int mode;                   /* RUN_FILE, RUN_REPL or RUN_HOT (top-level code only) */
     int line;                   /* the line given to the instructions emitted now */
     int depth, maxdepth;        /* operand stack depth */
+    int unsafe_depth;           /* current unsafe { ... } nesting depth */
     Block *blocks;
     Loop *loop;
     /* the Code being built */
@@ -85,6 +87,8 @@ static void close_locals(Comp *C, int from) {
 
 static void compile_expr(Comp *C, Node *n, int want_value);
 static void compile_stmt(Comp *C, Node *n);
+static void enter_block(Comp *C, Block *b, int first, int count);
+static void leave_block(Comp *C, Block *b);
 static FuncDecl *compile_function(Comp *parent, FuncDecl *d);
 static void compile_lazy_global(Comp *C, Node *n);
 
@@ -204,6 +208,12 @@ static int may_be_nothing(Node *n) {
     case N_AND:
     case N_OR:
         return may_be_nothing(n->as.binary.right);
+    case N_UNSAFE: {
+        NodeList *s = &n->as.unsafe_b.body->as.block.stmts;
+        if (s->count == 0) return 1;
+        Node *last = s->items[s->count - 1];
+        return last->kind != N_EXPR || may_be_nothing(last->as.expr);
+    }
     default:
         return 0;
     }
@@ -266,54 +276,72 @@ static int has_ref(NodeList *args) {
 }
 
 /* Does evaluating this run none of the program's code, and change nothing? (Variables of the function, values
- * written out, and operators, fields and elements of those. A global may be a class, which its name alone
- * constructs, or made on its first use.) */
-static int is_quiet(Node *n) {
+ * written out, and operators, fields, elements and "...{x}..." of those.) A global may be a class, which its name
+ * alone constructs, or made on its first use: it is not quiet. Unless md is given (the v of xs.push(v)): then the
+ * globals read by name are noted there, LUBE_PUSH_GLOBALS of them at most, and the answer holds when each reads
+ * as it is, which OP_PUSH_CHECK looks at before v runs (see push_value_quiet in interp.c). */
+static int quiet_with(Comp *C, Node *n, MethodDesc *md) {
     switch (n->kind) {
     case N_LITERAL:
         return 1;
-    case N_VAR:
-        return n->as.var.kind != VAR_GLOBAL;
+    case N_VAR: {
+        if (n->as.var.kind != VAR_GLOBAL) return 1;
+        if (!md) return 0;
+        int k = name_const(C, n->as.var.name);
+        for (int i = 0; i < md->npush_globals; i++)
+            if (md->push_globals[i] == k) return 1;
+        if (md->npush_globals == LUBE_PUSH_GLOBALS) return 0;
+        md->push_globals[md->npush_globals++] = k;
+        return 1;
+    }
     case N_UNARY:
-        return is_quiet(n->as.unary.operand);
+        return quiet_with(C, n->as.unary.operand, md);
     case N_BINARY:
     case N_AND:
     case N_OR:
-        return is_quiet(n->as.binary.left) && is_quiet(n->as.binary.right);
+        return quiet_with(C, n->as.binary.left, md) && quiet_with(C, n->as.binary.right, md);
     case N_INDEX:
-        return is_quiet(n->as.index.object) && is_quiet(n->as.index.index);
+        return quiet_with(C, n->as.index.object, md) && quiet_with(C, n->as.index.index, md);
     case N_FIELD:
-        return is_quiet(n->as.field.object);
+        return quiet_with(C, n->as.field.object, md);
     case N_LIST:
+    case N_INTERP:  /* ("...{x}...": a value is written out by the interpreter alone) */
         for (int i = 0; i < n->as.items.count; i++)
-            if (!is_quiet(n->as.items.items[i])) return 0;
+            if (!quiet_with(C, n->as.items.items[i], md)) return 0;
         return 1;
     default:
         return 0;
     }
 }
 
+static int is_quiet(Node *n) { return quiet_with(NULL, n, NULL); }
+
 /* Is this a var of the function being compiled, one that a call may change in place? */
 static int is_own_var(Node *n) {
     return n->kind == N_VAR && n->as.var.kind == VAR_LOCAL && n->as.var.changeable && n->as.var.origin != ORIGIN_THIS;
 }
 
+/* ...or a global, which may be one (the VM finds out when it gets there)? */
+static int is_pushable(Node *n) { return is_own_var(n) || (n->kind == N_VAR && n->as.var.kind == VAR_GLOBAL); }
+
 static int is_push(ObjString *name) { return name->length == 4 && memcmp(name->chars, "push", 4) == 0; }
 
-/* xs.push(v) or push(&xs, v), xs a var of this function and v quiet: OP_PUSH_CHECK (where the call would find
- * what to call: md holds xs and the variable `push`), then v, then OP_PUSH_DO, which appends it with no call
- * when xs holds a List or Bytes and push is the built-in. Returns OP_PUSH_DO's place, for quick_push_end once
- * the call as any other is compiled after it (CHECK jumps to it; DO jumps past it). v being quiet, nothing
- * differs but the time. */
+/* xs.push(v) or push(&xs, v), xs a var of this function or a global and v quiet: OP_PUSH_CHECK (where the call
+ * would find what to call: md holds xs, the variable `push`, and the globals v reads), then v, then OP_PUSH_DO,
+ * which appends it with no call when xs holds a List or Bytes and push is the built-in. Returns OP_PUSH_DO's
+ * place, for quick_push_end once the call as any other is compiled after it (CHECK jumps to it; DO jumps past
+ * it). v being quiet, nothing differs but the time. (OP_GPUSH_CHECK and OP_GPUSH_DO, for a global: both find it
+ * through md.) */
 static int quick_push(Comp *C, const MethodDesc *md, Node *xs, Node *v, int line) {
-    int before = C->depth;
+    int before = C->depth, global = xs->as.var.kind == VAR_GLOBAL;
     GROW(C->methods, C->nmethods, C->capmethods);
     C->methods[C->nmethods] = *md;
     C->line = line;
-    int check = emit2(C, OP_PUSH_CHECK, C->nmethods++, 0, 0);
+    int check = emit2(C, global ? OP_GPUSH_CHECK : OP_PUSH_CHECK, C->nmethods, 0, 0);
     compile_expr(C, v, 1);
     C->line = line;
-    int done = emit2(C, OP_PUSH_DO, xs->as.var.index, 0, 0);  /* (v becomes the call's nothing) */
+    int done = emit2(C, global ? OP_GPUSH_DO : OP_PUSH_DO, global ? C->nmethods : xs->as.var.index, 0, 0);
+    C->nmethods++;  /* (v becomes the call's nothing) */
     patch_word(C, check + 1, JUMP_ARG(check, C->ncode));
     C->depth = before;
     return done;
@@ -325,10 +353,10 @@ static void compile_call(Comp *C, Node *n) {
     Node *callee = n->as.call.callee;
     NodeList *args = &n->as.call.args;
     int done = -1;
+    MethodDesc md;
+    memset(&md, 0, sizeof md);
     if (callee->kind == N_VAR && callee->as.var.kind == VAR_GLOBAL && is_push(callee->as.var.name) && args->count == 2 &&
-        args->items[0]->kind == N_REF && is_own_var(args->items[0]->as.expr) && is_quiet(args->items[1])) {
-        MethodDesc md;
-        memset(&md, 0, sizeof md);
+        args->items[0]->kind == N_REF && is_pushable(args->items[0]->as.expr) && quiet_with(C, args->items[1], &md)) {
         md.name = callee->as.var.name;
         md.fallback = callee->as.var;
         md.recv_place = compile_place(C, args->items[0]->as.expr);
@@ -371,8 +399,9 @@ static void compile_method(Comp *C, Node *n) {
     md.name = n->as.method.name;
     md.fallback = n->as.method.fallback;
     int before = C->depth;
-    int quick = is_own_var(recv) && md.fallback.kind == VAR_GLOBAL && args->count == 1 && is_push(md.name) &&
-                is_quiet(args->items[0]);
+    int quick = is_pushable(recv) && md.fallback.kind == VAR_GLOBAL && args->count == 1 && is_push(md.name) &&
+                quiet_with(C, args->items[0], &md);
+    if (!quick) md.npush_globals = 0;
     if (is_place_node(recv)) {
         md.recv_place = compile_place(C, recv);
     } else {
@@ -418,27 +447,41 @@ static int local_watch(Comp *C, Node *root) {
     return ++C->nlwatch;
 }
 
+/* Do the keys of the place n run none of the program's code, and change nothing (see is_quiet)? */
+static int keys_quiet(Node *n) {
+    for (; n->kind != N_VAR; n = n->kind == N_INDEX ? n->as.index.object : n->as.field.object)
+        if (n->kind == N_INDEX && !is_quiet(n->as.index.index)) return 0;
+    return 1;
+}
+
 /* place op= value. As a statement (drop), the value assigned is not kept on
  * the stack (OP_ASSIGN_DROP), and a Number written there is not pushed
- * either (x += 1): unless `on` blocks watch the variable, which need it. */
+ * either (x += 1): unless `on` blocks watch the variable, which need it.
+ *
+ * A global's `on` blocks compare its value before the keys and the value ran (OP_WATCH_BEFORE) with its value
+ * after. As a statement, one instruction stores, runs them and keeps nothing (OP_SET_GLOBAL for the var itself,
+ * OP_ASSIGN_GLOBAL for a place in it); and when the keys and the value are quiet, nothing can have changed the
+ * global before the store, so that instruction looks at its value itself (no OP_WATCH_BEFORE). */
 static void compile_assign(Comp *C, Node *n, int drop) {
     Node *root = place_root(n->as.assign.target);
+    Node *value = n->as.assign.value;
     int global = root->kind == N_VAR && root->as.var.kind == VAR_GLOBAL;
     int lw = local_watch(C, root);  /* (a change through & is watched where the loan ends) */
-    int pop = drop && (global || lw);  /* the watching instructions take the value: pop it after them */
+    int gstmt = global && drop;
+    int before = global && !(gstmt && is_quiet(value) && keys_quiet(n->as.assign.target));
+    int pop = drop && !gstmt && (global || lw);  /* the watching instructions take the value: pop it after them */
     if (pop) drop = 0;
-    if (global) emit(C, OP_WATCH_BEFORE, name_const(C, root->as.var.name), 1);
+    if (before) emit(C, OP_WATCH_BEFORE, name_const(C, root->as.var.name), 1);
     if (lw) emit(C, OP_LWATCH_BEFORE, lw - 1, 1);
-    int before = C->depth;
+    int depth = C->depth;
     int place = compile_place(C, n->as.assign.target);
-    int keys = C->depth - before;
-    Node *value = n->as.assign.value;
+    int keys = C->depth - depth;
     int k = -1;
     if (drop && value->kind == N_LITERAL && IS_NUM(value->as.literal)) k = constant(C, value->as.literal);
     else compile_expr(C, value, 1);
     C->line = n->line;
     if (place < 0) {  /* the path was too long: OP_FAIL raised before this runs */
-        stack_effect(C, -(keys + (k < 0)));
+        stack_effect(C, -(keys + (k < 0) + (gstmt && before)));
         if (!drop) stack_effect(C, 1);
     } else {
         AssignDesc ad;
@@ -446,10 +489,21 @@ static void compile_assign(Comp *C, Node *n, int drop) {
         ad.op = n->as.assign.op;
         ad.global = global ? name_const(C, root->as.var.name) : -1;
         ad.kconst = k;
+        ad.before = before;
         GROW(C->assigns, C->nassigns, C->capassigns);
         C->assigns[C->nassigns] = ad;
         VarRef *v = &root->as.var;
-        if (drop && keys == 0 && root->kind == N_VAR && v->kind == VAR_LOCAL && v->origin != ORIGIN_THIS) {
+        if (gstmt && k >= 0) {  /* (with an `on` block to run, the value goes on the stack: room for it) */
+            stack_effect(C, 1);
+            stack_effect(C, -1);
+        }
+        if (gstmt && keys == 0 && k < (1 << 21)) {
+            emit(C, OP_SET_GLOBAL, ad.global, -((k < 0) + before));  /* x op= value: the name and operator in the code */
+            word(C, (Instr)((int)ad.op | before << 8 | (k + 1) << 9));
+            word(C, (Instr)C->nassigns++);  /* (the general way, for what is not a Number, and the `on` blocks) */
+        } else if (gstmt) {
+            emit(C, OP_ASSIGN_GLOBAL, C->nassigns++, -(keys + (k < 0) + before));
+        } else if (drop && keys == 0 && k < (1 << 22) && root->kind == N_VAR && v->kind == VAR_LOCAL && v->origin != ORIGIN_THIS) {
             emit(C, OP_SET_LOCAL, v->index, -(k < 0));  /* x op= value: the slot and operator in the code */
             word(C, (Instr)((int)ad.op | (k + 1) << 8));
             word(C, (Instr)C->nassigns++);  /* (the general way, for values that are not Numbers) */
@@ -459,7 +513,7 @@ static void compile_assign(Comp *C, Node *n, int drop) {
             emit(C, OP_ASSIGN, C->nassigns++, -keys);
         }
     }
-    if (global) emit(C, OP_WATCH_AFTER, name_const(C, root->as.var.name), -1);
+    if (global && !gstmt) emit(C, OP_WATCH_AFTER, name_const(C, root->as.var.name), -1);
     if (lw) emit(C, OP_LWATCH_AFTER, lw - 1, -1);
     if (pop) emit(C, OP_POP, 0, -1);
 }
@@ -468,20 +522,35 @@ static int is_comparison(TokenType op) {  /* (and `in`: a test, with a Bool for 
     return op == T_LT || op == T_LE || op == T_GT || op == T_GE || op == T_EQ || op == T_NEQ || op == T_IN;
 }
 
-static int operand_kind(Node *n) {
+/* How an operand of the instruction written on `line` is read (OPND_...). A global is read in place when it is
+ * written on that line: an error reading it (no such variable) then says the line it always said. */
+static int operand_kind(Node *n, int line) {
     if (n->kind == N_VAR && n->as.var.kind == VAR_LOCAL) return OPND_LOCAL;
+    if (n->kind == N_VAR && n->as.var.kind == VAR_GLOBAL && n->line == line) return OPND_GLOBAL;
     return n->kind == N_LITERAL && (IS_NUM(n->as.literal) || IS_STRING(n->as.literal)) ? OPND_CONST : OPND_STACK;
 }
 
-/* Compiles the operands of a op b, those that go on the stack; returns
+static int operand_index(Comp *C, Node *n, int kind) {
+    return kind == OPND_LOCAL ? n->as.var.index : kind == OPND_CONST ? literal_const(C, n->as.literal)
+           : kind == OPND_GLOBAL ? name_const(C, n->as.var.name) : 0;
+}
+
+static int has_global(int kinds) { return (kinds & 3) == OPND_GLOBAL || kinds >> 2 == OPND_GLOBAL; }
+
+/* Compiles the operands of a op b (written on `line`), those that go on the stack; returns
  * their kinds (left | right << 2) and sets their indexes. The left one is
  * read in place only when the right one cannot change it first. */
-static int compile_operands(Comp *C, Node *a, Node *b, int *ia, int *ib) {
-    int kb = operand_kind(b), ka = kb == OPND_STACK ? OPND_STACK : operand_kind(a);
+static int compile_operands(Comp *C, Node *a, Node *b, int line, int *ia, int *ib) {
+    int kb = operand_kind(b, line), ka = kb == OPND_STACK ? OPND_STACK : operand_kind(a, line);
     if (ka == OPND_STACK) compile_expr(C, a, 1);
     if (kb == OPND_STACK) compile_expr(C, b, 1);
-    *ia = ka == OPND_LOCAL ? a->as.var.index : ka == OPND_CONST ? literal_const(C, a->as.literal) : 0;
-    *ib = kb == OPND_LOCAL ? b->as.var.index : kb == OPND_CONST ? literal_const(C, b->as.literal) : 0;
+    *ia = operand_index(C, a, ka);
+    *ib = operand_index(C, b, kb);
+    if (has_global(ka | kb << 2)) {  /* (the long way puts each one on the stack: room for them) */
+        int more = (ka != OPND_STACK) + (kb != OPND_STACK);
+        stack_effect(C, more);
+        stack_effect(C, -more);
+    }
     return ka | kb << 2;
 }
 
@@ -490,10 +559,10 @@ static int compile_operands(Comp *C, Node *a, Node *b, int *ia, int *ib) {
  * reading locals and written-out Numbers and strs in place. */
 static int compile_jump_unless(Comp *C, Node *cond, int line) {
     if (cond->kind == N_BINARY && is_comparison(cond->as.binary.op)) {
-        int ia, ib, kinds = compile_operands(C, cond->as.binary.left, cond->as.binary.right, &ia, &ib);
+        int ia, ib, kinds = compile_operands(C, cond->as.binary.left, cond->as.binary.right, cond->line, &ia, &ib);
         int stacked = ((kinds & 3) == OPND_STACK) + ((kinds >> 2) == OPND_STACK);
         C->line = cond->line;
-        int at = emit2(C, OP_CMP_JUMP, 0, (int)cond->as.binary.op | kinds << 8, -stacked);
+        int at = emit2(C, has_global(kinds) ? OP_CMP_JUMPG : OP_CMP_JUMP, 0, (int)cond->as.binary.op | kinds << 8, -stacked);
         word(C, (Instr)ia);
         word(C, (Instr)ib);
         return at;
@@ -571,13 +640,14 @@ static void compile_expr(Comp *C, Node *n, int want_value) {
     case N_UNARY:
         compile_expr(C, n->as.unary.operand, 1);
         C->line = n->line;
-        emit(C, n->as.unary.op == T_MINUS ? OP_NEG : OP_NOT, 0, 0);
+        emit(C, n->as.unary.op == T_MINUS ? OP_NEG : n->as.unary.op == T_TILDE ? OP_BNOT : OP_NOT, 0, 0);
         break;
     case N_BINARY:
-        if (operand_kind(n->as.binary.right) != OPND_STACK) {  /* x - 1, i + j: read in place */
-            int ia, ib, kinds = compile_operands(C, n->as.binary.left, n->as.binary.right, &ia, &ib);
+        if (operand_kind(n->as.binary.right, n->line) != OPND_STACK) {  /* x - 1, i + j: read in place */
+            int ia, ib, kinds = compile_operands(C, n->as.binary.left, n->as.binary.right, n->line, &ia, &ib);
             C->line = n->line;
-            emit(C, OP_BINARY2, (int)n->as.binary.op | kinds << 8, 1 - ((kinds & 3) == OPND_STACK));
+            emit(C, has_global(kinds) ? OP_BINARY2G : OP_BINARY2, (int)n->as.binary.op | kinds << 8,
+                 1 - ((kinds & 3) == OPND_STACK));
             word(C, (Instr)ia);
             word(C, (Instr)ib);
             break;
@@ -603,10 +673,10 @@ static void compile_expr(Comp *C, Node *n, int want_value) {
         compile_method(C, n);
         break;
     case N_INDEX:
-        if (operand_kind(n->as.index.index) != OPND_STACK) {  /* xs[i], xs[0]: read in place */
-            int ia, ib, kinds = compile_operands(C, n->as.index.object, n->as.index.index, &ia, &ib);
+        if (operand_kind(n->as.index.index, n->line) != OPND_STACK) {  /* xs[i], xs[0]: read in place */
+            int ia, ib, kinds = compile_operands(C, n->as.index.object, n->as.index.index, n->line, &ia, &ib);
             C->line = n->line;
-            emit(C, OP_INDEX2, kinds, 1 - ((kinds & 3) == OPND_STACK));
+            emit(C, has_global(kinds) ? OP_INDEX2G : OP_INDEX2, kinds, 1 - ((kinds & 3) == OPND_STACK));
             word(C, (Instr)ia);
             word(C, (Instr)ib);
             break;
@@ -620,6 +690,10 @@ static void compile_expr(Comp *C, Node *n, int want_value) {
         C->line = n->line;
         if (n->as.field.object->kind == N_VAR && n->as.field.object->as.var.kind == VAR_LOCAL) {  /* p.x: in place */
             emit2(C, OP_FIELD_LOCAL, n->as.field.object->as.var.index, name_const(C, n->as.field.name), 1);
+            break;
+        }
+        if (operand_kind(n->as.field.object, n->line) == OPND_GLOBAL) {  /* the same, p a global */
+            emit2(C, OP_FIELD_GLOBAL, name_const(C, n->as.field.object->as.var.name), name_const(C, n->as.field.name), 1);
             break;
         }
         compile_expr(C, n->as.field.object, 1);
@@ -641,6 +715,27 @@ static void compile_expr(Comp *C, Node *n, int want_value) {
         C->line = n->line;
         emit(C, OP_RANGE, n->as.range.inclusive, -1);
         break;
+    case N_UNSAFE: {
+        Node *b = n->as.unsafe_b.body;
+        NodeList *stmts = &b->as.block.stmts;
+        int prev_u = C->unsafe_depth;
+        int next_u = prev_u < 255 ? prev_u + 1 : 255;
+        C->unsafe_depth = next_u;
+        emit(C, OP_SET_UNSAFE, next_u, 0);
+        Block blk;
+        enter_block(C, &blk, b->as.block.first_slot, b->as.block.nslots);
+        for (int i = 0; i < stmts->count - 1; i++) compile_stmt(C, stmts->items[i]);
+        if (stmts->count > 0 && stmts->items[stmts->count - 1]->kind == N_EXPR) {
+            compile_expr(C, stmts->items[stmts->count - 1]->as.expr, 0);
+        } else {
+            if (stmts->count > 0) compile_stmt(C, stmts->items[stmts->count - 1]);
+            emit(C, OP_CONST, literal_const(C, NIL_VAL), 1);
+        }
+        leave_block(C, &blk);
+        C->unsafe_depth = prev_u;
+        emit(C, OP_SET_UNSAFE, prev_u, 0);
+        break;
+    }
     default:  /* LCOV_EXCL_START: the parser puts only expressions here (and & only in arguments) */
         stack_effect(C, 1);
         break;
@@ -688,6 +783,7 @@ static void begin_loop(Comp *C, Loop *l, int is_for) {
     memset(l, 0, sizeof *l);
     l->is_for = is_for;
     l->outer = C->blocks;
+    l->unsafe_depth = C->unsafe_depth;
     l->prev = C->loop;
     C->loop = l;
 }
@@ -764,6 +860,16 @@ static void compile_stmt(Comp *C, Node *n) {
     case N_BLOCK:
         compile_block(C, n);
         break;
+    case N_UNSAFE: {
+        int prev_u = C->unsafe_depth;
+        int next_u = prev_u < 255 ? prev_u + 1 : 255;
+        C->unsafe_depth = next_u;
+        emit(C, OP_SET_UNSAFE, next_u, 0);
+        compile_block(C, n->as.unsafe_b.body);
+        C->unsafe_depth = prev_u;
+        emit(C, OP_SET_UNSAFE, prev_u, 0);
+        break;
+    }
     case N_IF: {
         int to_else = compile_jump_unless(C, n->as.if_s.cond, n->line);
         compile_block(C, n->as.if_s.then_branch);
@@ -825,6 +931,7 @@ static void compile_stmt(Comp *C, Node *n) {
     case N_CONTINUE: {
         Loop *l = C->loop;
         clear_to(C, l->outer);
+        if (C->unsafe_depth != l->unsafe_depth) emit(C, OP_SET_UNSAFE, l->unsafe_depth, 0);
         if (n->kind == N_BREAK) {
             GROW(l->breaks, l->nbreaks, l->capbreaks);
             l->breaks[l->nbreaks++] = emit(C, OP_JUMP, 0, 0);
@@ -844,6 +951,7 @@ static void compile_stmt(Comp *C, Node *n) {
         h.sp = C->depth;
         h.clear_from = n->as.try_s.body->as.block.first_slot;
         h.catch_slot = n->as.try_s.has_var ? n->as.try_s.var.index : -1;
+        h.unsafe_depth = C->unsafe_depth;
         compile_block(C, n->as.try_s.body);
         int to_end = emit(C, OP_JUMP, 0, 0);
         h.end = C->ncode;
@@ -952,8 +1060,8 @@ static void finish(Comp *C) {
     close_locals(C, 0);
     FINISH(locals, nlocals);
     d->code.maxstack = C->maxdepth;
-    d->code.gcache = arena_alloc(C->arena, sizeof(int) * (size_t)(C->nconsts ? C->nconsts : 1));
-    for (int i = 0; i < C->nconsts; i++) d->code.gcache[i] = -1;
+    d->code.gcache = arena_alloc(C->arena, sizeof(GlobalAt) * (size_t)(C->nconsts ? C->nconsts : 1));
+    for (int i = 0; i < C->nconsts; i++) d->code.gcache[i].at = -1, d->code.gcache[i].var_epoch = 0;
 }
 
 static void start(Comp *C, Interp *I, Arena *arena, FuncDecl *d, int mode) {

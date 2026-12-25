@@ -345,6 +345,7 @@ static LubeValue transform_poly(LubeVM *vm, const Model *m, const Data *x) {
     const double *pw = m->s[S_POWERS].v;
     double *out;
     LubeValue r = new_f64(vm, x->n, k, &out);
+    if (!out) return r;  /* LCOV_EXCL_LINE: output too big */
     for (int64_t i = 0; i < x->n; i++)
         for (int64_t c = 0; c < k; c++) {
             double p = 1;

@@ -11,27 +11,27 @@ print(type(m(1)), m(1) is Money, m(1) is Object, Money is Money)
 
 // ---------- arithmetic: exact, rounding half up (away from zero) ----------
 print(m(0.1) + m(0.2), m(0.1) + m(0.2) == m(0.3), 0.1 + 0.2 == 0.3)
-let price = m(10.25)
+imut price = m(10.25)
 print(price + 1, 1 + price, price - 0.25, 20 - price, price * 0.05, 0.05 * price, price * 1.12, price * 3, price * -1)
 print(price / 3, price / -4, price / 0.5, price / 1e-3, price / 1e25, price / m(2.05), price % 3, m(-10) % m(3), m(10) % m(-3), m(7) % -1)
 print(-price, -m(0), price > 10, price >= m(10.25), price < 11, price <= 10, m(1) == 1, m(1) != 1.5, m(1) == m(1, "EUR"), m(1) != m(1, "EUR"))
 print(price == "10.25", price != [1], [m(1)] == [m(1)], m(1) in [m(2), m(1)], "Total: " + price, price + " due")
 print(m(1e12) * 1000, m(0.01) * 0.4, m(0.01) * 0.5, m(-0.01) * 0.5, m(5) * 1e-40, m(92233720368547758.07 / 1000) * 3)
-var total = m(0)
+mut total = m(0)
 total += 5
 total -= m(1.5)
 total *= 2
 total /= 4
 print(total)
 fn pay(x: Money): Money => x * 2
-var wallet = Money[]
+mut wallet = Money[]
 wallet.push(m(3))
 print(pay(m(1)), wallet, type(wallet), sum([m(1), m(2.5)]), sum([1, m(2)]), max([m(1), m(3)]), min(m(2), m(1)), sort([m(3), m(1), m(2)]))
 print(sum([m(5)]), sum([m(1), m(2), m(3), m(4)]), sum([0.5, m(1), m(2)]), sum([m(1), m(2)]) + sum([m(3)]))  // (each total but the last let go)
 print(abs(m(-2)), abs(m(2)), Number(m(2.5)), Number(m(-3, "JPY")), str(m(9)), "{m(9)}", repr(m(9)))
 
 // ---------- properties and methods ----------
-let p = m(1234.5)
+imut p = m(1234.5)
 print(p.amount, p.units, p.currency, p.symbol, p.decimals, m(5, "AED").symbol, m(7, "JPY").amount)
 print(m(100).split(3), m(-100).split(3), m(0.05).split(2), m(1).split(1), m(100).allocate([1, 2]), m(10).allocate([0.3, 0.7]), m(0.05).allocate([1, 1, 1]))
 print(m(-0.05).allocate([1, 1, 1]), m(1).allocate([0, 1]), m(100).allocate([1e-20, 1e20]), m(1).allocate([1, 1, 1, 1, 1, 1, 1]))
@@ -47,7 +47,7 @@ currency("EUR")
 fn one() => m(1)
 fn yen(c) { send(c, m(7, "JPY") + 1) }
 print(spawn(one).join())
-let ch = channel()
+imut ch = channel()
 spawn(yen, ch)
 print(receive(ch))
 add_currency("BTC", "₿", 8)

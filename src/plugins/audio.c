@@ -453,6 +453,7 @@ static SoundData *sound_data(int channels, double rate, size_t frames) {
     d->channels = channels;
     d->rate = rate;
     d->frames = frames;
+    if (frames > SIZE_MAX / ((size_t)channels * sizeof(float))) abort();  /* LCOV_EXCL_LINE: overflow */
     d->samples = (float *)must_alloc((frames ? frames : 1) * (size_t)channels * sizeof(float));
     return d;
 }
@@ -577,6 +578,7 @@ static unsigned char *read_whole(const char *path, size_t *len) {
     while ((got = fread(data + n, 1, cap - n, f)) > 0) {
         n += got;
         if (n == cap) {
+            if (cap > SIZE_MAX / 2) abort();  /* LCOV_EXCL_LINE: overflow */
             unsigned char *more = (unsigned char *)realloc(data, cap *= 2);
             if (!more) abort();  /* LCOV_EXCL_LINE: out of memory */
             data = more;

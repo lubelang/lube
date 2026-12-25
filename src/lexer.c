@@ -35,10 +35,10 @@ static const struct {
     {"and", T_AND},       {"break", T_BREAK},   {"catch", T_CATCH},   {"class", T_CLASS},
     {"continue", T_CONTINUE}, {"else", T_ELSE}, {"extends", T_EXTENDS}, {"false", T_FALSE},
     {"fn", T_FN},         {"for", T_FOR},       {"if", T_IF},         {"import", T_IMPORT},
-    {"in", T_IN},         {"is", T_IS},         {"let", T_LET},       {"nil", T_NIL},
-    {"not", T_NOT},       {"on", T_ON},         {"or", T_OR},         {"package", T_PACKAGE}, {"return", T_RETURN}, {"super", T_SUPER},
-    {"this", T_THIS},
-    {"throw", T_THROW},   {"true", T_TRUE},     {"try", T_TRY},       {"var", T_VAR},
+    {"imut", T_IMUT},     {"in", T_IN},         {"is", T_IS},         {"mut", T_MUT},
+    {"nil", T_NIL},       {"not", T_NOT},       {"on", T_ON},         {"or", T_OR},
+    {"package", T_PACKAGE}, {"return", T_RETURN}, {"super", T_SUPER}, {"this", T_THIS},
+    {"throw", T_THROW},   {"true", T_TRUE},     {"try", T_TRY},       {"unsafe", T_UNSAFE},
     {"while", T_WHILE},
 };
 
@@ -61,6 +61,7 @@ static void lex_error(Lexer *L, int line, const char *line_start, const char *at
 static Token *emit(Lexer *L, TokenType type, const char *start, int line, const char *line_start) {
     TokenArray *a = L->out;
     if (a->count == a->cap) {
+        if (a->cap > INT_MAX / 2) lube_out_of_memory();  /* LCOV_EXCL_LINE: > 1 billion tokens */
         a->cap = a->cap ? a->cap * 2 : 256;
         a->items = xrealloc(a->items, sizeof(Token) * (size_t)a->cap);
     }
@@ -343,10 +344,18 @@ int lex(Source *src, const char *begin, const char *end, int line, const char *l
         case '/': t = match(&L, '=') ? T_SLASH_EQ : T_SLASH; break;
         case '%': t = match(&L, '=') ? T_PERCENT_EQ : T_PERCENT; break;
         case '@': t = T_AT; break;  /* a @ b: matrix product (plugins' types) */
+        case '~': t = T_TILDE; break;
+        case '^': t = match(&L, '=') ? T_CARET_EQ : T_CARET; break;
         case '=': t = match(&L, '=') ? T_EQ : match(&L, '>') ? T_ARROW : T_ASSIGN; break;
         case '!': t = match(&L, '=') ? T_NEQ : T_BANG; break;
-        case '<': t = match(&L, '=') ? T_LE : T_LT; break;
-        case '>': t = match(&L, '=') ? T_GE : T_GT; break;
+        case '<':
+            if (match(&L, '<')) t = match(&L, '=') ? T_SHL_EQ : T_SHL;
+            else t = match(&L, '=') ? T_LE : T_LT;
+            break;
+        case '>':
+            if (match(&L, '>')) t = match(&L, '=') ? T_SHR_EQ : T_SHR;
+            else t = match(&L, '=') ? T_GE : T_GT;
+            break;
         case '|':
             if (match(&L, '|')) {
                 t = T_OR;
@@ -357,7 +366,7 @@ int lex(Source *src, const char *begin, const char *end, int line, const char *l
                 t = T_PIPE;
             }
             break;
-        case '&': t = match(&L, '&') ? T_AND : T_AMP; break;
+        case '&': t = match(&L, '&') ? T_AND : match(&L, '=') ? T_AMP_EQ : T_AMP; break;
         default:
             if ((unsigned char)c < 0x20 || c == 0x7f)
                 lex_error(&L, tline, tls, start, "unexpected control character (byte 0x%02x)", (unsigned char)c);

@@ -361,7 +361,7 @@ static void x11_cursor(Win *w, int shown) {
 
 static void x11_blit(Win *w) {
     X *s = (X *)w->sys;
-    if (s->sw < 1 || s->sh < 1) return;
+    if (s->sw < 1 || s->sh < 1 || (uint64_t)s->sw * (uint64_t)s->sh > SIZE_MAX / sizeof(uint32_t)) return;
     if (!s->image || s->image->width != s->sw || s->image->height != s->sh) {
         if (s->image) s->image->f.destroy_image(s->image);  /* (its pixels too) */
         char *data = (char *)malloc(sizeof(uint32_t) * (size_t)s->sw * (size_t)s->sh);

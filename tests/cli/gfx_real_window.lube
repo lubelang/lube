@@ -5,7 +5,7 @@
 // checks that each works without failing; it ends by printing "ok".
 import gfx.*
 
-let win = window(160, 90, "Lube: a real window", 2)
+imut win = window(160, 90, "Lube: a real window", 2)
 
 fn frames(n) {
     for i in 0..n {
@@ -22,7 +22,7 @@ fn frames(n) {
 
 frames(10)
 print("controllers:", win.pads())
-let first = win.pad(0)
+imut first = win.pad(0)
 print("controller 0:", first.connected, first.left_x, first.a)
 win.set_fullscreen(true)
 frames(90)

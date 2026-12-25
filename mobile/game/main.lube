@@ -5,23 +5,23 @@
 import gfx.*
 import audio.*
 
-let W = 180
-let H = 320
-let win = window(W, H, "Balls", 2)
-let pop = Sound("sounds/pop.wav")  // (a file in a folder: the templates copy them all)
-let colors = [color("orange"), color("#3cf"), color("#f4a"), color("#8e5"), color("white")]
-var balls = []
+imut W = 180
+imut H = 320
+imut win = window(W, H, "Balls", 2)
+imut pop = Sound("sounds/pop.wav")  // (a file in a folder: the templates copy them all)
+imut colors = [color("orange"), color("#3cf"), color("#f4a"), color("#8e5"), color("white")]
+mut balls = []
 
 fn add_ball(x, y) {
-    let angle = random() * 6.283
-    let speed = 60 + random() * 90
+    imut angle = random() * 6.283
+    imut speed = 60 + random() * 90
     balls.push({x: x, y: y, vx: cos(angle) * speed, vy: sin(angle) * speed, r: random_int(4, 10),
                 color: colors[random_int(0, len(colors) - 1)]})
     pop.play(0.5, x / W * 2 - 1)  // (heard from where it is, left to right)
 }
 
 add_ball(W / 2, H / 2)
-var last = now()
+mut last = now()
 while win.is_open() {
     for e in win.events() {
         if e.kind == "mouse_down" { add_ball(e.x, e.y) }  // (a finger, or the mouse)
@@ -29,18 +29,18 @@ while win.is_open() {
         if e.kind == "key_down" and e.key == "escape" { win.close() }  // (Android's back button too)
         if e.kind == "key_down" and e.key == "f11" { win.set_fullscreen(not win.is_fullscreen()) }
     }
-    let t = now()
-    let dt = min(t - last, 0.05)
+    imut t = now()
+    imut dt = min(t - last, 0.05)
     last = t
-    var tilt_x = 0
-    var tilt_y = 0
+    mut tilt_x = 0
+    mut tilt_y = 0
     for n in win.pads() {  // (each controller's left stick pushes every ball)
-        let p = win.pad(n)
+        imut p = win.pad(n)
         tilt_x += p.left_x * 400
         tilt_y += p.left_y * 400
     }
     for i in 0..len(balls) {
-        var b = balls[i]  // (a copy: changed, then put back)
+        mut b = balls[i]  // (a copy: changed, then put back)
         b.vx += tilt_x * dt
         b.vy += tilt_y * dt
         b.x += b.vx * dt

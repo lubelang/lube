@@ -70,7 +70,7 @@ if [ "$SECTION" = os ]; then
         run "web: static files are not links" "$LUBE" tests/cli/web_links.lube "$TMP/site/public" "$TMP/site/root"
     fi
     if [ "$OS" != Windows ]; then  # (MSYS2's kill cannot send Ctrl-C to a Windows program)
-        printf 'var i = 0\nwhile true {\n  i += 1\n}\n' >"$TMP/spin.lube"
+        printf 'mut i = 0\nwhile true {\n  i += 1\n}\n' >"$TMP/spin.lube"
         printf 'c\np i > 0\nq\n' >"$TMP/spin.cmds"
         echo "--- debugger: Ctrl-C pauses a running program"
         "$LUBE" --debug "$TMP/spin.lube" <"$TMP/spin.cmds" >"$TMP/out" 2>&1 &
@@ -153,7 +153,7 @@ run "run the executable, with arguments" sh -c 'cd "$1/elsewhere" && ./app one -
 printf 'print("default name", args)\n' >"$TMP/tool.lube"
 run "build found on PATH" env PATH="/no/such/dir:$(dirname "$ABS"):$PATH" "$(basename "$ABS")" --build "$TMP/tool.lube" -o "$TMP/tool2"
 run "run a build found on PATH" env PATH="$TMP_IN_PATH:$PATH" tool2 y
-printf 'let x = (\n' >"$TMP/broken.lube"
+printf 'imut x = (\n' >"$TMP/broken.lube"
 printf 'import "missing"\n' >"$TMP/needs.lube"
 run "build a file with errors" "$LUBE" --build "$TMP/broken.lube" -o "$TMP/x"
 run "build with a missing import" "$LUBE" --build "$TMP/needs.lube" -o "$TMP/x"
@@ -186,24 +186,24 @@ run "native: an output folder that does not exist" env LUBE_SRC="$SRC" "$LUBE" -
 run "isolates that fail with nobody joining, and one left waiting at the end" sh -c '"$1" -e "$2" 2>&1 | sort' sh "$ABS" 'fn boom(n) => 1 / n
 fn waits(c: Channel) { c.receive() }
 spawn(boom, 0)
-let kept = spawn(boom, 0)
-let c = channel()
+imut kept = spawn(boom, 0)
+imut c = channel()
 spawn(waits, c)
 print("main done")'
 run "an isolate already waiting when the program ends" sh -c '"$1" -e "$2" 2>&1 | sort' sh "$ABS" 'fn waits(ready: Channel, c: Channel) {
   ready.send(1)
   c.receive()
 }
-let ready = channel()
-let c = channel()
+imut ready = channel()
+imut c = channel()
 spawn(waits, ready, c)
 ready.receive()
-var spin = 0
+mut spin = 0
 while spin < 3000000 { spin += 1 }
 print("main done")'
 run "an isolate failing while it starts" "$LUBE" -e 'fn sq(n) => n * n
 class Starter {
-  var h = spawn(sq, 2)
+  mut h = spawn(sq, 2)
 }
 try { spawn(sq, 3).join() } catch e { print(e) }'
 printf 'import "lib/double"\nfn work(n: Number): Number => double(n) + 1\nprint(parallel_map([1, 2, 3], work), args)\n' >"$TMP/iso.lube"
@@ -218,8 +218,8 @@ mkdir -p "$TMP/pkgs/mixed" "$TMP/pkgs/bare" "$TMP/pkgs/broken" "$TMP/pkgs/boomy"
 printf 'package mixed\nfn one() => 1\n' >"$TMP/pkgs/mixed/one.lube"
 printf 'package other\nfn two() => 2\n' >"$TMP/pkgs/mixed/two.lube"
 printf 'fn three() => 3\n' >"$TMP/pkgs/bare/three.lube"
-printf 'package broken\nlet x = (\n' >"$TMP/pkgs/broken/bad.lube"
-printf 'package boomy\nfn f() => 1\nlet x = 1 / 0\n' >"$TMP/pkgs/boomy/b.lube"
+printf 'package broken\nimut x = (\n' >"$TMP/pkgs/broken/bad.lube"
+printf 'package boomy\nfn f() => 1\nimut x = 1 / 0\n' >"$TMP/pkgs/boomy/b.lube"
 printf 'package unresolved\nfn f() => 1\nbreak\n' >"$TMP/pkgs/unresolved/u.lube"
 printf 'package live\nfn version() => 1\n' >"$TMP/pkgs/live/live.lube"
 run "import a missing name" env LUBE_PATH="$SHAPES" "$LUBE" -e 'import shapes.Nope'
@@ -255,7 +255,7 @@ D=tests/cli/debug_app.lube
 feed "debugger: breakpoints, values, frames, stepping" 'h\nbl\nb nope\nb 13 if item.price > 3\nc\np item\np sum + 1\np nothing_here\np 1 +\np 1; 2\np print("side effect")\nlocals\nglobals\nbt\nup\nlocals\nframe 9\nframe 0\ndown\nl\nn\nn\nbl\nd 7\nd 1\nlog 28 mapping {i.name}\ntb 28\nc\ns\nlocals\no\nb 22\nc\nlocals\ns\nlocals\nwhat\n\nd\ncatch bogus\ncatch all\nc\nbt\ncatch off\nc\n' "$LUBE" --debug "$D"
 feed "debugger: an uncaught error stops where it is raised" 'c\np n\nbt\nc\n' "$LUBE" --debug "$D"
 feed "debugger: hit counts, a broken condition, and quitting" 'b 13 hits 2\nb 13 if nope\nc\nc\np item.name\np sum = 5\nd\nb tests/cli/debug_app.lube:13 hits % 3\nc\np item.name\nq\n' "$LUBE" --debug "$D"
-printf 'import shapes.Point\nlet p = Point(1, 2)\nprint(p)\n' >"$TMP/uses_shapes.lube"
+printf 'import shapes.Point\nimut p = Point(1, 2)\nprint(p)\n' >"$TMP/uses_shapes.lube"
 feed "debugger: expressions see the file's imports" 'n\np Point(3, 4)\np p.x\nc\n' env LUBE_PATH="$SHAPES" "$LUBE" --debug "$TMP/uses_shapes.lube"
 feed "debugger: no more commands runs the program on" 'b 13\nc\n' "$LUBE" --debug "$D"
 feed "debugger: in an on block in a function" 'b 7\nc\nlocals\np gain * bonus + score\nbt\nup\nlocals\nn\nn\nn\nn\nc\n' "$LUBE" --debug tests/cli/debug_on.lube
@@ -271,7 +271,7 @@ run "lube --hot" sh -c 'cd "$1" && "$2" --hot main.lube a b' sh "$TMP/hotloop" "
 run "lube --hot without a file" "$LUBE" --hot
 
 # ---- the REPL ----
-feed "repl" 'let x = 20\nx + 1\nfn twice(n) {\n  return n * 2\n}\ntwice(x)\n"text"\nprint("printed")\n[1,\n 2]\nx = 5\nundefined_thing\nlet s = "unclosed {\n}"\ns\n// a comment\n# another\nlet t = "q\\"uote"\n' "$LUBE"
+feed "repl" 'imut x = 20\nx + 1\nfn twice(n) {\n  return n * 2\n}\ntwice(x)\n"text"\nprint("printed")\n[1,\n 2]\nx = 5\nundefined_thing\nimut s = "unclosed {\n}"\ns\n// a comment\n# another\nimut t = "q\\"uote"\n' "$LUBE"
 feed "repl empty input" '' "$LUBE"
 feed "repl line without newline" '1 + 1' "$LUBE"
 
@@ -280,7 +280,7 @@ feed "input" 'ada\nbob\r\n' "$LUBE" -e 'print(input("name? ")); print(input()); 
 
 # ---- files ----
 run "write, append, read" "$LUBE" -e '
-let f = args[0] + "/notes.txt"
+imut f = args[0] + "/notes.txt"
 write_file(f, "hello\n")
 append_file(f, 42)
 print(repr(read_file(f)))
@@ -300,18 +300,18 @@ run "import with a syntax error" "$LUBE" "$TMP/mods/main.lube"
 run "import of a missing file" "$LUBE" "$TMP/mods/main2.lube"
 run "import that does not resolve" "$LUBE" "$TMP/mods/main3.lube"
 run "import that raises an error" "$LUBE" "$TMP/mods/main4.lube"
-printf 'let LIMIT = 5\n' >"$TMP/mods/consts.lube"
+printf 'imut LIMIT = 5\n' >"$TMP/mods/consts.lube"
 printf 'import "consts"\non LIMIT { print(LIMIT) }\n' >"$TMP/mods/main5.lube"
-run "on a let from an import" "$LUBE" "$TMP/mods/main5.lube"
+run "on an imut from an import" "$LUBE" "$TMP/mods/main5.lube"
 printf 'fn helper() => 1\nfn use() => helper()\nprint(use())\nimport "replaces"\nprint(use())\n' >"$TMP/mods/main6.lube"
-printf 'let helper = 5\n' >"$TMP/mods/replaces.lube"
+printf 'imut helper = 5\n' >"$TMP/mods/replaces.lube"
 run "a fn an import replaces" "$LUBE" "$TMP/mods/main6.lube"
 
 # ---- exit codes ----
 status "exit(3)" "$LUBE" -e 'exit(3)'
 status "exit()" "$LUBE" -e 'print("bye"); exit()'
 status "uncaught error" "$LUBE" -e 'throw "x"'
-status "syntax error" "$LUBE" -e 'let'
+status "syntax error" "$LUBE" -e 'imut'
 
 # ---- tracebacks ----
 run "deep recursion" "$LUBE" -e 'fn dive(n) => n > 1000 and 1 / 0 or dive(n + 1)
@@ -328,10 +328,10 @@ run "uncaught non-string error" "$LUBE" -e 'fn f() { throw {code: 7} }
 f()'
 
 # ---- limits from the environment ----
-run "too many items" env LUBE_MAX_ITEMS=10 "$LUBE" -e 'var l = []; for i in 0..100 { l.push(i) }'
-run "too many object keys" env LUBE_MAX_ITEMS=10 "$LUBE" -e 'var m = {}; for i in 0..100 { m[i] = i }'
-run "string too long" env LUBE_MAX_BYTES=1000 "$LUBE" -e 'var s = ""; for i in 0..2000 { s += "x" }'
-run "concatenation too long" env LUBE_MAX_BYTES=1000 "$LUBE" -e 'let a = "x" * 600; let b = a + a'
+run "too many items" env LUBE_MAX_ITEMS=10 "$LUBE" -e 'mut l = []; for i in 0..100 { l.push(i) }'
+run "too many object keys" env LUBE_MAX_ITEMS=10 "$LUBE" -e 'mut m = {}; for i in 0..100 { m[i] = i }'
+run "string too long" env LUBE_MAX_BYTES=1000 "$LUBE" -e 'mut s = ""; for i in 0..2000 { s += "x" }'
+run "concatenation too long" env LUBE_MAX_BYTES=1000 "$LUBE" -e 'imut a = "x" * 600; imut b = a + a'
 run "printing too much" env LUBE_MAX_BYTES=1000 "$LUBE" -e 'print([12345] * 500)'
 run "repeat over the limit" env LUBE_MAX_BYTES=1000 "$LUBE" -e '"ab" * 600'
 run "source too large" env LUBE_MAX_BYTES=1000 "$LUBE" -e "$(printf '# x\n%.0s' $(seq 1 300))"

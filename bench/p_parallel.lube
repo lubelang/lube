@@ -1,6 +1,6 @@
 fn work(n: Number): Number {
-  var total = 0
-  var i = 0
+  mut total = 0
+  mut i = 0
   while i < 400000 {
     total += (i * n) % 7
     i += 1

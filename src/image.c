@@ -164,6 +164,8 @@ static void w_code(Writer *w, const Code *c) {
         w_str(w, c->methods[i].name);
         w_u32(o, (uint32_t)c->methods[i].recv_place);
         w_var(w, &c->methods[i].fallback);
+        w_u32(o, (uint32_t)c->methods[i].npush_globals);
+        for (int k = 0; k < c->methods[i].npush_globals; k++) w_u32(o, (uint32_t)c->methods[i].push_globals[k]);
     }
     w_u32(o, (uint32_t)c->nsupers);
     for (int i = 0; i < c->nsupers; i++) {
@@ -177,6 +179,7 @@ static void w_code(Writer *w, const Code *c) {
         w_u32(o, (uint32_t)c->assigns[i].op);
         w_u32(o, (uint32_t)c->assigns[i].global);
         w_u32(o, (uint32_t)c->assigns[i].kconst);
+        w_u32(o, (uint32_t)c->assigns[i].before);
     }
     w_u32(o, (uint32_t)c->nclasses);
     for (int i = 0; i < c->nclasses; i++) {
@@ -382,14 +385,21 @@ static ObjString *r_str(Reader *r) {
     return i && i <= (uint32_t)r->nstrs ? r->strs[i - 1] : NULL;
 }
 
-static void *r_obj(Reader *r) {
+static void *r_obj(Reader *r, int kind, int required) {
     uint32_t i = r_u32(r);
-    if (i > (uint32_t)r->nobjs) r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
-    return i && i <= (uint32_t)r->nobjs ? r->objs[i - 1] : NULL;
+    if (i > (uint32_t)r->nobjs || (required && i == 0) || (i > 0 && r->kinds[i - 1] != kind)) {  /* LCOV_EXCL_START: a damaged image */
+        r->bad = 1;
+        return NULL;
+    }  /* LCOV_EXCL_STOP */
+    return i ? r->objs[i - 1] : NULL;
 }
 
 /* n things of `size` bytes from the image's arena (zeroed). */
 static void *r_alloc(Reader *r, size_t n, size_t size) {
+    if (size && n > LUBE_MAX_BYTES / size) {  /* LCOV_EXCL_START: a damaged image */
+        r->bad = 1;
+        return NULL;
+    }  /* LCOV_EXCL_STOP */
     size_t total = n * size;
     if (total == 0) total = 1;
     void *p = arena_alloc(r->arena, total);
@@ -404,7 +414,7 @@ static void r_var(Reader *r, VarRef *v) {
     v->index = r_int(r);
     v->changeable = r_int(r);
     v->origin = (Origin)r_u32(r);
-    v->watch = r_obj(r);
+    v->watch = r_obj(r, IMG_ONLIST, 0);
 }
 
 static void r_type(Reader *r, TypeAnn *t) {
@@ -420,12 +430,13 @@ static void r_type(Reader *r, TypeAnn *t) {
 
 static void r_code(Reader *r, Code *c) {
     c->ncode = r_int(r);
-    if (c->ncode < 0 || (size_t)c->ncode > (size_t)(r->end - r->p)) {  /* LCOV_EXCL_START: a damaged image */
+    if (c->ncode <= 0 || (size_t)c->ncode > (size_t)(r->end - r->p)) {  /* LCOV_EXCL_START: a damaged image */
         r->bad = 1;
         return;
     }  /* LCOV_EXCL_STOP */
     c->code = r_alloc(r, (size_t)c->ncode, sizeof(Instr));
     c->lines = r_alloc(r, (size_t)c->ncode, sizeof(int));
+    if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
     for (int i = 0; i < c->ncode; i++) c->code[i] = r_word(r);
     for (int i = 0; i < c->ncode && !r->bad;) {
         int line = r_int(r), run = r_int(r);
@@ -443,6 +454,7 @@ static void r_code(Reader *r, Code *c) {
             return;                                         /* LCOV_EXCL_LINE */   \
         }                                                   /* LCOV_EXCL_LINE */   \
         field = r_alloc(r, (size_t)n, sizeof *field);                              \
+        if (r->bad) return;                                 /* LCOV_EXCL_LINE */   \
     } while (0)
     COUNT(c->consts, c->nconsts);
     for (int i = 0; i < c->nconsts; i++) {
@@ -461,18 +473,24 @@ static void r_code(Reader *r, Code *c) {
                 b[k] = (char)(lo >> (8 * k));
                 b[8 + k] = (char)(hi >> (8 * k));
             }
+            if (v.ikind > LUBE_SSTR_MAX) r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
             v = sstr_value(b, v.ikind <= LUBE_SSTR_MAX ? v.ikind : 0);
-        } else {
+        } else if (v.type == VAL_NIL || v.type == VAL_BOOL || v.type == VAL_NUM || v.type == VAL_INT) {
+            if (v.type == VAL_INT && v.ikind > IK_U64) r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
             uint64_t u = r_u64(r);
-            if (v.type == VAL_BOOL) v.as.boolean = (int)u;
+            if (v.type == VAL_BOOL) v.as.boolean = u != 0;
             else v.as.u = u;
-        }
+        } else {  /* LCOV_EXCL_START: a damaged image */
+            r->bad = 1;
+            return;
+        }  /* LCOV_EXCL_STOP */
         c->consts[i] = v;
     }
-    c->gcache = r_alloc(r, (size_t)c->nconsts, sizeof(int));
-    for (int i = 0; i < c->nconsts; i++) c->gcache[i] = -1;
+    c->gcache = r_alloc(r, (size_t)c->nconsts, sizeof(GlobalAt));
+    if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
+    for (int i = 0; i < c->nconsts; i++) c->gcache[i].at = -1;
     COUNT(c->protos, c->nprotos);
-    for (int i = 0; i < c->nprotos; i++) c->protos[i] = r_obj(r);
+    for (int i = 0; i < c->nprotos; i++) c->protos[i] = r_obj(r, IMG_FUNC, 1);
     COUNT(c->places, c->nplaces);
     for (int i = 0; i < c->nplaces; i++) {
         r_var(r, &c->places[i].var);
@@ -496,6 +514,12 @@ static void r_code(Reader *r, Code *c) {
         c->methods[i].name = r_str(r);
         c->methods[i].recv_place = r_int(r);
         r_var(r, &c->methods[i].fallback);
+        c->methods[i].npush_globals = r_int(r);
+        if (c->methods[i].npush_globals < 0 || c->methods[i].npush_globals > LUBE_PUSH_GLOBALS) { /* LCOV_EXCL_LINE */
+            r->bad = 1;                                                                           /* LCOV_EXCL_LINE */
+            return;                                                                               /* LCOV_EXCL_LINE */
+        }                                                                                         /* LCOV_EXCL_LINE */
+        for (int k = 0; k < c->methods[i].npush_globals; k++) c->methods[i].push_globals[k] = r_int(r);
         c->methods[i].cache_method = NIL_VAL;
     }
     COUNT(c->supers, c->nsupers);
@@ -510,6 +534,7 @@ static void r_code(Reader *r, Code *c) {
         c->assigns[i].op = (TokenType)r_u32(r);
         c->assigns[i].global = r_int(r);
         c->assigns[i].kconst = r_int(r);
+        c->assigns[i].before = r_int(r);
     }
     COUNT(c->classes, c->nclasses);
     for (int i = 0; i < c->nclasses; i++) {
@@ -520,16 +545,16 @@ static void r_code(Reader *r, Code *c) {
         COUNT(cd->fields, cd->nfields);
         for (int k = 0; k < cd->nfields; k++) cd->fields[k] = r_str(r);
         COUNT(cd->methods, cd->nmethods);
-        for (int k = 0; k < cd->nmethods; k++) cd->methods[k] = r_obj(r);
-        cd->ctor = r_obj(r);
+        for (int k = 0; k < cd->nmethods; k++) cd->methods[k] = r_obj(r, IMG_FUNC, 1);
+        cd->ctor = r_obj(r, IMG_FUNC, 0);
         cd->hot = r_int(r);
     }
     COUNT(c->ons, c->nons);
-    for (int i = 0; i < c->nons; i++) c->ons[i] = r_obj(r);
+    for (int i = 0; i < c->nons; i++) c->ons[i] = r_obj(r, IMG_ON, 1);
     COUNT(c->lwatch, c->nlwatch);
     for (int i = 0; i < c->nlwatch; i++) {
         c->lwatch[i].slot = r_int(r);
-        c->lwatch[i].list = r_obj(r);
+        c->lwatch[i].list = r_obj(r, IMG_ONLIST, 1);
     }
     COUNT(c->handlers, c->nhandlers);
     for (int i = 0; i < c->nhandlers; i++) {
@@ -542,6 +567,7 @@ static void r_code(Reader *r, Code *c) {
         h->clear_from = r_int(r);
     }
     c->maxstack = r_int(r);
+    if (c->maxstack < 0 || c->maxstack > LUBE_STACK_MAX) r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
 #undef COUNT
 }
 
@@ -556,6 +582,7 @@ static void r_func(Reader *r, FuncDecl *d) {
     d->modes = r_alloc(r, (size_t)d->nparams, 1);
     d->has_default = r_alloc(r, (size_t)d->nparams, 1);
     d->defaults = r_alloc(r, (size_t)d->nparams, sizeof(Node *));  /* (none: the code computes them) */
+    if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
     for (int i = 0; i < d->nparams; i++) {
         d->params[i] = r_str(r);
         uint32_t m = r_u32(r);
@@ -564,6 +591,7 @@ static void r_func(Reader *r, FuncDecl *d) {
     }
     if (r_u32(r)) {
         d->types = r_alloc(r, (size_t)d->nparams, sizeof(TypeAnn));
+        if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
         for (int i = 0; i < d->nparams; i++) r_type(r, &d->types[i]);
     }
     r_type(r, &d->ret);
@@ -588,15 +616,18 @@ static void r_func(Reader *r, FuncDecl *d) {
     }  /* LCOV_EXCL_STOP */
     d->captures = r_alloc(r, (size_t)d->ncaptures, sizeof(CaptureSrc));
     d->capnames = r_alloc(r, (size_t)d->ncaptures, sizeof(ObjString *));
+    if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
     for (int i = 0; i < d->ncaptures; i++) {
         uint32_t c = r_u32(r);
         d->captures[i].kind = (VarKind)(c & 0xff);
         d->captures[i].index = (int)(c >> 8);
         d->capnames[i] = r_str(r);
     }
-    d->on_block = r_obj(r);
+    d->on_block = r_obj(r, IMG_ON, 0);
     d->src = r->src;
     r_code(r, &d->code);
+    if (d->nslots < d->nparams || d->nslots > LUBE_STACK_MAX || d->code.maxstack > LUBE_STACK_MAX - d->nslots)  /* LCOV_EXCL_LINE: a damaged image */
+        r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
 }
 
 static void r_on(Reader *r, OnDesc *od) {
@@ -606,6 +637,7 @@ static void r_on(Reader *r, OnDesc *od) {
         return;
     }  /* LCOV_EXCL_STOP */
     od->items = r_alloc(r, (size_t)od->count, sizeof(OnItem));
+    if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
     for (int i = 0; i < od->count; i++) {
         od->items[i].name = r_str(r);
         r_var(r, &od->items[i].root);
@@ -615,9 +647,10 @@ static void r_on(Reader *r, OnDesc *od) {
             return;
         }  /* LCOV_EXCL_STOP */
         od->items[i].path = r_alloc(r, (size_t)od->items[i].npath, sizeof(ObjString *));
+        if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
         for (int k = 0; k < od->items[i].npath; k++) od->items[i].path[k] = r_str(r);
     }
-    od->func = r_obj(r);
+    od->func = r_obj(r, IMG_FUNC, 1);
     od->frame = r_int(r);
     od->kind = od->frame >> 1;
     od->frame &= 1;
@@ -632,6 +665,7 @@ static void r_on(Reader *r, OnDesc *od) {
         return;
     }  /* LCOV_EXCL_STOP */
     od->uses = r_alloc(r, (size_t)od->nuses, sizeof(OnUse));
+    if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
     for (int i = 0; i < od->nuses; i++) {
         od->uses[i].name = r_str(r);
         od->uses[i].slot = r_int(r);
@@ -685,7 +719,8 @@ static FuncDecl *read_entry(Interp *I, const unsigned char *e, size_t len, Sourc
                 break;
             }  /* LCOV_EXCL_STOP */
             l->ons = r_alloc(&r, (size_t)l->n, sizeof(OnDesc *));
-            for (int k = 0; k < l->n; k++) l->ons[k] = r_obj(&r);
+            if (r.bad) break;  /* LCOV_EXCL_LINE: a damaged image */
+            for (int k = 0; k < l->n; k++) l->ons[k] = r_obj(&r, IMG_ON, 1);
         }
     }
     FuncDecl *d = !r.bad && r.kinds[0] == IMG_FUNC ? r.objs[0] : NULL;
@@ -698,24 +733,22 @@ static FuncDecl *read_entry(Interp *I, const unsigned char *e, size_t len, Sourc
 /* The compiled file src (in mode) from this executable's image, or NULL
  * when it has none. */
 FuncDecl *lube_image_load(Interp *I, Source *src, int mode) {
+    if (!image_data || image_size < 4) return NULL;  /* LCOV_EXCL_LINE: no image */
     const unsigned char *p = image_data, *end = image_data + image_size;
     Reader r;
     memset(&r, 0, sizeof r);
     r.p = p;
     r.end = end;
-    uint32_t count = 0;
-    if (image_size >= 4) {  /* (the count: 4 bytes, the rest varints) */
-        count = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-        r.p += 4;
-    }
+    uint32_t count = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+    r.p += 4;
     size_t plen = strlen(src->path);
     for (uint32_t i = 0; i < count && !r.bad; i++) {
         uint32_t n = r_u32(&r);
-        if (n > (size_t)(r.end - r.p)) break;  /* LCOV_EXCL_LINE: a damaged image */
+        if (r.bad || n > (size_t)(r.end - r.p)) break;  /* LCOV_EXCL_LINE: a damaged image */
         const unsigned char *path = r.p;
         r.p += n;
         uint32_t m = r_u32(&r), len = r_u32(&r);
-        if (len > (size_t)(r.end - r.p)) break;  /* LCOV_EXCL_LINE: a damaged image */
+        if (r.bad || len > (size_t)(r.end - r.p)) break;  /* LCOV_EXCL_LINE: a damaged image */
         if (n == plen && !memcmp(path, src->path, n) && m == (uint32_t)mode) return read_entry(I, r.p, len, src);
         r.p += len;
     }

@@ -176,7 +176,17 @@ struct Win {
     int nq, capq;
 };
 
-static Win *active;  /* the window open now (one at a time) */
+#ifdef _WIN32
+static SRWLOCK host_lock = SRWLOCK_INIT;
+#define HOST_LOCK() AcquireSRWLockExclusive(&host_lock)
+#define HOST_UNLOCK() ReleaseSRWLockExclusive(&host_lock)
+#else
+static pthread_mutex_t host_lock = PTHREAD_MUTEX_INITIALIZER;
+#define HOST_LOCK() pthread_mutex_lock(&host_lock)
+#define HOST_UNLOCK() pthread_mutex_unlock(&host_lock)
+#endif
+
+static Win *active;  /* the window open now (one at a time, guarded by host_lock) */
 
 #define MAX_EVENTS 4096  /* (a program that never asks keeps only the latest) */
 
@@ -239,7 +249,9 @@ static void closed_by_user(Win *w) {
     push_simple(w, LUBE_GFX_CLOSE, 0, 0, 0);
     w->be->close(w);
     w->open = 0;
+    HOST_LOCK();
     if (active == w) active = NULL;
+    HOST_UNLOCK();
 }
 
 /* ---------- game controllers: what the system (or the host) says, as events and as what is held now ---------- */
@@ -362,15 +374,6 @@ static const Backend NONE_BACKEND = {none_open, none_pump, none_present, none_cl
 
 /* ---------- a host program's surface (lube_gfx.h) ---------- */
 
-#ifdef _WIN32
-static SRWLOCK host_lock = SRWLOCK_INIT;
-#define HOST_LOCK() AcquireSRWLockExclusive(&host_lock)
-#define HOST_UNLOCK() ReleaseSRWLockExclusive(&host_lock)
-#else
-static pthread_mutex_t host_lock = PTHREAD_MUTEX_INITIALIZER;
-#define HOST_LOCK() pthread_mutex_lock(&host_lock)
-#define HOST_UNLOCK() pthread_mutex_unlock(&host_lock)
-#endif
 static LubeGfxHost host;
 static int have_host;
 static Event *posted;  /* what the host posted, for the program's thread */
@@ -508,7 +511,9 @@ static void window_release(void *data) {
     if (!w) return;  /* LCOV_EXCL_LINE: (one made but never filled) */
     if (w->open) {
         w->be->close(w);
+        HOST_LOCK();
         if (active == w) active = NULL;
+        HOST_UNLOCK();
     }
     free(w->c.px);
     free(w->q);
@@ -571,7 +576,7 @@ static int color_of(LubeVM *vm, const char *fn, LubeValue v, uint32_t *out, Lube
 }
 
 /* A whole Number of pixels (rounded down), within what any image can be. */
-static int px(double d) { return d < -1e9 ? -1000000000 : d > 1e9 ? 1000000000 : (int)floor(d); }
+static int px(double d) { return !(d >= -1e9) ? -1000000000 : d > 1e9 ? 1000000000 : (int)floor(d); }
 
 static int size_ok(LubeVM *vm, const char *fn, double w, double h, LubeValue *err) {
     if (w >= 1 && h >= 1 && w == floor(w) && h == floor(h) && w <= 16384 && h <= 16384 && w * h <= MAX_PIXELS) return 1;
@@ -583,7 +588,7 @@ static int size_ok(LubeVM *vm, const char *fn, double w, double h, LubeValue *er
  * Colors
  * ==================================================================== */
 
-static uint32_t channel(double v) { return v <= 0 ? 0 : v >= 255 ? 255 : (uint32_t)(v + 0.5); }
+static uint32_t channel(double v) { return !(v > 0) ? 0 : v >= 255 ? 255 : (uint32_t)(v + 0.5); }
 
 /* rgb(r, g, b) and rgba(r, g, b, a): each 0 to 255. */
 FN(f_rgb) {
@@ -637,8 +642,8 @@ FN(f_text_size) {
     double scale = 1;
     LubeValue err;
     if (!args_of(vm, "text_size", 0, argc, argv, 1, 2, &scale, &err)) return err;
-    int w, h;
-    text_size(s, n, scale < 1 ? 1 : px(scale), &w, &h);
+    double w, h;
+    text_size(s, n, !(scale >= 1) ? 1 : px(scale), &w, &h);
     LubeValue l = lube->new_list(vm);
     lube->list_push(l, lube->number_value(w));
     lube->list_push(l, lube->number_value(h));
@@ -896,7 +901,7 @@ FN(m_text) {
     if (!args_of(vm, "text", 1, argc, argv, 2, 4, v, &err)) return err;
     if (argc > 4 && !color_of(vm, "text", argv[4], &color, &err)) return err;
     if (!args_of(vm, "text", 1, argc, argv, 5, 6, &scale, &err)) return err;
-    draw_text(canvas_of(argv[0]), s, n, px(v[0]), px(v[1]), color, scale < 1 ? 1 : px(scale > 1000 ? 1000 : scale));
+    draw_text(canvas_of(argv[0]), s, n, px(v[0]), px(v[1]), color, !(scale >= 1) ? 1 : px(scale > 1000 ? 1000 : scale));
     return lube->nothing();
 }
 
@@ -965,8 +970,12 @@ FN(f_window) {
     if (!title) return lube->error(vm, "window() expects a str (its title) as argument 3, got %s", lube->type_name(argv[2]));
     if (!args_of(vm, "window", 0, argc, argv, 3, 4, &scale, &err)) return err;
     if (!(scale >= 1 && scale <= 16)) return lube->error(vm, "window(): its scale is from 1 to 16");
-    if (active) return lube->error(vm, "window(): there is a window open already (one at a time: close it first)");
     const char *want = getenv("LUBE_GFX");
+    HOST_LOCK();
+    if (active) {
+        HOST_UNLOCK();
+        return lube->error(vm, "window(): there is a window open already (one at a time: close it first)");
+    }
     const Backend *be = want && !strcmp(want, "none") ? &NONE_BACKEND : have_host ? &HOST_BACKEND : NULL;
 #if GFX_SYSTEM == 1
     if (!be) be = &WIN32_BACKEND;
@@ -975,10 +984,14 @@ FN(f_window) {
 #elif GFX_SYSTEM == 3
     if (!be) be = &X11;
 #endif
-    if (!be)  /* (a lube built without them, and no host: the tests set LUBE_GFX, or are a host) */
-        return lube->error(vm, "window(): this lube has no windows (draw on an image(w, h), or set LUBE_GFX=none)");  /* LCOV_EXCL_LINE */
+    if (!be) {  /* LCOV_EXCL_START: (a lube built without them, and no host: the tests set LUBE_GFX, or are a host) */
+        HOST_UNLOCK();
+        return lube->error(vm, "window(): this lube has no windows (draw on an image(w, h), or set LUBE_GFX=none)");
+    }  /* LCOV_EXCL_STOP */
     Win *w = (Win *)calloc(1, sizeof(Win));
     if (!w) abort();  /* LCOV_EXCL_LINE: out of memory */
+    active = w;
+    HOST_UNLOCK();
     w->c.w = (int)v[0];
     w->c.h = (int)v[1];
     w->c.px = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)w->c.w * (size_t)w->c.h);
@@ -990,12 +1003,14 @@ FN(f_window) {
     w->primary = -1;
     const char *why = be->open(w, title, (int)scale);
     if (why) {  /* LCOV_EXCL_START: (only the system's windows can fail to open: not in the tests' builds) */
+        HOST_LOCK();
+        if (active == w) active = NULL;
+        HOST_UNLOCK();
         free(w->c.px);
         free(w);
         return lube->error(vm, "window(): %s", why);
     }  /* LCOV_EXCL_STOP */
     w->open = 1;
-    active = w;
     void *data;
     LubeValue win = lube->new_foreign(vm, WindowType, &data);
     ((WinObj *)data)->w = w;
@@ -1014,7 +1029,9 @@ FN(m_close) {
     if (w->open) {
         w->be->close(w);
         w->open = 0;
+        HOST_LOCK();
         if (active == w) active = NULL;
+        HOST_UNLOCK();
     }
     return lube->nothing();
 }
@@ -1240,6 +1257,7 @@ static void drawing_methods(const LubeAPI *api, LubeType *t) {
 
 LUBE_PLUGIN(gfx) {
     lube = api;
+    png_init();
     api->function(plugin, "window", f_window, 2, 4);
     api->function(plugin, "image", f_image, 2, 3);
     api->function(plugin, "load_image", f_load_image, 1, 1);

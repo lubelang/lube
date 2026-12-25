@@ -8,22 +8,12 @@
  * 64 MB ones the lube command gives itself. exit() raises an error that no
  * catch stops (interp.c), which comes back here as LUBE_EXIT.
  */
-#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE  /* pthread_getattr_np: where this thread's stack ends */
-#endif
 #include "lube.h"
 #include "lube_embed.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#define TokenType WinTokenType  /* winnt.h has a TokenType of its own */
-#include <windows.h>
-#undef TokenType
-#else
-#include <pthread.h>
-#endif
 
 typedef struct {
     StrBuf error;            /* the last error, as Lube says it */
@@ -44,35 +34,13 @@ static void hosted_output(const char *text, size_t len, int is_err) {
     else if (!is_err) fwrite(text, 1, len, stdout);
 }
 
-/* How many bytes of stack this thread has below `here`. */
-static size_t stack_room(char *here) {
-    char *low = NULL;
-#if defined(__APPLE__)
-    pthread_t t = pthread_self();
-    low = (char *)pthread_get_stackaddr_np(t) - pthread_get_stacksize_np(t);
-#elif defined(_WIN32)
-    MEMORY_BASIC_INFORMATION m;  /* (the stack is one reservation: its base is its end) */
-    if (VirtualQuery(here, &m, sizeof m)) low = (char *)m.AllocationBase;
-#elif defined(__linux__)
-    pthread_attr_t a;
-    void *addr;
-    size_t size;
-    if (pthread_getattr_np(pthread_self(), &a) == 0) {
-        if (pthread_attr_getstack(&a, &addr, &size) == 0) low = (char *)addr;
-        pthread_attr_destroy(&a);
-    }
-#endif
-    if (!low || low >= here) return 256u * 1024u;  /* LCOV_EXCL_LINE: the system would not say: be modest */
-    return (size_t)(here - low);
-}
-
 /* A call in from the program begins: the stack is measured from here (the
  * outermost one), and the last error forgotten. */
 static Interp *enter(LubeVM *vm, char *here, Interp **was) {
     Interp *I = (Interp *)vm;
     Hosted *h = (Hosted *)I->hosted;
     if (h->depth++ == 0) {
-        size_t room = stack_room(here), margin = room / 8 > 64u * 1024u ? room / 8 : 64u * 1024u;
+        size_t room = lube_stack_room(here), margin = room / 8 > 64u * 1024u ? room / 8 : 64u * 1024u;
         I->stack_base = here;
         I->stack_budget = room > margin ? room - margin : 0;
         I->exiting = 0;
@@ -95,10 +63,17 @@ static int leave(Interp *I, Interp *was, int failed) {
     return failed ? LUBE_ERROR : LUBE_OK;
 }
 
+static LubeLock *embed_lock;
+
 LubeVM *lube_open(void) {
     char here;
-    lube_hosted = 1;
-    lube_output = hosted_output;
+    LubeLock *lk = lube_lock_once(&embed_lock);
+    lock_acquire(lk);
+    if (!lube_hosted) {
+        lube_hosted = 1;
+        lube_output = hosted_output;
+    }
+    lock_release(lk);
     Interp *I = lube_new(&here);  /* (each call in measures its own stack: this is only for now) */
     lube_api_bind(current);       /* (bound while a call runs in it: enter()) */
     Hosted *h = (Hosted *)xmalloc(sizeof(Hosted));
@@ -167,6 +142,10 @@ int lube_call_value(LubeVM *vm, LubeValue fn, int argc, const LubeValue *argv, L
     Value f = value_from_lube(fn), r;
     if (!IS_CALLABLE(f)) {
         sb_printf(&((Hosted *)I->hosted)->error, "error: lube_call: %s is not a function\n", a_type(f));
+        return leave(I, was, 1);
+    }
+    if (argc < 0) {
+        sb_printf(&((Hosted *)I->hosted)->error, "error: lube_call: negative argument count (%d)\n", argc);
         return leave(I, was, 1);
     }
     Value small[8];

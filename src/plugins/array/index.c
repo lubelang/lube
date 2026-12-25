@@ -579,6 +579,11 @@ static LubeValue index_set(LubeVM *vm, int argc, const LubeValue *argv) {
     }
     Array *full;
     LubeValue kf = arr_new(vm, a->dtype, final.ndim, final.shape, &full, 0);
+    if (!full) {  /* LCOV_EXCL_START: too big / OOM */
+        r = kf;
+        index_done(&ix);
+        goto out;
+    }  /* LCOV_EXCL_STOP */
     copy_into(full, val);
     int back[ARR_MAXDIM];  /* the inverse order */
     for (int d = 0; d < want.ndim; d++) back[axes[d]] = d;

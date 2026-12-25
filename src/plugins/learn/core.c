@@ -514,6 +514,7 @@ static double *tmatmul(LubeVM *vm, LubeValue a, LubeValue b) {
     LubeValue at = arr->transpose(vm, a, NULL);
     LubeValue r = arr->matmul(vm, at, b);
     Array *ra = arr->get(r);
+    if (!ra) abort();  /* LCOV_EXCL_LINE: out of memory */
     double *out = (double *)alloc(sizeof(double) * (size_t)ra->size);
     memcpy(out, ra->data, sizeof(double) * (size_t)ra->size);
     lube->release(at);

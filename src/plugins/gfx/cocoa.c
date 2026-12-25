@@ -60,7 +60,8 @@ static CRect get_rect(id o, const char *s) {
 #endif
 }
 static id ns_string(const char *utf8) {
-    return SEND(id(*)(id, SEL, const char *))(objc_class("NSString"), objc_sel("stringWithUTF8String:"), utf8);
+    id s = SEND(id(*)(id, SEL, const char *))(objc_class("NSString"), objc_sel("stringWithUTF8String:"), utf8);
+    return s ? s : SEND(id(*)(id, SEL, const char *))(objc_class("NSString"), objc_sel("stringWithUTF8String:"), "");
 }
 
 static int load_symbol_into(void *lib, const char *name, void *fn, size_t size) {

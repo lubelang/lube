@@ -8,18 +8,18 @@
 // REPEATS times (3 when a call takes over 1 s, 1 over 5 s); the best measurement over n is printed.
 // The checksum is "sum,sum of |x|" of the result (or of what chk() makes of it), and optionally ",rtol".
 
-var H_TMP = "/tmp"
-var H_MIN = 0.05
-var H_REPEATS = 5
-var H_FILTER = ""
+mut H_TMP = "/tmp"
+mut H_MIN = 0.05
+mut H_REPEATS = 5
+mut H_FILTER = ""
 if len(args) > 0 { H_TMP = args[0] }
 if len(args) > 1 { H_MIN = Number(args[1]) }
 if len(args) > 2 { H_REPEATS = Number(args[2]) }
 if len(args) > 3 { H_FILTER = args[3] }
-let EXTRA = slice(args, 4)
+imut EXTRA = slice(args, 4)
 
 fn h_parts(r) {  // [sum, sum of |x|]
-  let t = type(r)
+  imut t = type(r)
   if t == "Number" { return [r, abs(r)] }
   if t == "Bool" {
     if r { return [1, 1] }
@@ -29,20 +29,20 @@ fn h_parts(r) {  // [sum, sum of |x|]
   if t == "String" { return [len(r.value), len(r.value)] }
   if t == "Bytes" { return [len(r), len(r)] }
   if t == "Array" {
-    let f = r.astype("float64")
-    let s = f.sum()
+    imut f = r.astype("float64")
+    imut s = f.sum()
     return [s, 2 * f.clip(0, INF).sum() - s]
   }
   if t == "Tensor" { return h_parts(r.data) }
   if t == "Money" { return [r.units, abs(r.units)] }
   if t == "Complex" { return [r.real + r.imag, abs(r.real) + abs(r.imag)] }
   if r is List or t == "Object" or r is Map {
-    var s = 0
-    var a = 0
-    var items = []
+    mut s = 0
+    mut a = 0
+    mut items = []
     if r is List { items = List(r) } else { items = values(r) }
     for x in items {
-      let p = h_parts(x)
+      imut p = h_parts(x)
       s += p[0]
       a += p[1]
     }
@@ -52,13 +52,13 @@ fn h_parts(r) {  // [sum, sum of |x|]
 }
 
 fn h_checksum(r, rtol) {
-  let p = h_parts(r)
+  imut p = h_parts(r)
   if rtol > 0 { return "{p[0]},{p[1]},{rtol}" }
   return "{p[0]},{p[1]}"
 }
 
 fn h_time(f, n) {
-  let t0 = now()
+  imut t0 = now()
   for i in 0..n { f() }
   return now() - t0
 }
@@ -77,25 +77,25 @@ fn h_wanted(name) {
 fn bench_full(name, size, f, chk, rtol) {
   if not h_wanted(name) { return -1 }
   try {
-    let t0 = now()
-    let r = f()
-    let first = now() - t0
-    var c = ""
+    imut t0 = now()
+    imut r = f()
+    imut first = now() - t0
+    mut c = ""
     if chk == false { c = h_checksum(r, rtol) } else if chk == "-" { c = "-" } else { c = h_checksum(chk(r), rtol) }
-    var n = 1
-    var t = first
+    mut n = 1
+    mut t = first
     while t < H_MIN {
-      let per = max(t / n, 1e-9)
-      var next = ceil(H_MIN * 1.25 / per)
+      imut per = max(t / n, 1e-9)
+      mut next = ceil(H_MIN * 1.25 / per)
       if next > n * 100 { next = n * 100 }
       if next <= n { next = n * 2 }
       n = next
       t = h_time(f, n)
     }
-    var reps = H_REPEATS
+    mut reps = H_REPEATS
     if t / n > 1 { reps = min(reps, 3) }
     if t / n > 5 { reps = 1 }
-    var best = INF
+    mut best = INF
     for i in 0..reps { best = min(best, h_time(f, n)) }
     print("{name}\t{size}\t{best / n}\t{c}")
     return best / n

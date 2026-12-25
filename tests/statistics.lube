@@ -7,13 +7,13 @@ fn r(x) => round(x, 10)  // (what goes through the C library's exp, log, erfc...
 fn rs(xs) => xs.map(fn(x) => round(x, 10))
 
 // averages: mean is exact, rounded once, as Python's fractions make it
-let data = [2.75, 1.75, 1.25, 0.25, 0.5, 1.25, 3.5]
+imut data = [2.75, 1.75, 1.25, 0.25, 0.5, 1.25, 3.5]
 print(mean([1, 2, 3, 4, 4]), mean(data), mean([1, 2 ** 53]), mean([0.1, 0.2, 0.3]), mean([5]))
 print(mean([1e308, 1e308, -1e308]), mean([1e300, 1e-300, -1e300]), mean([INF, 1]), mean([INF, -INF]))
 print(mean([0.05509867951780667, 0.37895869223954104, 3.679838154381965e-06, 0.6571665884309464, 8.6]))
 print(mean([2.9038382117615538e-09, 0.5615215894353001, 0.444, 3902385823723291, 73.85940901628109]))
-var spread_out = []  // 60 numbers 34 binary places apart: the exact sum needs 60 parts
-var tiny = 1
+mut spread_out = []  // 60 numbers 34 binary places apart: the exact sum needs 60 parts
+mut tiny = 1
 for i in 0..1020 { tiny = tiny / 2 }
 for i in 0..60 {
   push(&spread_out, tiny)
@@ -27,7 +27,7 @@ print(harmonic_mean([40, 60]), harmonic_mean([40, 60], [5, 30]), harmonic_mean([
 print(harmonic_mean([8431177211172778, 1, 8.853]), harmonic_mean([0.8461254183769125, 706224.278474486, 1.1761804494650935e-05]))
 print(harmonic_mean([1, 2], [INF, 1]), harmonic_mean([sqrt(-1), 2]), harmonic_mean([0, 3], [0, 1]))
 print(median([1, 3, 5]), median([1, 3, 5, 7]), median([5, 1, 4, 2, 3, 6]), median_low([1, 3, 5, 7]), median_high([1, 3, 5, 7]), median_low([4]))
-var shuffled = []
+mut shuffled = []
 for i in 0..200 { push(&shuffled, (i * 7919) % 200) }
 print(median(shuffled), median_low(shuffled), median_high(shuffled), median([sqrt(-1), 1, 2]) == 2, median([3, 1, 3, 3, 2, 3, 3]))
 print(median_grouped([52, 52, 53, 54]), median_grouped([1, 3, 3, 5, 7]), median_grouped([1, 3, 3, 5, 7], 2), median_grouped([5]))
@@ -36,7 +36,7 @@ print(mode(["ab", "a", "abc", "a", "ab"]), mode([3, "3", 3, "3", "3"]), mode([0,
 print(multimode("aabbbbccddddeeffffgg".split("")), multimode([1, 2, 3]), multimode([]), multimode([true, 1, true, 1]))
 
 // quantiles: n - 1 cut points
-let scores = [105, 129, 87, 86, 111, 111, 89, 81, 108, 92, 110, 100, 75, 105, 103, 109, 76, 119, 99, 91, 103, 129, 106, 101, 84, 111, 74, 87, 86, 103, 103, 106, 86, 111, 75, 87, 102, 121, 111, 88, 89, 101, 106, 95, 103, 107, 101, 81, 109, 104]
+imut scores = [105, 129, 87, 86, 111, 111, 89, 81, 108, 92, 110, 100, 75, 105, 103, 109, 76, 119, 99, 91, 103, 129, 106, 101, 84, 111, 74, 87, 86, 103, 103, 106, 86, 111, 75, 87, 102, 121, 111, 88, 89, 101, 106, 95, 103, 107, 101, 81, 109, 104]
 print(quantiles(scores), quantiles(scores, {n: 10}))
 print(quantiles(scores, {n: 10, method: "inclusive"}), quantiles([1, 2], {n: 5}), quantiles([7], {n: 4}), quantiles([3, 1], {n: 1}))
 print(quantiles([1.5, 2.5, 4], {n: 6, method: "inclusive"}), quantiles([7], {method: "unknown"}))
@@ -52,8 +52,8 @@ print(variance([1e154, -1e154, 1e154], 0), pstdev([1e154, -1e154], 0), variance(
 print(pvariance(spread_out.slice(25, 45)), stdev(spread_out.slice(30, 40)), stdev([1, 1, 1]), variance([2 ** 53, 2 ** 53 + 2]))
 
 // two inputs
-let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9]
-let ys = [1, 2, 3, 1, 2, 3, 1, 2, 3]
+imut xs = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+imut ys = [1, 2, 3, 1, 2, 3, 1, 2, 3]
 print(covariance(xs, ys), covariance(xs, xs.map(fn(v) => 10 - v)), correlation(xs, xs), correlation(xs, xs.map(fn(v) => 10 - v)))
 print(correlation(xs, ys), correlation(xs, xs.map(fn(v) => v ** 3), {method: "ranked"}), correlation([1, 2, 2, 3, 3, 3], [4, 4, 1, 2, 2, 9], {method: "ranked"}))
 print(correlation([1e100, -1e100], [1e100, -1e100]), correlation([1e-100, -1e-100, 0], [1e-100, -1e-100, 0]), correlation([INF, 1], [1, 2]))
@@ -61,7 +61,7 @@ print(linear_regression([1, 2, 3, 4, 5], [3, 5, 7, 9, 11.5]), linear_regression(
 print(linear_regression([1, 2], [5, 5], {proportional: false}))
 
 // the normal distribution
-let nd = NormalDist(10, 2.5)
+imut nd = NormalDist(10, 2.5)
 print(nd, NormalDist(), NormalDist(3), nd.mean, nd.median, nd.mode, nd.stdev, nd.variance)
 print(rs([nd.pdf(7.5), nd.pdf(10), nd.cdf(7.5), nd.cdf(12.3), nd.inv_cdf(0.1), nd.inv_cdf(0.5), nd.inv_cdf(0.999), nd.inv_cdf(1e-20)]))
 print(nd.zscore(15), rs(nd.quantiles()), rs(nd.quantiles(10)).slice(0, 3), NormalDist(3, 0).quantiles(3), nd.quantiles(1))
@@ -73,22 +73,22 @@ print(nd == NormalDist(10, 2.5), nd == NormalDist(10, 2), nd != nd, nd != 5, nd 
 print(rs(nd.samples(4, {seed: 42})), rs(NormalDist().samples(3, {seed: "hello"})), nd.samples(0, {seed: 1}), nd.samples(-2))
 random.seed(31)  // without a seed: the plugin random's own generator, as Python's random.random
 print(rs(NormalDist(100, 15).samples(3)), random.random())
-let fs = from_samples([2.5, 3.1, 2.1, 2.4, 2.7, 3.5])
+imut fs = from_samples([2.5, 3.1, 2.1, 2.4, 2.7, 3.5])
 print(fs, fs.mean, fs.stdev, from_samples([1, INF]), type(fs), fs is NormalDist)
 
 // kernel density estimation
-let sample = [-2.1, -1.3, -0.4, 1.9, 5.1, 6.2]
+imut sample = [-2.1, -1.3, -0.4, 1.9, 5.1, 6.2]
 for k in ["normal", "logistic", "sigmoid", "rectangular", "triangular", "parabolic", "quartic", "triweight", "cosine", "gauss", "uniform", "epanechnikov", "biweight"] {
-  let f = kde(sample, 1.5, k)
+  imut f = kde(sample, 1.5, k)
   print(f, rs([f.pdf(-3), f.pdf(0.5), f.pdf(6), f.cdf(-3), f.cdf(0.5), f.cdf(9)]))
 }
 print(kde([5], 2), kde([5], 2).pdf(5) == kde([5], 2, "normal").pdf(5), kde([1, 2, 3], 0.5, "uniform").pdf(10), kde([1, 2, 3], 0.5, "uniform").cdf(10))
 for k in ["normal", "logistic", "sigmoid", "rectangular", "triangular", "parabolic", "quartic", "triweight", "cosine"] {
-  let s = kde_random(sample, 1.5, k, {seed: 8675309})
+  imut s = kde_random(sample, 1.5, k, {seed: 8675309})
   print(s, rs(s.samples(5)))
 }
 print(rs(kde_random(sample, 0.5, "quartic", {seed: 79}).samples(8)), rs(kde_random(sample, 0.5, "triweight", {seed: 1}).samples(30)).slice(25))
-let kr = kde_random(sample, 0.25, {seed: "text"})
+imut kr = kde_random(sample, 0.25, {seed: "text"})
 print(r(kr.sample()), r(kr.sample()), kde_random(sample, 1).sample() is Number)
 
 // mistakes

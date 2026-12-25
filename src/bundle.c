@@ -41,8 +41,8 @@ static void put_u32(StrBuf *sb, size_t n) {
 
 #endif
 
-static size_t get_uint(const unsigned char *p, int bytes) {
-    size_t n = 0;
+static uint64_t get_uint(const unsigned char *p, int bytes) {
+    uint64_t n = 0;
     for (int i = bytes - 1; i >= 0; i--) n = (n << 8) | p[i];
     return n;
 }
@@ -60,6 +60,7 @@ static char *find_self(const char *argv0) {
         fclose(f);                              /* LCOV_EXCL_START: Linux only */
         return xstrndup("/proc/self/exe", 14);
     }                                           /* LCOV_EXCL_STOP */
+    if (!argv0) return NULL;  /* LCOV_EXCL_LINE: argc == 0 */
     if (strchr(argv0, '/')) return xstrndup(argv0, strlen(argv0));
     const char *dirs = getenv("PATH");
     StrBuf path;
@@ -307,8 +308,9 @@ int lube_run_bundle(Interp *I, const char *argv0, int argc, char **argv) {
     unsigned char *payload = NULL;
     size_t size = 0;
     if (!fseek(f, -TRAILER, SEEK_END) && fread(trailer, 1, TRAILER, f) == TRAILER && !memcmp(trailer + 8, MAGIC, 8)) {
-        size = get_uint(trailer, 8);
-        payload = size <= lube_max_bytes ? malloc(size ? size : 1) : NULL;
+        uint64_t raw_size = get_uint(trailer, 8);
+        size = raw_size <= (uint64_t)lube_max_bytes ? (size_t)raw_size : 0;
+        payload = raw_size <= (uint64_t)lube_max_bytes ? malloc(size ? size : 1) : NULL;
         if (payload && (fseek(f, -(long)(TRAILER + size), SEEK_END) || fread(payload, 1, size, f) != size)) {
             free(payload);  /* LCOV_EXCL_START: a damaged executable */
             payload = NULL;
@@ -325,7 +327,11 @@ int lube_run_bundle(Interp *I, const char *argv0, int argc, char **argv) {
     for (size_t i = 0; i < count; i++) {
         const char *path, *text;
         size_t plen, tlen;
-        if (!take(&p, end, &path, &plen) || !take(&p, end, &text, &tlen)) break;
+        if (!take(&p, end, &path, &plen) || !take(&p, end, &text, &tlen)) {  /* LCOV_EXCL_START: truncated bundle */
+            release(first);
+            first = NIL_VAL;
+            break;
+        }  /* LCOV_EXCL_STOP */
         Value key = OBJ_VAL(new_string(path, plen));
         if (i == 0) first = retain(key);
         map_set(I->bundle, key, OBJ_VAL(new_string(text, tlen)));

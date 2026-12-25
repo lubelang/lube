@@ -3,8 +3,8 @@
 // without a return type returns nothing.
 
 class Account {
-  var owner = ""
-  var balance = 0
+  mut owner = ""
+  mut balance = 0
   constructor(owner: str) {
     this.owner = owner
   }
@@ -17,7 +17,7 @@ class Account {
 }
 
 class Savings extends Account {
-  var rate = 0.05
+  mut rate = 0.05
   constructor(owner: str, rate: Number) {
     super(owner)
     this.rate = rate
@@ -28,21 +28,21 @@ class Savings extends Account {
   fn summary(): str => super.summary() + " (savings)"
 }
 
-var acct = Savings("ada", 0.1)
+mut acct = Savings("ada", 0.1)
 acct.deposit(100)
 acct.add_interest()
 print(acct.summary(), acct.can_pay(50))
 try { acct.deposit(-1) } catch e { print(e) }
 
 fn total(accounts: List): Number {
-  var sum = 0
+  mut sum = 0
   for a in accounts { sum += a.balance }
   return sum
 }
 print(total([acct, Account("bob")]))
 
 // lambdas declare their types too; a call body may return nothing
-let doubled = [1, 2, 3].map(fn(n: Number): Number => n * 2)
+imut doubled = [1, 2, 3].map(fn(n: Number): Number => n * 2)
 print(doubled)
 [1, 2].each(fn(n: Number) => print("item", n))
 

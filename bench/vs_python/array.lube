@@ -15,26 +15,26 @@ fn weighted(a) => (a.astype("float64") * np.arange(a.size).reshape(a.shape)).sum
 
 for n in [1000, 100000, 10000000] {
   np.seed(10)
-  let x = np.rand(n) * 2 - 1         // [-1, 1)
-  let p = np.rand(n) + 0.5           // [0.5, 1.5)
-  let q = np.rand(n) + 0.5
-  let pp = 1 + (np.rand(n) - 0.5) * 1e-3   // near 1: products
-  let idx = np.randint(0, n, n)
-  let x10 = x * 10
-  let p1 = p + 1
-  let q1 = q - 1
-  let x32 = x.astype("float32")
-  let p32 = p.astype("float32")
-  let q32 = q.astype("float32")
-  let mask = x > 0
-  let mask2 = q1 > 0
-  let mask_all = p > 0
-  let c = cols(n)
-  let r = n / c
-  let m2 = x.reshape(r, c)
-  let row = x[0..c]
-  let col = x[0..r].reshape(r, 1)
-  let inp = {x: x, p: p, q: q, x10: x10, p1: p1, x32: x32, p32: p32, mask: mask}
+  imut x = np.rand(n) * 2 - 1         // [-1, 1)
+  imut p = np.rand(n) + 0.5           // [0.5, 1.5)
+  imut q = np.rand(n) + 0.5
+  imut pp = 1 + (np.rand(n) - 0.5) * 1e-3   // near 1: products
+  imut idx = np.randint(0, n, n)
+  imut x10 = x * 10
+  imut p1 = p + 1
+  imut q1 = q - 1
+  imut x32 = x.astype("float32")
+  imut p32 = p.astype("float32")
+  imut q32 = q.astype("float32")
+  imut mask = x > 0
+  imut mask2 = q1 > 0
+  imut mask_all = p > 0
+  imut c = cols(n)
+  imut r = n / c
+  imut m2 = x.reshape(r, c)
+  imut row = x[0..c]
+  imut col = x[0..r].reshape(r, 1)
+  imut inp = {x: x, p: p, q: q, x10: x10, p1: p1, x32: x32, p32: p32, mask: mask}
 
   // ---------- making Arrays ----------
   bench("zeros", n, fn() => np.zeros(n))
@@ -42,7 +42,7 @@ for n in [1000, 100000, 10000000] {
   bench("full", n, fn() => np.full(n, 7))
   bench("arange", n, fn() => np.arange(n))
   bench("linspace", n, fn() => np.linspace(0, 1, n))
-  let k = round(sqrt(n))
+  imut k = round(sqrt(n))
   bench("eye", n, fn() => np.eye(k))
   bench("zeros_like", n, fn() => np.zeros_like(x))
   bench("copy", n, fn() => x.copy())
@@ -58,15 +58,15 @@ for n in [1000, 100000, 10000000] {
   bench("normal", n, fn() => np.normal(3, 2, n))
   np.seed(11)
   bench_chk("permutation", n, fn() => np.permutation(n), weighted)
-  let lst = x.to_list()
+  imut lst = x.to_list()
   bench("array_from_list", n, fn() => np.array(lst))
   bench("to_list", n, fn() => x.to_list())
-  let raw = x.to_bytes()
+  imut raw = x.to_bytes()
   bench("to_bytes", n, fn() => x.to_bytes())
   bench("from_bytes", n, fn() => np.from_bytes(raw, "float64"))
 
   // ---------- elementwise: one Array ----------
-  let unary = [["negative", "x", np.negative], ["abs", "x", np.abs], ["sqrt", "p", np.sqrt], ["cbrt", "x", np.cbrt],
+  imut unary = [["negative", "x", np.negative], ["abs", "x", np.abs], ["sqrt", "p", np.sqrt], ["cbrt", "x", np.cbrt],
                ["exp", "x", np.exp], ["exp2", "x", np.exp2], ["expm1", "x", np.expm1], ["log", "p", np.log],
                ["log2", "p", np.log2], ["log10", "p", np.log10], ["log1p", "p", np.log1p], ["sin", "x", np.sin],
                ["cos", "x", np.cos], ["tan", "x", np.tan], ["arcsin", "x", np.arcsin], ["arccos", "x", np.arccos],
@@ -79,8 +79,8 @@ for n in [1000, 100000, 10000000] {
                ["abs_f32", "x32", np.abs], ["sqrt_f32", "p32", np.sqrt], ["exp_f32", "x32", np.exp],
                ["log_f32", "p32", np.log], ["sin_f32", "x32", np.sin], ["tanh_f32", "x32", np.tanh]]
   for u in unary {
-    let f = u[2]
-    let a = inp[u[1]]
+    imut f = u[2]
+    imut a = inp[u[1]]
     bench(u[0], n, fn() => f(a))
   }
 
@@ -124,7 +124,7 @@ for n in [1000, 100000, 10000000] {
   bench("nonzero", n, fn() => np.nonzero(mask))
   bench("clip", n, fn() => np.clip(x, -0.5, 0.5))
   bench("setitem_mask", n, fn() {
-    var b = x.copy()
+    mut b = x.copy()
     b[mask] = 0
     return b
   })
@@ -169,16 +169,16 @@ for n in [1000, 100000, 10000000] {
   bench("slice_step_copy", n, fn() => x[range(0, n, 2)].copy())
   bench("slice_2d_view", n, fn() => m2[1..r - 1, 1..c - 1])
   bench("fancy_index", n, fn() => x[idx])
-  let rows = idx[0..r] % r
+  imut rows = idx[0..r] % r
   bench("fancy_rows", n, fn() => m2[rows])
   bench("take_3", n, fn() => x[[0, 5, 9]])
   bench("setitem_slice", n, fn() {
-    var b = x.copy()
+    mut b = x.copy()
     b[10..n - 10] = 1.5
     return b
   })
   bench("setitem_fancy", n, fn() {
-    var b = x.copy()
+    mut b = x.copy()
     b[idx] = 0
     return b
   })
@@ -204,8 +204,8 @@ for n in [1000, 100000, 10000000] {
   bench("astype_f64_bool", n, fn() => x.astype("bool"))
 
   // ---------- files (written first, so that each case can run alone) ----------
-  let npy = H_TMP + "/arr_{n}.npy"
-  let st = H_TMP + "/arr_{n}.safetensors"
+  imut npy = H_TMP + "/arr_{n}.npy"
+  imut st = H_TMP + "/arr_{n}.safetensors"
   np.save(npy, x)
   np.save_safetensors(st, {a: x, b: x32})
   bench("save_npy", n, fn() {
@@ -221,7 +221,7 @@ for n in [1000, 100000, 10000000] {
   fs.remove_file(npy)
   fs.remove_file(st)
   if n <= 100000 {
-    let txt = H_TMP + "/arr_{n}.txt"
+    imut txt = H_TMP + "/arr_{n}.txt"
     np.savetxt(txt, x, {fmt: "%.6f"})
     bench("savetxt", n, fn() {
       np.savetxt(txt, x, {fmt: "%.6f"})
@@ -235,25 +235,25 @@ for n in [1000, 100000, 10000000] {
 // ---------- loops over items: scalar indexing and changes ----------
 for n in [1000, 100000, 1000000] {
   np.seed(12)
-  let x = np.rand(n)
-  let g = np.rand(1000, 1000)
+  imut x = np.rand(n)
+  imut g = np.rand(1000, 1000)
   bench("getitem_scalar_loop", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += x[i] }
     return s
   })
   bench("getitem_2d_loop", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += g[i % 1000, (i * 7) % 1000] }
     return s
   })
   bench("setitem_scalar_loop", n, fn() {
-    var b = np.zeros(n)
+    mut b = np.zeros(n)
     for i in 0..n { b[i] = i }
     return b
   })
   bench("iterate", n, fn() {
-    var s = 0
+    mut s = 0
     for v in x { s += v }
     return s
   })
@@ -262,14 +262,14 @@ for n in [1000, 100000, 1000000] {
 // ---------- sorting and selecting ----------
 for n in [1000, 200000, 10000000] {
   np.seed(13)
-  let s = np.rand(n)
-  let si = np.randint(0, n, n)
-  let few = np.randint(0, max(1, n / 10), n)
-  let needles = np.rand(min(n, 1000000))
-  let bins = np.randint(0, 1000, n)
-  let s32 = s.astype("float32")
-  let s2 = s.reshape(n / 100, 100)
-  let hay = np.sort(s)
+  imut s = np.rand(n)
+  imut si = np.randint(0, n, n)
+  imut few = np.randint(0, max(1, n / 10), n)
+  imut needles = np.rand(min(n, 1000000))
+  imut bins = np.randint(0, 1000, n)
+  imut s32 = s.astype("float32")
+  imut s2 = s.reshape(n / 100, 100)
+  imut hay = np.sort(s)
   bench_chk("sort", n, fn() => np.sort(s), weighted)
   bench_chk("sort_f32", n, fn() => np.sort(s32), weighted)
   bench_chk("sort_int64", n, fn() => np.sort(si), weighted)

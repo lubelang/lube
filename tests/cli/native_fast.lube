@@ -3,12 +3,12 @@
 // a script, or built without --fast, it gives the exact answers instead.)
 fn cube(n: Number): Number => n * n * n
 fn total(n: Number): Number {
-  var t = 0
+  mut t = 0
   for i in 0..n { t += i % 7 }
   return t
 }
 fn spin(n: Number): Number {
-  var x = 1
+  mut x = 1
   for i in 0..n { x = x * 31 + i }
   return x
 }

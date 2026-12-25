@@ -1,5 +1,5 @@
 Pet {name: "bo", age: 5} 5 bo 5 [{name: "name", type: "str"}, {name: "age", type: "Number"}]
-hi you from bo true false {name: "hello", params: [{name: "x", type: "any", mode: "let", has_default: false}], returns: "any", builtin: false}
+hi you from bo true false {name: "hello", params: [{name: "x", type: "any", mode: "imut", has_default: false}], returns: "any", builtin: false}
 {k: 3, "a much longer key": 2, s: 4} 3 3 ["k", "a much longer key", "s"] 3 false true 4
 k str 3
 a much longer key str 2

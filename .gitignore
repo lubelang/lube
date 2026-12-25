@@ -8,4 +8,6 @@ lube-tsan
 lube-tsan.dSYM/
 /plugins/
 /liblube.a
+/liblube_native.a
 tests/web/big.bin
+.vscode/

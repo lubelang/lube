@@ -80,6 +80,11 @@ struct LubeType {
     LubeFn ops[NOPS];        /* its operators (lube->op), by OPF_* above */
     Fn *props;               /* its properties (lube->property): x.name */
     int nprops, pcap;
+    /* cross-isolate sharing (LubeAPI v4: shareable) */
+    void *(*share)(const void *data);
+    void *(*retain_h)(void *handle);
+    void (*unshare)(void *handle);
+    void (*attach)(void *data, void *handle);
 };
 
 struct LubePlugin {
@@ -104,9 +109,7 @@ static int nplugins, plugins_cap, ntypes;
 static LubeStaticPlugin *added;  /* plugins a host program compiled into itself (lube_plugin_add) */
 static int nadded;
 
-void lube_plugins_start(void) {
-    if (!registry) registry = lock_new();
-}
+void lube_plugins_start(void) { lube_lock_once(&registry); }
 
 static Value V(LubeValue x) {
     Value v;
@@ -151,13 +154,15 @@ void lube_api_unbind(Interp *I) {
 
 /* Every plugin function is called through this native: it finds which in I->calling. */
 static Value plugin_call(Interp *I, int argc, Value *argv) {
-    const Fn *f = (const Fn *)I->calling->plugin_fn;
+    ObjNative *was_calling = I->calling;
+    const Fn *f = (const Fn *)was_calling->plugin_fn;
     LubeValue small[8] = {{{0}}};  /* (zeroed: gcc would rather it were, with no arguments) */
     LubeValue *args = argc <= 8 ? small : (LubeValue *)xmalloc(sizeof(LubeValue) * (size_t)argc);
     for (int i = 0; i < argc; i++) args[i] = L(argv[i]);  /* (a few: not worth memcpy's call) */
     PLUGIN_ENTER(args, argc);
     LubeValue r = f->fn((LubeVM *)I, argc, args);
     PLUGIN_LEAVE();
+    I->calling = was_calling;
     if (args != small) free(args);
     Value v = V(r);
     if (I->exiting && !IS_ERR(v)) {  /* (a host program's function called Lube, which called exit(): on out) */
@@ -468,24 +473,35 @@ static void api_constant(LubePlugin *p, const char *name, double value) {
 }
 
 static LubeValue api_call(LubeVM *vm, LubeValue fn, int argc, const LubeValue *argv) {
+    Interp *I = (Interp *)vm;
+    if (argc < 0) return L(lube_error(I, "negative argument count"));
     Value small[8], *args = argc <= 8 ? small : (Value *)xmalloc(sizeof(Value) * (size_t)argc);
     if (argc) memcpy(args, argv, sizeof(Value) * (size_t)argc);
-    Value r = IS_CALLABLE(V(fn)) ? lube_call((Interp *)vm, V(fn), argc, args)
-                                 : lube_error((Interp *)vm, "%s cannot be called", a_type(V(fn)));
+    ObjNative *was_calling = I->calling;
+    Value r = IS_CALLABLE(V(fn)) ? lube_call(I, V(fn), argc, args)
+                                 : lube_error(I, "%s cannot be called", a_type(V(fn)));
+    I->calling = was_calling;
     if (args != small) free(args);
     return L(str_heap(r));
 }
 
 static LubeValue api_call_method(LubeVM *vm, LubeValue obj, const char *name, int argc, const LubeValue *argv) {
     Interp *I = (Interp *)vm;
+    if (argc < 0) return L(lube_error(I, "negative argument count"));
     Value v = V(obj);
-    if (IS_COMPONENT(v)) return L(str_heap(lube_component_call(I, v, lube_intern(I, name, strlen(name)), argc, (Value *)argv)));
+    ObjNative *was_calling = I->calling;
+    if (IS_COMPONENT(v)) {
+        Value r = lube_component_call(I, v, lube_intern(I, name, strlen(name)), argc, (Value *)argv);
+        I->calling = was_calling;
+        return L(str_heap(r));
+    }
     ObjClass *c = IS_INSTANCE(v) ? AS_MAP(v)->klass : IS_FOREIGN(v) ? AS_FOREIGN(v)->klass : NULL;
     Value m = c ? lube_find_method(c, lube_intern(I, name, strlen(name))) : NIL_VAL;
     if (IS_NIL(m)) return L(lube_error(I, "%s has no method '%s'", a_type(v), name));
     Value small[8], *args = argc <= 8 ? small : (Value *)xmalloc(sizeof(Value) * (size_t)argc);
     if (argc) memcpy(args, argv, sizeof(Value) * (size_t)argc);
     Value r = lube_call_method(I, m, v, argc, args);
+    I->calling = was_calling;
     if (args != small) free(args);
     return L(str_heap(r));
 }
@@ -498,7 +514,7 @@ static LubeValue api_object_keys(LubeVM *vm, LubeValue o) {
     Value v = V(o);
     if (IS_MAP(v))
         for (size_t i = 0; i < AS_MAP(v)->used; i++)
-            if (AS_MAP(v)->entries[i].live) list_push(l, retain(AS_MAP(v)->entries[i].key));
+            if (MAP_LIVE(AS_MAP(v)->entries[i])) list_push(l, retain(AS_MAP(v)->entries[i].key));
     return L(OBJ_VAL(l));
 }
 
@@ -530,6 +546,63 @@ static void api_format_number(double x, char *buf, size_t size) { format_number(
 
 static int api_take_error(LubeVM *vm, char *buf, size_t size) { return lube_take_error((Interp *)vm, buf, size); }
 
+static int api_in_unsafe(LubeVM *vm) {
+    Interp *I = (Interp *)vm;
+    return I && I->frame && I->frame->unsafe_depth > 0;
+}
+
+static int api_int64(LubeValue x, int64_t *out) {
+    Value v = V(x);
+    if (IS_INT(v)) {
+        if (IK_SIGNED(v.ikind)) { *out = v.as.i; return 1; }
+        if (v.as.u > (uint64_t)INT64_MAX) return 0;
+        *out = (int64_t)v.as.u;
+        return 1;
+    }
+    if (IS_NUM(v)) {
+        double d = v.as.number;
+        if (d != d || d != floor(d) || d < -9223372036854775808.0 || d >= 9223372036854775808.0) return 0;
+        *out = (int64_t)d;
+        return 1;
+    }
+    return 0;
+}
+
+static int api_uint64(LubeValue x, uint64_t *out) {
+    Value v = V(x);
+    if (IS_INT(v)) {
+        if (!IK_SIGNED(v.ikind)) { *out = v.as.u; return 1; }
+        if (v.as.i < 0) return 0;
+        *out = (uint64_t)v.as.i;
+        return 1;
+    }
+    if (IS_NUM(v)) {
+        double d = v.as.number;
+        if (d != d || d != floor(d) || d < 0.0 || d >= 18446744073709551616.0) return 0;
+        *out = (uint64_t)d;
+        return 1;
+    }
+    return 0;
+}
+
+static int api_int_kind(LubeValue x) {
+    Value v = V(x);
+    return IS_INT(v) ? (int)v.ikind : -1;
+}
+
+static LubeValue api_sized_int(int kind, int64_t s, uint64_t u) {
+    if (kind < IK_I8 || kind > IK_U64) return L(NIL_VAL);
+    return L(IK_SIGNED(kind) ? SINT_VAL(kind, s) : UINT_VAL(kind, u));
+}
+
+static void api_shareable(LubeType *type, void *(*share)(const void *data), void *(*retain_h)(void *handle),
+                          void (*unshare)(void *handle), void (*attach)(void *data, void *handle)) {
+    type->share = share;
+    type->retain_h = retain_h;
+    type->unshare = unshare;
+    type->attach = attach;
+}
+
 static const LubeAPI API = {
     LUBE_PLUGIN_API, sizeof(LubeAPI),
     api_function, api_type, api_method, api_constructor,
@@ -544,6 +617,7 @@ static const LubeAPI API = {
     api_operator, api_range, api_provide, api_require, api_constant, api_property,
     api_call, api_call_method, api_failed, api_object_keys,
     api_take_error,
+    api_in_unsafe, api_int64, api_uint64, api_int_kind, api_sized_int, api_shareable,
 };
 
 const LubeAPI *lube_plugin_api(void) { return &API; }
@@ -826,7 +900,10 @@ Value lube_foreign_construct(Interp *I, ObjClass *c, int argc, Value *argv) {
             return lube_error(I, "%s() takes at least %d argument%s but got %d", n->name, n->min_args, n->min_args == 1 ? "" : "s", argc);
         return lube_error(I, "%s() takes %d to %d arguments but got %d", n->name, n->min_args, n->max_args, argc);
     }
-    return (I->calling = n)->fn(I, argc, argv);
+    ObjNative *was_calling = I->calling;
+    Value r = (I->calling = n)->fn(I, argc, argv);
+    I->calling = was_calling;
+    return r;
 }
 
 void lube_foreign_free(ObjForeign *f) {
@@ -857,19 +934,21 @@ void lube_foreign_describe(StrBuf *sb, Value v) {
 
 static LubeFn op_of(Value v, int op) { return IS_FOREIGN(v) ? AS_FOREIGN(v)->klass->foreign->ops[op] : NULL; }
 
-/* Calls operator fn with argv (borrowed; tuple: x[i, j]'s indexes, spread out) and `last` after them when
- * it is not nothing (the value of x[i] = v): returns what it gives. */
-LUBE_INLINE Value op_call(Interp *I, LubeFn fn, Value x, Value idx, Value last) {
+/* Calls operator fn with argv (borrowed; tuple: x[i, j]'s indexes, spread out) and optional `last`
+ * (the value of x[i] = v): returns what it gives. */
+LUBE_INLINE Value op_call(Interp *I, LubeFn fn, Value x, int has_idx, Value idx, int has_last, Value last) {
     Value small[8], *args = small;
-    int n = 1 + (IS_TUPLE(idx) ? (int)AS_LIST(idx)->count : !IS_NIL(idx)) + !IS_NIL(last);
+    int n = 1 + (has_idx ? (IS_TUPLE(idx) ? (int)AS_LIST(idx)->count : 1) : 0) + (has_last != 0);
     if (n > 8) args = (Value *)xmalloc(sizeof(Value) * (size_t)n);
     int k = 0;
     args[k++] = x;
-    if (IS_TUPLE(idx))
-        for (size_t i = 0; i < AS_LIST(idx)->count; i++) args[k++] = AS_LIST(idx)->items[i];
-    else if (!IS_NIL(idx))
-        args[k++] = idx;
-    if (!IS_NIL(last)) args[k++] = last;
+    if (has_idx) {
+        if (IS_TUPLE(idx))
+            for (size_t i = 0; i < AS_LIST(idx)->count; i++) args[k++] = AS_LIST(idx)->items[i];
+        else
+            args[k++] = idx;
+    }
+    if (has_last) args[k++] = last;
     LubeValue lsmall[8], *largs = n > 8 ? (LubeValue *)xmalloc(sizeof(LubeValue) * (size_t)n) : lsmall;
     memcpy(largs, args, sizeof(Value) * (size_t)n);
     PLUGIN_ENTER(largs, n);
@@ -917,7 +996,7 @@ int lube_foreign_binary(Interp *I, int op, Value a, Value b, Value *out) {
 int lube_foreign_neg(Interp *I, Value x, Value *out) {
     LubeFn fn = op_of(x, OPF_NEG);
     if (!fn) return 0;
-    *out = op_call(I, fn, x, NIL_VAL, NIL_VAL);
+    *out = op_call(I, fn, x, 0, NIL_VAL, 0, NIL_VAL);
     return 1;
 }
 
@@ -925,7 +1004,7 @@ int lube_foreign_neg(Interp *I, Value x, Value *out) {
 int lube_foreign_index(Interp *I, Value x, Value idx, Value *out) {
     LubeFn fn = op_of(x, OPF_GET);
     if (!fn) return 0;
-    *out = op_call(I, fn, x, idx, NIL_VAL);
+    *out = op_call(I, fn, x, 1, idx, 0, NIL_VAL);
     return 1;
 }
 
@@ -934,7 +1013,7 @@ int lube_foreign_index(Interp *I, Value x, Value idx, Value *out) {
 int lube_foreign_set(Interp *I, Value x, Value idx, Value v) {
     LubeFn fn = op_of(x, OPF_SET);
     if (!fn) return 0;
-    Value r = op_call(I, fn, x, idx, v);
+    Value r = op_call(I, fn, x, 1, idx, 1, v);
     if (IS_ERR(r)) return -1;
     release(r);
     return 1;
@@ -944,7 +1023,7 @@ int lube_foreign_set(Interp *I, Value x, Value idx, Value v) {
 int lube_foreign_unshare(Interp *I, Value *slot) {
     LubeFn fn = op_of(*slot, OPF_COPY);
     if (!fn || slot->as.obj->rc == 1) return 0;
-    Value c = op_call(I, fn, *slot, NIL_VAL, NIL_VAL);
+    Value c = op_call(I, fn, *slot, 0, NIL_VAL, 0, NIL_VAL);
     if (IS_ERR(c)) return -1;
     release(*slot);
     *slot = c;
@@ -955,7 +1034,7 @@ int lube_foreign_unshare(Interp *I, Value *slot) {
 int lube_foreign_len(Interp *I, Value x, double *n) {
     LubeFn fn = op_of(x, OPF_LEN);
     if (!fn) return 0;
-    Value r = op_call(I, fn, x, NIL_VAL, NIL_VAL);
+    Value r = op_call(I, fn, x, 0, NIL_VAL, 0, NIL_VAL);
     if (IS_ERR(r)) return -1;
     if (!IS_NUM(r) || !(r.as.number >= 0) || r.as.number != floor(r.as.number)) {
         lube_error(I, "len of %s gave %s, not a whole Number", a_type(x), a_type(r));
@@ -971,7 +1050,7 @@ int lube_foreign_property(Interp *I, Value x, ObjString *name, Value *out) {
     LubeType *t = AS_FOREIGN(x)->klass->foreign;
     for (int i = 0; i < t->nprops; i++)
         if (!strcmp(t->props[i].name, name->chars)) {
-            *out = op_call(I, t->props[i].fn, x, NIL_VAL, NIL_VAL);
+            *out = op_call(I, t->props[i].fn, x, 0, NIL_VAL, 0, NIL_VAL);
             return 1;
         }
     return 0;
@@ -983,9 +1062,34 @@ int lube_foreign_iterable(Value x) { return op_of(x, OPF_LEN) && op_of(x, OPF_GE
 /* x op= b changing x in place (op T_PLUS...), when nothing else holds x and its type can: 1 with *out set. */
 int lube_foreign_inplace(Interp *I, int op, Value x, Value b, Value *out) {
     int k = op == T_PLUS ? OPF_IADD : op == T_MINUS ? OPF_ISUB : op == T_STAR ? OPF_IMUL : op == T_SLASH ? OPF_IDIV
-                                                                                                       : OPF_IMOD;
+                                    : op == T_PERCENT ? OPF_IMOD : -1;
+    if (k < 0) return 0;
     LubeFn fn = op_of(x, k);
     if (!fn || x.as.obj->rc != 1) return 0;
-    *out = op_call(I, fn, x, b, NIL_VAL);
+    *out = op_call(I, fn, x, 1, b, 0, NIL_VAL);
     return 1;
+}
+
+int lube_foreign_share(Value v, struct LubeType **out_type, void **out_handle) {
+    if (!IS_FOREIGN(v)) return 0;
+    ObjForeign *f = AS_FOREIGN(v);
+    LubeType *t = f->klass->foreign;
+    if (!t->share || !t->retain_h || !t->unshare || !t->attach) return 0;
+    *out_type = t;
+    *out_handle = t->share(f->data);
+    return 1;
+}
+
+void lube_foreign_unshare_handle(struct LubeType *t, void *handle) {
+    if (t && handle && t->unshare) t->unshare(handle);
+}
+
+Value lube_foreign_attach(Interp *I, struct LubeType *t, void *handle, int take) {
+    ObjClass *c = foreign_class(I, t);
+    ObjForeign *f = (ObjForeign *)alloc_object(sizeof(ObjForeign) + t->size, OBJ_FOREIGN);
+    f->klass = c;
+    if (t->size) memset(f->data, 0, t->size);
+    void *h = take ? handle : t->retain_h(handle);
+    t->attach(f->data, h);
+    return OBJ_VAL(f);
 }

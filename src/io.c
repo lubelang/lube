@@ -176,6 +176,7 @@ NATIVE(n_unpack) {
 /* b.pack(format, value): adds it at the end; b.pack(format, value, at): there
  * (growing b if it must). */
 NATIVE(n_pack) {
+    NEED(IS_BYTES(argv[0]), 0, "Bytes");
     NEED_STR(1);
     char kind;
     int big, size = format_of(text_of(argv[1]), &kind, &big);
@@ -197,8 +198,8 @@ NATIVE(n_pack) {
         u = v.as.u;
     } else {
         double x = v.as.number, lo = kind == 'i' ? -ldexp(1, 8 * size - 1) : 0;
-        double hi = kind == 'i' ? ldexp(1, 8 * size - 1) - 1 : ldexp(1, 8 * size) - 1;
-        if (x != floor(x) || x < lo || x > hi) {
+        double hi = kind == 'i' ? ldexp(1, 8 * size - 1) : ldexp(1, 8 * size);
+        if (x != floor(x) || x < lo || x >= hi) {
             char buf[64];
             format_number(buf, sizeof buf, x);
             return lube_error(I, "pack(): %s does not fit in %s %s", buf, kind == 'i' ? "an" : "a", text_of(argv[1])->chars);
@@ -265,6 +266,8 @@ NATIVE(n_bslice) {
 
 /* push(&b, x): adds a byte, or the bytes of Bytes or a str (builtins.c's push for lists). */
 Value lube_bytes_push(Interp *I, int argc, Value *argv) {
+    if (!IS_BYTES(argv[0]))
+        return lube_error(I, "push() expects a List or Bytes as argument 1, got %s", type_name(argv[0]));  /* LCOV_EXCL_LINE: defensive guard */
     for (int i = 1; i < argc; i++) {  /* (all checked before any changes) */
         unsigned char c;
         if (!IS_BYTES(argv[i]) && !IS_TEXT(argv[i]) && !byte_of(argv[i], &c)) return not_a_byte(I, "push(): ", argv[i]);

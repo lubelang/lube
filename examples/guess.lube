@@ -1,18 +1,18 @@
 # A number guessing game (reads from the keyboard).
 
-let secret = random_int(1, 100)
-var tries = 0
+imut secret = random_int(1, 100)
+mut tries = 0
 print("I'm thinking of a number between 1 and 100.")
 
 while true {
-  var line = ""
+  mut line = ""
   try {
     line = input("your guess: ")
   } catch {                       # end of input (Ctrl-D)
     print("\nbye! it was {secret}")
     break
   }
-  let guess = num(line, -1)       # -1 when the text is not a number
+  imut guess = num(line, -1)       # -1 when the text is not a number
   if guess < 0 {
     print("that's not a number")
     continue

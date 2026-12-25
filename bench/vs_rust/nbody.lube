@@ -1,16 +1,16 @@
 // n-body: floating point and fields (after the Computer Language Benchmarks Game).
-let PI = 3.141592653589793
-let SOLAR_MASS = 4 * PI * PI
-let DAYS = 365.24
+imut PI = 3.141592653589793
+imut SOLAR_MASS = 4 * PI * PI
+imut DAYS = 365.24
 
 class Body {
-  var x = 0
-  var y = 0
-  var z = 0
-  var vx = 0
-  var vy = 0
-  var vz = 0
-  var mass = 0
+  mut x = 0
+  mut y = 0
+  mut z = 0
+  mut vx = 0
+  mut vy = 0
+  mut vz = 0
+  mut mass = 0
   constructor(x: Number, y: Number, z: Number, vx: Number, vy: Number, vz: Number, mass: Number) {
     this.x = x
     this.y = y
@@ -23,18 +23,18 @@ class Body {
 }
 
 fn advance(&bodies, dt: Number) {
-  let n = len(bodies)
-  var i = 0
+  imut n = len(bodies)
+  mut i = 0
   while i < n {
-    var j = i + 1
+    mut j = i + 1
     while j < n {
-      let dx = bodies[i].x - bodies[j].x
-      let dy = bodies[i].y - bodies[j].y
-      let dz = bodies[i].z - bodies[j].z
-      let d2 = dx * dx + dy * dy + dz * dz
-      let mag = dt / (d2 * sqrt(d2))
-      let mi = bodies[i].mass * mag
-      let mj = bodies[j].mass * mag
+      imut dx = bodies[i].x - bodies[j].x
+      imut dy = bodies[i].y - bodies[j].y
+      imut dz = bodies[i].z - bodies[j].z
+      imut d2 = dx * dx + dy * dy + dz * dz
+      imut mag = dt / (d2 * sqrt(d2))
+      imut mi = bodies[i].mass * mag
+      imut mj = bodies[j].mass * mag
       bodies[i].vx -= dx * mj
       bodies[i].vy -= dy * mj
       bodies[i].vz -= dz * mj
@@ -55,16 +55,16 @@ fn advance(&bodies, dt: Number) {
 }
 
 fn energy(bodies): Number {
-  var e = 0
-  let n = len(bodies)
+  mut e = 0
+  imut n = len(bodies)
   for i in 0..n {
-    let b = bodies[i]
+    imut b = bodies[i]
     e += 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
     for j in (i + 1)..n {
-      let c = bodies[j]
-      let dx = b.x - c.x
-      let dy = b.y - c.y
-      let dz = b.z - c.z
+      imut c = bodies[j]
+      imut dx = b.x - c.x
+      imut dy = b.y - c.y
+      imut dz = b.z - c.z
       e -= b.mass * c.mass / sqrt(dx * dx + dy * dy + dz * dz)
     }
   }
@@ -72,9 +72,9 @@ fn energy(bodies): Number {
 }
 
 fn offset(&bodies) {
-  var px = 0
-  var py = 0
-  var pz = 0
+  mut px = 0
+  mut py = 0
+  mut pz = 0
   for b in bodies {
     px += b.vx * b.mass
     py += b.vy * b.mass
@@ -85,7 +85,7 @@ fn offset(&bodies) {
   bodies[0].vz = -pz / SOLAR_MASS
 }
 
-var bodies = [
+mut bodies = [
   Body(0, 0, 0, 0, 0, 0, 1),
   Body(4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01,
        1.66007664274403694e-03, 7.69901118419740425e-03, -6.90460016972063023e-05, 9.54791938424326609e-04),

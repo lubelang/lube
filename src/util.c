@@ -103,24 +103,24 @@ void arena_free(Arena *a) {
 void unchangeable_message(char *buf, size_t size, const char *name, Origin origin) {
     switch (origin) {
     case ORIGIN_LET:
-        snprintf(buf, size, "cannot change '%s': it was declared with let (use var for a variable that changes)", name);
+        snprintf(buf, size, "cannot change '%s': it was declared with imut (use mut for a variable that changes)", name);
         break;
     case ORIGIN_PARAM:
         snprintf(buf, size,
-                 "cannot change parameter '%s' (write 'var %s' for a changeable copy, or '&%s' to change the "
+                 "cannot change parameter '%s' (write 'mut %s' for a changeable copy, or '&%s' to change the "
                  "caller's variable)", name, name, name);
         break;
     case ORIGIN_LOOP:
         snprintf(buf, size, "cannot change loop variable '%s'", name);
         break;
     case ORIGIN_CATCH:
-        snprintf(buf, size, "cannot change '%s', the caught error (copy it into a var first)", name);
+        snprintf(buf, size, "cannot change '%s', the caught error (copy it into a mut first)", name);
         break;
     case ORIGIN_FN:
         snprintf(buf, size, "cannot change '%s': it is a function declared with fn", name);
         break;
     case ORIGIN_BUILTIN:
-        snprintf(buf, size, "cannot change '%s': it is a built-in (declare your own with let or var to replace it)",
+        snprintf(buf, size, "cannot change '%s': it is a built-in (declare your own with imut or mut to replace it)",
                  name);
         break;
     case ORIGIN_CAPTURE:
@@ -130,7 +130,7 @@ void unchangeable_message(char *buf, size_t size, const char *name, Origin origi
         break;
     case ORIGIN_THIS:
         snprintf(buf, size, "cannot change '%s' here: the method was called on something that cannot change "
-                            "(a let, or a value that is not in a variable)", name);
+                            "(an imut, or a value that is not in a variable)", name);
         break;
     case ORIGIN_CLASS:
         snprintf(buf, size, "cannot change '%s': it is a class", name);

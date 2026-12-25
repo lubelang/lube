@@ -1,15 +1,15 @@
 // reflection by names made as the program runs, short and long: fields read and set, methods found and called
 class Pet {
-  var name = "rex"
-  var age = 1
+  mut name = "rex"
+  mut age = 1
   fn hello(x) => "hi {x} from {this.name}"
 }
-var p = Pet()
+mut p = Pet()
 set_field(&p, "age", 5)
 set_field(&p, "na" + "me", "bo")
 print(p, p.age, p.name, get_field(p, "ag" + "e"), fields(p))
 print(call_method(p, "hel" + "lo", "you"), has_method(p, "hello"), has_method(p, "hell"), signature(Pet, "hel" + "lo"))
-var o = {}
+mut o = {}
 set_field(&o, "k", 1)
 set_field(&o, "a much longer key", 2)
 set_field(&o, "k", 3)

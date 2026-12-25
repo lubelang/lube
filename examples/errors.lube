@@ -1,7 +1,7 @@
 # Errors: throw anything, catch it with try/catch.
 
 fn parse_age(text) {
-  let n = num(text, -1)
+  imut n = num(text, -1)
   if n == -1 { throw "'{text}' is not a number" }
   if n < 0 or n > 150 { throw {field: "age", problem: "out of range", value: n} }
   return n
@@ -21,7 +21,7 @@ for input in ["42", "abc", "-5"] {
 
 # Runtime errors are catchable too; the error is a message string.
 try {
-  let empty = []
+  imut empty = []
   print(empty[0])
 } catch e {
   print("caught:", e)

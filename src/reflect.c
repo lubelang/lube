@@ -93,7 +93,7 @@ NATIVE(n_methods) {
     for (; c; c = c->parent) {  /* its own methods first, then the inherited ones */
         ObjMap *m = c->methods;
         for (size_t i = 0; i < m->used; i++) {
-            if (!m->entries[i].live) continue;
+            if (!MAP_LIVE(m->entries[i])) continue;
             int seen = 0;
             for (size_t j = 0; j < out->count && !seen; j++) seen = values_equal(out->items[j], m->entries[i].key);
             if (!seen) list_push(out, retain(m->entries[i].key));
@@ -112,7 +112,7 @@ static Value describe_function(Interp *I, const char *name, FuncDecl *d, int ski
         ObjMap *p = new_map();
         put(I, p, "name", retain(OBJ_VAL(d->params[i])));
         put(I, p, "type", text(d->types && d->types[i].set ? ann_name(&d->types[i]) : "any"));
-        put(I, p, "mode", text(d->modes[i] == PARAM_REF ? "&" : d->modes[i] == PARAM_VAR ? "var" : "let"));
+        put(I, p, "mode", text(d->modes[i] == PARAM_REF ? "&" : d->modes[i] == PARAM_VAR ? "mut" : "imut"));
         put(I, p, "has_default", BOOL_VAL(d->has_default[i]));
         list_push(params, OBJ_VAL(p));
     }
@@ -256,7 +256,7 @@ NATIVE(n_globals) {
     ObjMap *g = I->globals;
     for (size_t i = 0; i < g->used; i++) {  /* in the order the program made them; built-ins left out */
         Value origin;
-        if (!g->entries[i].live) continue;
+        if (!MAP_LIVE(g->entries[i])) continue;
         if (map_get(I->constants, g->entries[i].key, &origin) && (int)origin.as.number == ORIGIN_BUILTIN) continue;
         list_push(out, retain(g->entries[i].key));
     }

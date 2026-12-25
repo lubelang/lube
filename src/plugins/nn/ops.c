@@ -315,13 +315,26 @@ static LubeValue t_index(LubeVM *vm, int argc, const LubeValue *argv) {
     args[0] = data_of(argv[0]);
     for (int i = 1; i < argc; i++) args[i] = data_of(argv[i]);  /* (a Tensor of positions: its Array) */
     LubeValue data = arr->index(vm, argc, args);
-    if (args != small) free(args);
-    if (!lube->failed(data) && !arr->get(data)) {  /* one element: as a 0-dimensional Array */
-        LubeValue n = data;
-        data = arr->from(vm, n, array_of(argv[0])->dtype);
-        lube->release(n);
+    Node *nd = NULL;
+    if (!lube->failed(data)) {
+        if (!arr->get(data)) {  /* one element: as a 0-dimensional Array */
+            LubeValue n = data;
+            data = arr->from(vm, n, array_of(argv[0])->dtype);
+            lube->release(n);
+        }
+        if (wants(argv[0]) && !grad_off) {  /* snapshot mutable index args so in-place edits cannot break backward */
+            args[0] = lube->retain(argv[0]);
+            for (int i = 1; i < argc; i++) {
+                Array *ia = arr->get(data_of(argv[i]));
+                if (ia) args[i] = arr->reshape(vm, data_of(argv[i]), ia->ndim, ia->shape);
+                else if (lube->kind(argv[i]) == LUBE_LIST) args[i] = arr->from(vm, argv[i], -1);
+                else args[i] = lube->retain(argv[i]);
+            }
+            nd = node_new(T_INDEX, argc, args);
+            for (int i = 0; i < argc; i++) lube->release(args[i]);
+        }
     }
-    Node *nd = lube->failed(data) ? NULL : node_new(T_INDEX, argc, argv);  /* (the indexes kept, for backward) */
+    if (args != small) free(args);
     return result(vm, data, nd);
 }
 
@@ -361,11 +374,12 @@ static LubeValue t_cat(LubeVM *vm, LubeValue list, int dim_given, double dimd, i
         }
     }
     Array *first = array_of(items[0]);
-    int nd = first->ndim + stack, dim = dim_given ? (int)dimd : 0;
-    if (dimd != floor(dimd) || dim < -nd || dim >= nd) {
+    int nd = first->ndim + stack;
+    if (dim_given && (!isfinite(dimd) || dimd != floor(dimd) || dimd < -nd || dimd >= nd)) {
         r = lube->error(vm, "%s(): no dimension %g for Tensors of %d dimensions", stack ? "stack" : "cat", dimd, nd);
         goto out;
     }
+    int dim = dim_given ? (int)dimd : 0;
     if (dim < 0) dim += nd;
     LubeValue *parts = (LubeValue *)malloc(sizeof(LubeValue) * (size_t)n);  /* (each as an Array, with stack's axis) */
     if (!parts) abort();  /* LCOV_EXCL_LINE: out of memory */
@@ -411,6 +425,11 @@ static LubeValue t_cat(LubeVM *vm, LubeValue list, int dim_given, double dimd, i
     shape[dim] = total;
     void *dp;
     LubeValue data = arr->make(vm, dtype, nd, shape, &dp);
+    if (!dp) {
+        lube->release(joined);
+        r = data;
+        goto out;
+    }
     int64_t outer = 1, inner = 1, at = 0;
     for (int d = 0; d < nd; d++) {
         if (d < dim) outer *= shape[d];
@@ -698,6 +717,11 @@ static LubeValue t_embedding(LubeVM *vm, LubeValue iv, LubeValue wv) {
     shape[ia->ndim] = dim;
     void *dp;
     LubeValue data = arr->make_empty(vm, wa->dtype, ia->ndim + 1, shape, &dp);  /* (every row is copied in) */
+    if (!dp) {
+        lube->release(wc);
+        lube->release(ic);
+        return data;
+    }
     int z = arr->itemsize[wa->dtype];
     for (int64_t i = 0; i < ia->size; i++)
         memcpy((char *)dp + i * dim * z, wa->data + ((int64_t *)ia->data)[i] * dim * z, (size_t)(dim * z));
@@ -859,13 +883,20 @@ static LubeValue t_conv2d(LubeVM *vm, LubeValue xv, LubeValue wv, LubeValue bv, 
         (b && (b->ndim != 1 || b->shape[0] != w->shape[0])) || stride < 1 || pad < 0)
         return lube->error(vm, "conv2d() takes x (N, C, H, W), a weight (O, C, K, K) and a bias (O), stride 1 or more and padding 0 or more");
     int64_t N = x->shape[0], C = x->shape[1], H = x->shape[2], W = x->shape[3], O = w->shape[0], K = w->shape[2];
-    int64_t OH = (H + 2 * pad - K) / stride + 1, OW = (W + 2 * pad - K) / stride + 1;
-    if (OH < 1 || OW < 1) return lube->error(vm, "conv2d(): the kernel is bigger than the padded image");
+    int64_t ph = H + 2 * (int64_t)pad - K, pw = W + 2 * (int64_t)pad - K;
+    if (ph < 0 || pw < 0) return lube->error(vm, "conv2d(): the kernel is bigger than the padded image");
+    int64_t OH = ph / stride + 1, OW = pw / stride + 1;
+    if ((K > 0 && (C > NN_MAX_ELEMENTS / K || C * K > NN_MAX_ELEMENTS / K)) || OH > NN_MAX_ELEMENTS / OW)
+        return lube->error(vm, "conv2d(): output is too big");
     LubeValue xs = float_data(vm, xv);
     Array *xa = arr->get(xs);
     int64_t cshape[3] = {N, C * K * K, OH * OW};
     void *cp;
     LubeValue cols = arr->make_empty(vm, xa->dtype, 3, cshape, &cp);  /* (IM2COL writes every element, 0s too) */
+    if (!cp) {
+        lube->release(xs);
+        return cols;
+    }
     ColJob cj = {xa->data, cp, C, H, W, K, stride, pad, OH, OW, xa->dtype == ARR_F32};
     arr->parallel(N, 16384 / (C * K * K * OH * OW + 1) + 1, im2col_images, &cj);
     lube->release(xs);
@@ -875,6 +906,10 @@ static LubeValue t_conv2d(LubeVM *vm, LubeValue xv, LubeValue wv, LubeValue bv, 
     lube->release(wc);
     LubeValue prod = arr->matmul(vm, w2, cols);  /* (N, O, OH*OW) */
     lube->release(w2);
+    if (lube->failed(prod)) {  /* LCOV_EXCL_START: output too big */
+        lube->release(cols);
+        return prod;
+    }  /* LCOV_EXCL_STOP */
     int64_t oshape[4] = {N, O, OH, OW};
     LubeValue data = arr->reshape(vm, prod, 4, oshape);
     lube->release(prod);
@@ -1045,7 +1080,9 @@ static void node_backward(LubeVM *vm, Node *n, LubeValue out, LubeValue g, LubeV
     } break;
     case T_LINEAR: {  /* dx = g W, dW = g^T x (over every row), db = the sum of g's rows */
         Array *xa = arr->get(x), *w = arr->get(y);
-        int64_t rows = xa->size / xa->shape[xa->ndim - 1], s2[2] = {rows, w->shape[0]}, x2s[2] = {rows, w->shape[1]};
+        int64_t rows = 1;
+        for (int d = 0; d < xa->ndim - 1; d++) rows *= xa->shape[d];
+        int64_t s2[2] = {rows, w->shape[0]}, x2s[2] = {rows, w->shape[1]};
         LubeValue g2 = keep(&t, arr->reshape(vm, keep(&t, arr->contiguous(vm, g, -1)), 2, s2));
         if (wants(n->in[0])) {
             LubeValue gx = keep(&t, arr->matmul(vm, g2, y));
@@ -1106,9 +1143,11 @@ static void node_backward(LubeVM *vm, Node *n, LubeValue out, LubeValue g, LubeV
         for (int i = 1; i < n->n; i++) args[i] = data_of(n->in[i]);
         LubeValue where = keep(&t, arr->index(vm, n->n, args));
         if (args != small) free(args);
+        if (lube->failed(where)) break;  /* LCOV_EXCL_LINE: snapshot prevents this */
         LubeValue wc = keep(&t, arr->from(vm, where, ARR_I64)), wcc = keep(&t, arr->contiguous(vm, wc, ARR_I64));
         LubeValue gc = keep(&t, arr->contiguous(vm, g, a->dtype == ARR_F32 ? ARR_F32 : ARR_F64));
         Array *wa = arr->get(wcc), *ga = arr->get(gc);
+        if (!wa || !ga || wa->size != ga->size) break;  /* LCOV_EXCL_LINE: snapshot prevents this */
         void *dp;
         grads[0] = arr->make(vm, ga->dtype, a->ndim, a->shape, &dp);
         BY_DTYPE(ga->dtype, {
@@ -1122,8 +1161,9 @@ static void node_backward(LubeVM *vm, Node *n, LubeValue out, LubeValue g, LubeV
             Array *a = array_of(n->in[i]);
             int64_t len = n->flag ? 1 : a->shape[n->axis];
             if (wants(n->in[i])) {
-                LubeValue part = keep(&t, slice_axis(vm, g, n->axis, at, len));
+                LubeValue part = slice_axis(vm, g, n->axis, at, len);
                 grads[i] = arr->reshape(vm, part, a->ndim, a->shape);
+                lube->release(part);
             }
             at += len;
         }

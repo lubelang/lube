@@ -7,8 +7,8 @@ fn fib(n: Number): Number {
 }
 
 fn sum_mod(n: Number): Number {  // whole numbers in a while loop
-  var total = 0
-  var i = 0
+  mut total = 0
+  mut i = 0
   while i < n {
     total += i % 7
     i += 1
@@ -17,7 +17,7 @@ fn sum_mod(n: Number): Number {  // whole numbers in a while loop
 }
 
 fn mixed(x: Number): Number {  // whole and fractional Numbers together
-  var t = 0
+  mut t = 0
   for i in 0..5 { t += i * x }
   for i, v in 1..=3 { t -= i + v / 2 }
   for f in 0.5..3 { t += f }
@@ -29,8 +29,8 @@ fn ops(a: Number, b: Number): Number => a * b - a / b + a ** 2 - a % b + -a
 fn compare(a: Number, b: Number): Bool => a < b and b <= 10 or a == b or not (a > 1) or a >= b and a != 2
 
 fn flags(start: Bool, n: Number): Number {
-  var count = 0
-  var keep = start
+  mut count = 0
+  mut keep = start
   for i in 0..n {
     if keep == true { count += 1 } else { count -= 1 }
     keep = not keep
@@ -41,19 +41,19 @@ fn flags(start: Bool, n: Number): Number {
 }
 
 fn sums(xs, n: Number): Number {  // accumulators (total += x): checked once, after the loop
-  var total = 0
+  mut total = 0
   for i in 0..n {
     total += i
-    var tmp = [i, 1]
-    var typed = Number[i]
+    mut tmp = [i, 1]
+    mut typed = Number[i]
     total += len(tmp) + len(typed)
     if xs[0].x > 0 { total -= 1 }
   }
   return total
 }
 fn past_2_53(n: Number): Number {  // an accumulator past 2^53: the whole-number version gives up
-  var t = 4503599627370496
-  var u = 0
+  mut t = 4503599627370496
+  mut u = 0
   for i in 0..n {
     t += 4503599627370496
     u -= 4503599627370496
@@ -61,10 +61,10 @@ fn past_2_53(n: Number): Number {  // an accumulator past 2^53: the whole-number
   return t - u
 }
 fn with_text(n: Number): Number {  // text: not native
-  var t = 0
+  mut t = 0
   for i in 0..n {
     t += i
-    let s = "{i}"
+    imut s = "{i}"
   }
   return t
 }
@@ -79,23 +79,23 @@ fn nodes(t): Number {
   return 1 + nodes(t[0]) + nodes(t[1])
 }
 fn sum_all(xs): Number {  // a list from the VM: its items unboxed
-  var t = 0
+  mut t = 0
   for i in 0..len(xs) { t += xs[i] }
   return t
 }
 fn corner(m): Number => m[0][1] + m[-1][-1]
 fn depth(t): Number {  // values in variables (borrowed)
-  var d = 0
-  var at = t
+  mut d = 0
+  mut at = t
   while len(at) > 0 {
-    let left = at[0]
+    imut left = at[0]
     at = left
     d += 1
   }
   return d
 }
 fn flags_on(fs): Number {
-  var n = 0
+  mut n = 0
   for i in 0..len(fs) {
     if fs[i] { n += 1 }
   }
@@ -117,13 +117,13 @@ fn constants(y: Number): Number {  // math on constants: the VM's bits, not what
   return 8 ** y + pow(4503599627370496, y) + sin(2.5) * cos(1.5) + exp(0.1) + log(10) + log(10, 3) + tan(y) + atan2(1, 3)
 }
 fn maths(x: Number): Number {
-  let a = sqrt(x) + sin(x) + cos(x) + tan(x) + exp(x / 10) + floor(x / 3) + ceil(x / 3)
-  let b = abs(-x) + log(x) + round(x / 4) + pow(x, 0.5) + atan2(x, 2) + log(x, 2)
+  imut a = sqrt(x) + sin(x) + cos(x) + tan(x) + exp(x / 10) + floor(x / 3) + ceil(x / 3)
+  imut b = abs(-x) + log(x) + round(x / 4) + pow(x, 0.5) + atan2(x, 2) + log(x, 2)
   return a + b + floor(7) + abs(-7) + round(3) + ceil(4) + abs(x)
 }
 
 fn nothing(n: Number) {  // returns nothing
-  var k = n
+  mut k = n
   k *= 2
   k /= 2
   k -= 1
@@ -132,7 +132,7 @@ fn nothing(n: Number) {  // returns nothing
 }
 
 fn halves(n: Number): Number {  // a whole number's slot that also holds a fraction
-  var h = n
+  mut h = n
   h = h / 2
   h += 1
   return h
@@ -142,7 +142,7 @@ fn neg(n: Number): Number => -n + -(n * 0)
 fn calls(n: Number): Number => fib(n) + halves(n) + sum_mod(n)
 fn is_even(n: Number): Bool => n % 2 == 0
 fn evens(n: Number): Number {
-  var count = 0
+  mut count = 0
   for i in 0..n { if is_even(i) { count += 1 } }
   nothing(n)
   return count
@@ -151,13 +151,13 @@ fn by_fraction(n: Number): Number => halves(n / 3) + fib(2.5)
 
 // lists the fn makes itself are native too: arrays that never leave it
 fn sieve(n: Number): Number {
-  var flags = [true] * (n + 1)
-  var count = 0
-  var i = 2
+  mut flags = [true] * (n + 1)
+  mut count = 0
+  mut i = 2
   while i <= n {
     if flags[i] {
       count += 1
-      var j = i * i
+      mut j = i * i
       while j <= n {
         flags[j] = false
         j += i
@@ -169,45 +169,45 @@ fn sieve(n: Number): Number {
 }
 
 fn lists(n: Number): Number {
-  var xs = [1, 2.5, n]
+  mut xs = [1, 2.5, n]
   xs.push(4)
   push(&xs, 5)
   xs[0] = 10
   xs[1] += 1
   xs[-1] *= 2
-  var bs = Bool[true]
+  mut bs = Bool[true]
   bs.push(n > 2)
-  var total = 0
+  mut total = 0
   for i in 0..len(xs) { total += xs[i] }
   if bs[1] { total += 100 }
-  var ys = Number[]
+  mut ys = Number[]
   ys.push(7)
-  var zs = 3 * [0.5]
-  var bb = [false] * 2
+  mut zs = 3 * [0.5]
+  mut bb = [false] * 2
   bb[1] = true
   xs = [1, 2]
   xs = [xs[1], 3]
   return total + ys[0] + zs[2] + xs[1] + len(bs) + xs[1.0] + len(bb)
 }
 fn bad_index(n: Number): Number {
-  let xs = [1, 2, 3]
+  imut xs = [1, 2, 3]
   return xs[n]
 }
 fn bad_repeat(n: Number): Number {
-  var xs = [0] * n
+  mut xs = [0] * n
   return len(xs)
 }
 fn many(n: Number): Number {
-  var xs = Number[]
+  mut xs = Number[]
   for i in 0..n { xs.push(i) }
   return len(xs)
 }
 
 // records: untyped parameters used as objects whose fields are Numbers
 class Ball {
-  var x = 0
-  var v = 1
-  var name = "ball"
+  mut x = 0
+  mut v = 1
+  mut name = "ball"
 }
 fn step(&balls, dt: Number) {  // a list of records, changed through &
   for i in 0..len(balls) {
@@ -216,26 +216,26 @@ fn step(&balls, dt: Number) {  // a list of records, changed through &
   }
 }
 fn total_x(balls): Number {  // read only, with copies of records
-  var t = 0
+  mut t = 0
   for b in balls {
     if b.x > 0 { t += b.x }
-    var w = 0
+    mut w = 0
     while w < 1 { w += 1 }
     for k in 0..1 { t += k }
   }
   for i, b in balls { t += i * b.v }
-  let first = balls[0]
+  imut first = balls[0]
   return t + first.x + balls[-1].v
 }
 fn push_one(&p, by: Number) {  // one record, through &
   p.x += by
 }
-fn moved(var p, by: Number): Number {  // one record, a changeable copy: the caller's is not changed
+fn moved(mut p, by: Number): Number {  // one record, a changeable copy: the caller's is not changed
   p.x += by
   return p.x
 }
 fn local_copy(balls): Number {
-  var b = balls[0]
+  mut b = balls[0]
   b.x = 100
   return b.x + balls[0].x
 }
@@ -269,13 +269,13 @@ fn untyped(n) => n + 1
 fn text(n: Number): str => "{n}"
 fn returns_any(n: Number) { return n }
 fn calls_untyped(n: Number): Number => untyped(n)
-var counter = 0
+mut counter = 0
 fn sets_global(n: Number): Number {
   counter = n
   return n
 }
 fn has_list(n: Number): Number {
-  let xs = [n]
+  imut xs = [n]
   return n
 }
 fn inner_fn(n: Number): Number {
@@ -291,7 +291,7 @@ fn while_num(n: Number): Number {
   return n
 }
 fn for_call(n: Number): Number {
-  var t = 0
+  mut t = 0
   for i in range(0, 3) { t += i }
   return t + n
 }
@@ -311,57 +311,57 @@ fn loop_writes(&balls) {
 }
 fn many_fields(p): Number => p.a + p.b + p.c + p.d + p.e + p.f + p.g + p.h + p.i + p.j + p.k + p.l + p.m + p.n + p.o + p.q + p.r
 fn makes_closure(n: Number): Number {
-  let f = fn(x) => x
+  imut f = fn(x) => x
   return f(n)
 }
 fn passes(xs) => xs  // native (a value), but a list of the caller's own is not one
 fn list_leaves(n: Number): Number {
-  let xs = [n]
+  imut xs = [n]
   return len(passes(xs))
 }
 fn empty_list(n: Number): Number {
-  var xs = []
+  mut xs = []
   return n
 }
 fn mixed_list(n: Number): Number {
-  var xs = [1, true]
+  mut xs = [1, true]
   return n
 }
 fn bool_add(n: Number): Number {
-  var bs = [true]
+  mut bs = [true]
   bs[0] = false
   return n
 }
-fn list_retyped(n: Number): Number {  // a var keeps its kind of list: [1] is not a Number[]
-  var xs = [1]
+fn list_retyped(n: Number): Number {  // a mut keeps its kind of list: [1] is not a Number[]
+  mut xs = [1]
   xs = Number[2]
   return n
 }
 fn index_bool(n: Number): Number {
-  let xs = [1]
+  imut xs = [1]
   return xs[true]
 }
 fn push_bool(n: Number): Number {
-  var xs = [1]
+  mut xs = [1]
   xs.push(true)
   return len(xs)
 }
 fn text_list(n: Number): Number {
-  var xs = str[]
+  mut xs = str[]
   return n
 }
 fn bool_list_add(n: Number): Number {
-  var bs = [true]
+  mut bs = [true]
   bs[0] += 1
   return n
 }
 fn repeat_bool(n: Number): Number {
-  var xs = [1] * true
+  mut xs = [1] * true
   return n
 }
 fn index_number(n: Number): Number => n[0]
 fn push_value(n: Number): Number {
-  var xs = [1]
+  mut xs = [1]
   return push(&xs, 2)
 }
 fn contains(n: Number): Bool => n in 5
@@ -393,14 +393,14 @@ try { print(bool_list_add(1)) } catch e { print(e) }
 try { print(repeat_bool(1)) } catch e { print(e) }
 try { print(index_number(1)) } catch e { print(e) }
 try { print(push_value(1)) } catch e { print(e) }
-var balls = [Ball(), Ball(), {x: 5, v: 2}]
+mut balls = [Ball(), Ball(), {x: 5, v: 2}]
 balls[1].x = 9
-let kept = balls[1]  // shares the record until one of them changes
-var dots = balls
+imut kept = balls[1]  // shares the record until one of them changes
+mut dots = balls
 for t in 0..3 { step(&balls, 1) }
 print(balls, kept, dots[1].x)
 print(total_x(balls), local_copy(balls), balls[0].x)
-var one = Ball()
+mut one = Ball()
 push_one(&one, 4)
 print(one.x, moved(one, 3), one.x)
 try { then_fails(&balls, 0) } catch e { print(e) }
@@ -426,4 +426,10 @@ try { print(zero_mod(3)) } catch e { print(e) }
 try { print(no_return(5)) } catch e { print(e) }
 try { print(fib("x")) } catch e { print(e) }
 try { print(deep(200000)) } catch e { print(e) }
+fn jmp_callee(n: Number): Number {
+  imut xs = [n]
+  return xs[0] + 1
+}
+fn jmp_call_direct(n: Number): Number => jmp_callee(n) + 1
+print(jmp_call_direct(5))
 print(many(300))  // (past LUBE_MAX_ITEMS=200: the VM says so, script or built)

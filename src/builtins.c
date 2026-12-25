@@ -89,7 +89,7 @@ static ObjList *to_list(Interp *I, Value v, const char *fn) {
         ObjList *out = new_list();
         list_reserve(out, m->count);
         for (size_t i = 0; i < m->used; i++)
-            if (m->entries[i].live) out->items[out->count++] = retain(m->entries[i].key);
+            if (MAP_LIVE(m->entries[i])) out->items[out->count++] = retain(m->entries[i].key);
         return out;
     }
     lube_error(I, "%s() expects a List, Range, str or Object, got %s", fn, type_name(v));
@@ -339,7 +339,7 @@ NATIVE(n_push) {
     NEED_LIST(0);
     int elem = AS_LIST(argv[0])->elem;
     for (int i = 1; i < argc && elem != TT_ANY; i++) {  /* check everything before changing anything */
-        Value c = lube_check_elem(I, type_name(argv[0]), elem, argv[i]);
+        Value c = CHECK_ELEM(I, type_name(argv[0]), elem, argv[i]);
         if (IS_ERR(c)) return c;
         release(c);
     }
@@ -506,50 +506,65 @@ static int sort_before(Interp *I, Value cmp, Value b, Value a) {
 /* sort() of plain Numbers: the same merge sort and the same comparisons
  * (b < a, and nan cannot be ordered) on the doubles themselves. Fills out;
  * 0, or -1 after an error. */
-/* The n Numbers in a, in order, by their bits (a stable radix sort: what
- * the merge sort below makes, faster on many). Each one's key orders like
- * the Number; -0 has 0's, and the zeros get back their signs in their first
- * order (as a stable sort leaves them). 0 when there is a nan. */
-static int radix_numbers(double *a, double *tmp, size_t n) {
-    uint64_t *k = (uint64_t *)(void *)a, *t = (uint64_t *)(void *)tmp;
+/* The n Numbers in src, in order, by their bits into out (an 11-bit stable
+ * radix sort: what the merge sort below makes, faster on many). Each one's
+ * key orders like the Number; -0 has 0's, and the zeros get back their signs
+ * in their first order (as a stable sort leaves them). 0 when there is a nan. */
+static int radix_numbers(ObjList *src, ObjList *out, uint64_t *k, uint64_t *t) {
+    size_t n = src->count;
     unsigned char *signs = NULL;
-    size_t zeros = 0, (*count)[256] = xmalloc(8 * sizeof *count);
-    memset(count, 0, 8 * sizeof *count);
+    size_t zeros = 0, (*count)[2048] = xmalloc(6 * sizeof *count);
+    memset(count, 0, 6 * sizeof *count);
     for (size_t i = 0; i < n; i++) {
-        double x = a[i];
-        if (x != x) {
+        double x = src->items[i].as.number;
+        if (LUBE_UNLIKELY(x != x)) {
+            free(signs);
             free(count);
             return 0;
         }
-        if (x == 0) {  /* (its sign, kept for later) */
+        if (LUBE_UNLIKELY(x == 0)) {  /* (its sign, kept for later) */
             if (!signs) signs = xmalloc(n - i);
             signs[zeros++] = signbit(x) != 0;
             x = 0;
         }
         uint64_t b;
         memcpy(&b, &x, sizeof b);
-        k[i] = b >> 63 ? ~b : b | 0x8000000000000000ull;  /* (negatives: reversed) */
-        for (int d = 0; d < 8; d++) count[d][(k[i] >> (8 * d)) & 255]++;
+        uint64_t key = b >> 63 ? ~b : b | 0x8000000000000000ull;  /* (negatives: reversed) */
+        k[i] = key;
+        count[0][key & 0x7ff]++;
+        count[1][(key >> 11) & 0x7ff]++;
+        count[2][(key >> 22) & 0x7ff]++;
+        count[3][(key >> 33) & 0x7ff]++;
+        count[4][(key >> 44) & 0x7ff]++;
+        count[5][key >> 55]++;
     }
-    for (int d = 0; d < 8; d++) {
-        if (count[d][(k[0] >> (8 * d)) & 255] == n) continue;  /* (every key has this byte) */
+    static const int shifts[6] = {0, 11, 22, 33, 44, 55};
+    static const size_t sizes[6] = {2048, 2048, 2048, 2048, 2048, 512};
+    for (int d = 0; d < 6; d++) {
+        int sh = shifts[d];
+        size_t sz = sizes[d], mask = sz - 1;
+        if (count[d][(k[0] >> sh) & mask] == n) continue;  /* (every key has this digit) */
         size_t at = 0;
-        for (int b = 0; b < 256; b++) {
+        for (size_t b = 0; b < sz; b++) {
             size_t c = count[d][b];
             count[d][b] = at;
             at += c;
         }
-        for (size_t i = 0; i < n; i++) t[count[d][(k[i] >> (8 * d)) & 255]++] = k[i];
+        for (size_t i = 0; i < n; i++) t[count[d][(k[i] >> sh) & mask]++] = k[i];
         uint64_t *swap = k;
         k = t;
         t = swap;
     }
+    list_reserve(out, n);
     size_t z = 0;
     for (size_t i = 0; i < n; i++) {
         uint64_t b = k[i] >> 63 ? k[i] & 0x7fffffffffffffffull : ~k[i];
-        memcpy(&a[i], &b, sizeof b);  /* (a may be where k is: same place, same size) */
-        if (a[i] == 0 && signs[z++]) a[i] = -0.0;
+        double d;
+        memcpy(&d, &b, sizeof d);
+        if (LUBE_UNLIKELY(d == 0) && signs[z++]) d = -0.0;
+        out->items[i] = NUM_VAL(d);
     }
+    out->count = n;
     free(signs);
     free(count);
     return 1;
@@ -558,30 +573,32 @@ static int radix_numbers(double *a, double *tmp, size_t n) {
 static int sort_numbers(Interp *I, ObjList *src, ObjList *out) {
     size_t n = src->count;
     double *a = xmalloc(sizeof(double) * (n ? n : 1)), *tmp = xmalloc(sizeof(double) * (n ? n : 1));
+    if (n >= 64 && radix_numbers(src, out, (uint64_t *)(void *)a, (uint64_t *)(void *)tmp)) {
+        free(a);
+        free(tmp);
+        return 0;
+    }
     for (size_t i = 0; i < n; i++) a[i] = src->items[i].as.number;
     int failed = 0;
-    if (n < 64 || !radix_numbers(a, tmp, n)) {  /* few, or a nan (and its error): a merge sort */
-        for (size_t i = 0; i < n; i++) a[i] = src->items[i].as.number;
-        for (size_t width = 1; width < n && !failed; width *= 2) {
-            for (size_t lo = 0; lo < n && !failed; lo += 2 * width) {
-                size_t mid = lo + width < n ? lo + width : n;
-                size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-                size_t i = lo, j = mid, k = lo;
-                while (i < mid && j < hi) {
-                    if (a[j] != a[j] || a[i] != a[i]) {
-                        lube_error(I, "sort() cannot order nan");
-                        failed = 1;
-                        break;
-                    }
-                    tmp[k++] = a[j] < a[i] ? a[j++] : a[i++];
+    for (size_t width = 1; width < n && !failed; width *= 2) {
+        for (size_t lo = 0; lo < n && !failed; lo += 2 * width) {
+            size_t mid = lo + width < n ? lo + width : n;
+            size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            size_t i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) {
+                if (a[j] != a[j] || a[i] != a[i]) {
+                    lube_error(I, "sort() cannot order nan");
+                    failed = 1;
+                    break;
                 }
-                while (i < mid) tmp[k++] = a[i++];
-                while (j < hi) tmp[k++] = a[j++];
+                tmp[k++] = a[j] < a[i] ? a[j++] : a[i++];
             }
-            double *t = a;
-            a = tmp;
-            tmp = t;
+            while (i < mid) tmp[k++] = a[i++];
+            while (j < hi) tmp[k++] = a[j++];
         }
+        double *t = a;
+        a = tmp;
+        tmp = t;
     }
     if (!failed) {
         list_reserve(out, n);
@@ -910,7 +927,7 @@ NATIVE(n_keys) {
     out->elem = m->ktype;
     list_reserve(out, m->count);
     for (size_t i = 0; i < m->used; i++)
-        if (m->entries[i].live) out->items[out->count++] = retain(m->entries[i].key);
+        if (MAP_LIVE(m->entries[i])) out->items[out->count++] = retain(m->entries[i].key);
     return OBJ_VAL(out);
 }
 
@@ -922,7 +939,7 @@ NATIVE(n_values) {
     out->elem = m->vtype;
     list_reserve(out, m->count);
     for (size_t i = 0; i < m->used; i++)
-        if (m->entries[i].live) out->items[out->count++] = retain(m->entries[i].value);
+        if (MAP_LIVE(m->entries[i])) out->items[out->count++] = retain(m->entries[i].value);
     return OBJ_VAL(out);
 }
 
@@ -939,7 +956,7 @@ NATIVE(n_items) {
     ObjMap *m = AS_MAP(argv[0]);
     ObjList *out = new_list();
     for (size_t i = 0; i < m->used; i++)
-        if (m->entries[i].live) list_push(out, OBJ_VAL(pair(m->entries[i].key, m->entries[i].value)));
+        if (MAP_LIVE(m->entries[i])) list_push(out, OBJ_VAL(pair(m->entries[i].key, m->entries[i].value)));
     return OBJ_VAL(out);
 }
 
@@ -1340,6 +1357,11 @@ NATIVE(n_replace) {
 
 NATIVE(n_starts_with) {
     (void)argc;
+    if (LUBE_LIKELY(IS_SSTR(argv[0]) && IS_SSTR(argv[1]))) {
+        size_t sl = SSTR_LEN(argv[0]), pl = SSTR_LEN(argv[1]);
+        if (pl == 1) return BOOL_VAL(sl >= 1 && SSTR_CHARS(&argv[0])[0] == SSTR_CHARS(&argv[1])[0]);
+        return BOOL_VAL(pl <= sl && memcmp(SSTR_CHARS(&argv[0]), SSTR_CHARS(&argv[1]), pl) == 0);
+    }
     NEED_STR(0);
     NEED_STR(1);
     Text s = text_at(&argv[0]), p = text_at(&argv[1]);
@@ -1348,6 +1370,11 @@ NATIVE(n_starts_with) {
 
 NATIVE(n_ends_with) {
     (void)argc;
+    if (LUBE_LIKELY(IS_SSTR(argv[0]) && IS_SSTR(argv[1]))) {
+        size_t sl = SSTR_LEN(argv[0]), pl = SSTR_LEN(argv[1]);
+        if (pl == 1) return BOOL_VAL(sl >= 1 && SSTR_CHARS(&argv[0])[sl - 1] == SSTR_CHARS(&argv[1])[0]);
+        return BOOL_VAL(pl <= sl && memcmp(SSTR_CHARS(&argv[0]) + sl - pl, SSTR_CHARS(&argv[1]), pl) == 0);
+    }
     NEED_STR(0);
     NEED_STR(1);
     Text s = text_at(&argv[0]), p = text_at(&argv[1]);
@@ -1592,7 +1619,7 @@ static Value build_map(Interp *I, Value src, int dict, const char *fn) {
     if (IS_MAP(src)) {
         ObjMap *from = AS_MAP(src);
         for (size_t i = 0; i < from->used; i++) {
-            if (!from->entries[i].live) continue;
+            if (!MAP_LIVE(from->entries[i])) continue;
             if (!map_key_ok(m, from->entries[i].key)) {
                 release(OBJ_VAL(m));
                 return lube_error(I, "%s(): %s cannot be an object key (keys must be str, Number or Bool)", fn,
@@ -1688,6 +1715,59 @@ NATIVE(n_assert) {
         return e;
     }
     return lube_error(I, "assertion failed");
+}
+
+static Value n_band(Interp *I, int argc, Value *argv) { (void)argc; return int_bitwise(I, T_AMP, argv[0], argv[1]); }
+static Value n_bor(Interp *I, int argc, Value *argv) { (void)argc; return int_bor(I, argv[0], argv[1]); }
+static Value n_bxor(Interp *I, int argc, Value *argv) { (void)argc; return int_bitwise(I, T_CARET, argv[0], argv[1]); }
+static Value n_bnot(Interp *I, int argc, Value *argv) { (void)argc; return int_bnot(I, argv[0]); }
+static Value n_shl(Interp *I, int argc, Value *argv) { (void)argc; return int_bitwise(I, T_SHL, argv[0], argv[1]); }
+static Value n_shr(Interp *I, int argc, Value *argv) { (void)argc; return int_bitwise(I, T_SHR, argv[0], argv[1]); }
+static Value n_rotl(Interp *I, int argc, Value *argv) { (void)argc; return int_rotate(I, 1, argv[0], argv[1]); }
+static Value n_rotr(Interp *I, int argc, Value *argv) { (void)argc; return int_rotate(I, 0, argv[0], argv[1]); }
+static Value n_clz(Interp *I, int argc, Value *argv) { (void)argc; return int_bitcount(I, 0, argv[0]); }
+static Value n_ctz(Interp *I, int argc, Value *argv) { (void)argc; return int_bitcount(I, 1, argv[0]); }
+static Value n_popcount(Interp *I, int argc, Value *argv) { (void)argc; return int_bitcount(I, 2, argv[0]); }
+static Value n_bswap(Interp *I, int argc, Value *argv) { (void)argc; return int_bitcount(I, 3, argv[0]); }
+static Value n_wrapping_add(Interp *I, int argc, Value *argv) { (void)argc; return int_wrap_op(I, T_PLUS, argv[0], argv[1]); }
+static Value n_wrapping_sub(Interp *I, int argc, Value *argv) { (void)argc; return int_wrap_op(I, T_MINUS, argv[0], argv[1]); }
+static Value n_wrapping_mul(Interp *I, int argc, Value *argv) { (void)argc; return int_wrap_op(I, T_STAR, argv[0], argv[1]); }
+static Value n_wrapping_neg(Interp *I, int argc, Value *argv) { (void)argc; return int_wrap_neg(I, argv[0]); }
+static Value n_saturating_add(Interp *I, int argc, Value *argv) { (void)argc; return int_sat_op(I, T_PLUS, argv[0], argv[1]); }
+static Value n_saturating_sub(Interp *I, int argc, Value *argv) { (void)argc; return int_sat_op(I, T_MINUS, argv[0], argv[1]); }
+static Value n_saturating_mul(Interp *I, int argc, Value *argv) { (void)argc; return int_sat_op(I, T_STAR, argv[0], argv[1]); }
+static Value n_bit_cast_f32(Interp *I, int argc, Value *argv) {
+    (void)argc;
+    Value u = int_convert(I, argv[0], IK_U32);
+    if (IS_ERR(u)) return u;
+    uint32_t bits = (uint32_t)u.as.u;
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return NUM_VAL((double)f);
+}
+static Value n_bit_cast_u32(Interp *I, int argc, Value *argv) {
+    (void)argc;
+    if (!IS_NUMERIC(argv[0])) return lube_error(I, "bit_cast_u32() expects a Number, got %s", a_type(argv[0]));
+    float f = (float)numeric_value(argv[0]);
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof bits);
+    return UINT_VAL(IK_U32, (uint64_t)bits);
+}
+static Value n_bit_cast_f64(Interp *I, int argc, Value *argv) {
+    (void)argc;
+    Value u = int_convert(I, argv[0], IK_U64);
+    if (IS_ERR(u)) return u;
+    double d;
+    memcpy(&d, &u.as.u, sizeof d);
+    return NUM_VAL(d);
+}
+static Value n_bit_cast_u64(Interp *I, int argc, Value *argv) {
+    (void)argc;
+    if (!IS_NUMERIC(argv[0])) return lube_error(I, "bit_cast_u64() expects a Number, got %s", a_type(argv[0]));
+    double d = numeric_value(argv[0]);
+    uint64_t bits;
+    memcpy(&bits, &d, sizeof bits);
+    return UINT_VAL(IK_U64, bits);
 }
 
 static const struct {
@@ -1795,6 +1875,30 @@ static const struct {
     LUBE_BUILTIN(seed, n_seed, 1, 1, 0)
     LUBE_BUILTIN(choice, n_choice, 1, 1, 0)
     LUBE_BUILTIN(shuffle, n_shuffle, 1, 1, 0)
+    /* bitwise, wrapping, saturating, float bitcasts */
+    LUBE_BUILTIN(band, n_band, 2, 2, 0)
+    LUBE_BUILTIN(bor, n_bor, 2, 2, 0)
+    LUBE_BUILTIN(bxor, n_bxor, 2, 2, 0)
+    LUBE_BUILTIN(bnot, n_bnot, 1, 1, 0)
+    LUBE_BUILTIN(shl, n_shl, 2, 2, 0)
+    LUBE_BUILTIN(shr, n_shr, 2, 2, 0)
+    LUBE_BUILTIN(rotl, n_rotl, 2, 2, 0)
+    LUBE_BUILTIN(rotr, n_rotr, 2, 2, 0)
+    LUBE_BUILTIN(clz, n_clz, 1, 1, 0)
+    LUBE_BUILTIN(ctz, n_ctz, 1, 1, 0)
+    LUBE_BUILTIN(popcount, n_popcount, 1, 1, 0)
+    LUBE_BUILTIN(bswap, n_bswap, 1, 1, 0)
+    LUBE_BUILTIN(wrapping_add, n_wrapping_add, 2, 2, 0)
+    LUBE_BUILTIN(wrapping_sub, n_wrapping_sub, 2, 2, 0)
+    LUBE_BUILTIN(wrapping_mul, n_wrapping_mul, 2, 2, 0)
+    LUBE_BUILTIN(wrapping_neg, n_wrapping_neg, 1, 1, 0)
+    LUBE_BUILTIN(saturating_add, n_saturating_add, 2, 2, 0)
+    LUBE_BUILTIN(saturating_sub, n_saturating_sub, 2, 2, 0)
+    LUBE_BUILTIN(saturating_mul, n_saturating_mul, 2, 2, 0)
+    LUBE_BUILTIN(bit_cast_f32, n_bit_cast_f32, 1, 1, 0)
+    LUBE_BUILTIN(bit_cast_u32, n_bit_cast_u32, 1, 1, 0)
+    LUBE_BUILTIN(bit_cast_f64, n_bit_cast_f64, 1, 1, 0)
+    LUBE_BUILTIN(bit_cast_u64, n_bit_cast_u64, 1, 1, 0)
     /* misc */
     LUBE_BUILTIN(assert, n_assert, 1, 2, 0)
     LUBE_BUILTIN(hot_reload, n_hot_reload, 0, 0, 0)
@@ -1805,6 +1909,8 @@ void register_builtins(Interp *I) {
     for (size_t i = 0; BUILTINS[i].name; i++) {
         ObjNative *n = new_native(BUILTINS[i].name, BUILTINS[i].fn, BUILTINS[i].min, BUILTINS[i].max,
                                   BUILTINS[i].changes_first);
+        if (!strcmp(BUILTINS[i].name, "ends_with")) n->fast_op = 1;
+        else if (!strcmp(BUILTINS[i].name, "starts_with")) n->fast_op = 2;
         lube_define(I, BUILTINS[i].name, OBJ_VAL(n));
     }
     lube_define(I, "PI", NUM_VAL(3.14159265358979323846));

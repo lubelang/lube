@@ -411,8 +411,8 @@ static void function_params(Parser *P, FuncDecl *d) {
     expect(P, T_LPAREN, "'(' to start the parameter list");
     int cap = 0, typed = 0;
     while (!check(P, T_RPAREN)) {
-        /* `&name` changes the caller's variable; `var name` is a changeable copy */
-        unsigned char mode = match(P, T_AMP) ? PARAM_REF : match(P, T_VAR) ? PARAM_VAR : PARAM_LET;
+        /* `&name` changes the caller's variable; `mut name` is a changeable copy */
+        unsigned char mode = match(P, T_AMP) ? PARAM_REF : match(P, T_MUT) ? PARAM_VAR : PARAM_LET;
         Token *pt = expect(P, T_IDENT, "a parameter name");
         if (d->nparams == cap) {
             int old = cap;
@@ -447,6 +447,7 @@ static void function_params(Parser *P, FuncDecl *d) {
 }
 
 static FuncDecl *function_rest(Parser *P, ObjString *name, int line) {
+    enter(P);
     FuncDecl *d = new_decl(P, name, line);
     function_params(P, d);
     Token *t = peek(P);
@@ -471,12 +472,14 @@ static FuncDecl *function_rest(Parser *P, ObjString *name, int line) {
         char buf[64];
         error_at(P, peek(P), "expected '{' or '=>' after the parameter list, found %s", describe(peek(P), buf, sizeof buf));
     }
+    leave(P);
     return d;
 }
 
 /* ---------- expressions ---------- */
 
 static void argument_list(Parser *P, NodeList *args) {
+    enter(P);
     /* the '(' has been consumed */
     skip_newlines(P);
     while (!check(P, T_RPAREN)) {
@@ -495,6 +498,7 @@ static void argument_list(Parser *P, NodeList *args) {
         skip_newlines(P);
     }
     expect(P, T_RPAREN, "')' to close the argument list");
+    leave(P);
 }
 
 static Node *list_literal(Parser *P, Token *open) {
@@ -673,6 +677,12 @@ static Node *primary(Parser *P) {
         n->as.func = function_rest(P, NULL, t->line);
         return n;
     }
+    case T_UNSAFE: {
+        Node *n = new_node(N_UNSAFE, t->line);
+        n->as.unsafe_b.body = block(P);
+        n->as.unsafe_b.is_expr = 1;
+        return n;
+    }
     case T_THIS: {  /* the instance a method runs on: its hidden first parameter */
         Node *n = new_node(N_VAR, t->line);
         n->as.var.name = lube_intern(P->I, "this", 4);
@@ -767,7 +777,7 @@ static Node *power(Parser *P) {
 }
 
 static Node *unary(Parser *P) {
-    if (check(P, T_MINUS) || check(P, T_BANG)) {
+    if (check(P, T_MINUS) || check(P, T_BANG) || check(P, T_TILDE)) {
         Token *op = advance(P);
         enter(P);
         Node *operand = unary(P);
@@ -810,16 +820,43 @@ static Node *additive(Parser *P) {
     return left;
 }
 
+static Node *shift_expr(Parser *P) {
+    Node *left = additive(P);
+    while (check(P, T_SHL) || check(P, T_SHR)) {
+        Token *op = advance(P);
+        left = binary_node(op->type, left, additive(P), op->line);
+    }
+    return left;
+}
+
+static Node *bit_and_expr(Parser *P) {
+    Node *left = shift_expr(P);
+    while (check(P, T_AMP)) {
+        Token *op = advance(P);
+        left = binary_node(op->type, left, shift_expr(P), op->line);
+    }
+    return left;
+}
+
+static Node *bit_xor_expr(Parser *P) {
+    Node *left = bit_and_expr(P);
+    while (check(P, T_CARET)) {
+        Token *op = advance(P);
+        left = binary_node(op->type, left, bit_and_expr(P), op->line);
+    }
+    return left;
+}
+
 /* `a..` before ',' or ']' (x[2.., 0]): a range without an end, which is inf. */
 static int open_end(Parser *P, Token *op) { return op->type == T_DOTDOT && (check(P, T_COMMA) || check(P, T_RBRACKET)); }
 
 static Node *range_expr(Parser *P) {
-    Node *left = additive(P);
+    Node *left = bit_xor_expr(P);
     if (check(P, T_DOTDOT) || check(P, T_DOTDOTEQ)) {
         Token *op = advance(P);
         Node *n = new_node(N_RANGE, op->line);
         n->as.range.start = left;
-        n->as.range.end = open_end(P, op) ? literal(NUM_VAL(INFINITY), op->line) : additive(P);
+        n->as.range.end = open_end(P, op) ? literal(NUM_VAL(INFINITY), op->line) : bit_xor_expr(P);
         n->as.range.inclusive = op->type == T_DOTDOTEQ;
         return n;
     }
@@ -829,11 +866,13 @@ static Node *range_expr(Parser *P) {
 /* An index in brackets: an expression, or a range without a start (..3, and .. alone: 0..inf). */
 static Node *index_item(Parser *P) {
     if (!check(P, T_DOTDOT) && !check(P, T_DOTDOTEQ)) return expression(P);
+    enter(P);
     Token *op = advance(P);
     Node *n = new_node(N_RANGE, op->line);
     n->as.range.start = literal(NUM_VAL(0), op->line);
-    n->as.range.end = open_end(P, op) ? literal(NUM_VAL(INFINITY), op->line) : additive(P);
+    n->as.range.end = open_end(P, op) ? literal(NUM_VAL(INFINITY), op->line) : bit_xor_expr(P);
     n->as.range.inclusive = op->type == T_DOTDOTEQ;
+    leave(P);
     return n;
 }
 
@@ -937,7 +976,7 @@ static Node *assignment(Parser *P) {
     Node *left = pipe_expr(P);
     TokenType t = peek(P)->type;
     if (t == T_ASSIGN || t == T_PLUS_EQ || t == T_MINUS_EQ || t == T_STAR_EQ || t == T_SLASH_EQ ||
-        t == T_PERCENT_EQ) {
+        t == T_PERCENT_EQ || t == T_AMP_EQ || t == T_CARET_EQ || t == T_SHL_EQ || t == T_SHR_EQ) {
         Token *op = advance(P);
         if (!is_place(left))  /* the whole chain must start at a variable: not f()[0] or [1][0] */
             error_at(P, op, "can only assign to a variable, an index like a[i], or a field like a.b");
@@ -976,22 +1015,22 @@ static Node *block(Parser *P) {
     return b;
 }
 
-/* let name = value   (can never change)
- * var name = value   (can be reassigned and changed in place) */
+/* imut name = value  (can never change)
+ * mut name = value   (can be reassigned and changed in place) */
 static Node *let_statement(Parser *P) {
     Token *kw = advance(P);
-    int is_var = kw->type == T_VAR;
-    Token *name = expect(P, T_IDENT, is_var ? "a variable name after 'var'" : "a name after 'let'");
+    int is_var = kw->type == T_MUT;
+    Token *name = expect(P, T_IDENT, is_var ? "a variable name after 'mut'" : "a name after 'imut'");
     Node *n = new_node(N_LET, kw->line);
     n->as.let.var.name = name_of(P, name);
     n->as.let.is_var = is_var;
     if (match(P, T_ASSIGN)) {
         n->as.let.value = expression(P);
-        /* `let f = fn(...)` names the function f, so it can call itself */
+        /* `imut f = fn(...)` names the function f, so it can call itself */
         if (n->as.let.value->kind == N_FUNC && !n->as.let.value->as.func->name)
             n->as.let.value->as.func->name = n->as.let.var.name;
     } else {  /* there is no nil to start from */
-        error_at(P, peek(P), "'%s %s' needs a starting value (Lube has no nil)", is_var ? "var" : "let",
+        error_at(P, peek(P), "'%s %s' needs a starting value (Lube has no nil)", is_var ? "mut" : "imut",
                  n->as.let.var.name->chars);
     }
     end_statement(P);
@@ -1019,9 +1058,10 @@ static Node *fn_statement(Parser *P) {
 static Node *on_statement(Parser *P) {
     Token *kw = advance(P);
     Node *n = new_node(N_ON, kw->line);
-    StrBuf label;  /* the block's name in tracebacks: "on score, lives" */
-    sb_init(&label);
-    sb_puts(&label, "on ");
+    if (pending.nbufs == 64) error_at(P, kw, "code is nested too deeply");  /* LCOV_EXCL_LINE */
+    StrBuf *label = &pending.bufs[pending.nbufs++];  /* freed by parse_program on longjmp */
+    sb_init(label);
+    sb_puts(label, "on ");
     int cap = 0;
     do {
         Token *t = check(P, T_THIS) ? advance(P) : expect(P, T_IDENT, "a variable name after 'on'");
@@ -1033,8 +1073,8 @@ static Node *on_statement(Parser *P) {
         OnItem *it = &n->as.on.items[n->as.on.count++];
         memset(it, 0, sizeof *it);
         it->name = name_of(P, t);
-        if (n->as.on.count > 1) sb_puts(&label, ", ");
-        sb_putn(&label, t->start, (size_t)t->length);
+        if (n->as.on.count > 1) sb_puts(label, ", ");
+        sb_putn(label, t->start, (size_t)t->length);
         int pcap = 0;
         while (match(P, T_DOT)) {  /* on this.hp: a field */
             Token *f = expect(P, T_IDENT, "a field name after '.'");
@@ -1044,12 +1084,12 @@ static Node *on_statement(Parser *P) {
                 it->path = arena_grow(tree, it->path, sizeof(ObjString *) * (size_t)old, sizeof(ObjString *) * (size_t)pcap);
             }
             it->path[it->npath++] = name_of(P, f);
-            sb_putc(&label, '.');
-            sb_putn(&label, f->start, (size_t)f->length);
+            sb_putc(label, '.');
+            sb_putn(label, f->start, (size_t)f->length);
         }
     } while (match(P, T_COMMA));
-    FuncDecl *d = new_decl(P, lube_intern(P->I, label.data, label.len), kw->line);
-    sb_free(&label);
+    FuncDecl *d = new_decl(P, lube_intern(P->I, label->data, label->len), kw->line);
+    sb_free(&pending.bufs[--pending.nbufs]);
     if (check(P, T_LPAREN)) {
         if (n->as.on.count > 1)
             error_at(P, peek(P), "an 'on' block for several variables has no (old, new): read the variables in the block");
@@ -1124,9 +1164,9 @@ static Node *class_statement(Parser *P) {
         if (match(P, T_RBRACE)) break;
         Token *t = peek(P);
         if (t->type == T_EOF) error_at(P, t, "missing '}' to close the class opened on line %d", open->line);
-        if (t->type == T_VAR) {
+        if (t->type == T_MUT) {
             advance(P);
-            Token *field = expect(P, T_IDENT, "a field name after 'var'");
+            Token *field = expect(P, T_IDENT, "a field name after 'mut'");
             Node *f = new_node(N_LET, field->line);
             f->as.let.var.name = name_of(P, field);
             f->as.let.is_var = 1;
@@ -1153,7 +1193,7 @@ static Node *class_statement(Parser *P) {
             if (f->as.func->is_arrow) end_statement(P);
         } else {
             char buf[64];
-            error_at(P, t, "expected 'var', 'fn' or 'constructor' in the class body but found %s",
+            error_at(P, t, "expected 'mut', 'fn' or 'constructor' in the class body but found %s",
                      describe(t, buf, sizeof buf));
         }
     }
@@ -1218,10 +1258,11 @@ static Node *try_statement(Parser *P) {
 
 /* a.b.c: a package name (the words joined by dots, interned). */
 static ObjString *dotted_name(Parser *P, const char *what, int allow_star, int *star) {
-    StrBuf sb;
-    sb_init(&sb);
+    if (pending.nbufs == 64) error_at(P, peek(P), "code is nested too deeply");  /* LCOV_EXCL_LINE */
+    StrBuf *sb = &pending.bufs[pending.nbufs++];  /* freed by parse_program on longjmp */
+    sb_init(sb);
     Token *t = expect(P, T_IDENT, what);
-    sb_putn(&sb, t->start, (size_t)t->length);
+    sb_putn(sb, t->start, (size_t)t->length);
     while (check(P, T_DOT)) {
         advance(P);
         if (allow_star && check(P, T_STAR)) {
@@ -1230,11 +1271,11 @@ static ObjString *dotted_name(Parser *P, const char *what, int allow_star, int *
             break;
         }
         t = expect(P, T_IDENT, "a name after '.'");
-        sb_putc(&sb, '.');
-        sb_putn(&sb, t->start, (size_t)t->length);
+        sb_putc(sb, '.');
+        sb_putn(sb, t->start, (size_t)t->length);
     }
-    ObjString *s = lube_intern(P->I, sb.data, sb.len);
-    sb_free(&sb);
+    ObjString *s = lube_intern(P->I, sb->data, sb->len);
+    sb_free(&pending.bufs[--pending.nbufs]);
     return s;
 }
 
@@ -1268,8 +1309,8 @@ static Node *statement(Parser *P) {
     Token *t = peek(P);
     Node *n;
     switch (t->type) {
-    case T_LET:
-    case T_VAR:
+    case T_IMUT:
+    case T_MUT:
         return let_statement(P);
     case T_FN:
         if (peek_at(P, 1)->type == T_IDENT) return fn_statement(P);
@@ -1293,6 +1334,12 @@ static Node *statement(Parser *P) {
         return on_statement(P);
     case T_LBRACE:
         return block(P);
+    case T_UNSAFE:
+        advance(P);
+        n = new_node(N_UNSAFE, t->line);
+        n->as.unsafe_b.body = block(P);
+        n->as.unsafe_b.is_expr = 0;
+        return n;
     case T_RETURN:
         advance(P);
         n = new_node(N_RETURN, t->line);

@@ -23,11 +23,17 @@ int lube_plugin_init_nn(struct LubePlugin *plugin, const struct LubeAPI *api);
 int lube_plugin_init_learn(struct LubePlugin *plugin, const struct LubeAPI *api);
 int lube_plugin_init_llm(struct LubePlugin *plugin, const struct LubeAPI *api);
 int lube_plugin_init_web(struct LubePlugin *plugin, const struct LubeAPI *api);
+int lube_plugin_init_mem(struct LubePlugin *plugin, const struct LubeAPI *api);
+int lube_plugin_init_ffi(struct LubePlugin *plugin, const struct LubeAPI *api);
+int lube_plugin_init_sys(struct LubePlugin *plugin, const struct LubeAPI *api);
+int lube_plugin_init_sync(struct LubePlugin *plugin, const struct LubeAPI *api);
 const LubeStaticPlugin lube_static_plugins[] = {
     {"fs", lube_plugin_init_fs}, {"net", lube_plugin_init_net}, {"audio", lube_plugin_init_audio}, {"gfx", lube_plugin_init_gfx},
     {"array", lube_plugin_init_array}, {"math", lube_plugin_init_math}, {"cmath", lube_plugin_init_cmath},
     {"random", lube_plugin_init_random}, {"statistics", lube_plugin_init_statistics}, {"nn", lube_plugin_init_nn},
     {"learn", lube_plugin_init_learn}, {"llm", lube_plugin_init_llm}, {"web", lube_plugin_init_web},
+    {"mem", lube_plugin_init_mem}, {"ffi", lube_plugin_init_ffi}, {"sys", lube_plugin_init_sys},
+    {"sync", lube_plugin_init_sync},
     {NULL, NULL}};
 #else
 const LubeStaticPlugin lube_static_plugins[] = {{NULL, NULL}};

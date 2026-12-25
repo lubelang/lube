@@ -1,7 +1,7 @@
 // Run under the debugger by tests/cli.sh, where every instruction goes the long way (one at a time, for the
 // debugger to look before each): what the fast loop otherwise does itself.
 class Counter {
-  var n = 0
+  mut n = 0
   fn bump() { this.n += 1 }
 }
 fn twice(x) => x * 2
@@ -13,30 +13,58 @@ fn tries(f) {
   try { f() } catch e { print("error:", e) }
 }
 
-var c = Counter()
+mut c = Counter()
 c.bump()
 c.bump()
 print("counter", c.n)
-let m = {a: 1, b: "two"}
+imut m = {a: 1, b: "two"}
 print("map", m, m["a"], m.b)
 print("not", not true, not 0)
 print("and/or", true and false, false or "x", 0 and 1)
-var s = "a"
+mut s = "a"
 s += "b"
 s += "c"
 print("joined", s)
-var xs = [3, 1, 2]
-let ys = xs
+mut xs = [3, 1, 2]
+imut ys = xs
 xs.push(4)
 push(&xs, 5)
 xs.push(6)
 print("lists", xs, ys, xs[1], xs[-1], "abc"[1])
-var i = 1
-let key = "b"
+mut i = 1
+imut key = "b"
 print("index2", xs[i], ys[0], m[key])
+mut total = 10
+mut obj = {a: 1}
+mut bytes = Bytes()
+mut names = str["a"]
+total += i
+total = total + i * 2
+total -= 3
+xs[0] = total
+obj.a += total
+for k in 0..2 { bytes.push(65 + k) }
+for k in 0..2 { names.push("n{k}") }
+fn name_it(v) { names.push(v) }  // (the same instruction, whatever v is)
+name_it("c")
+name_it("d")
+tries(fn() => name_it(5))
+if i < total { print("globals", total, i + 1, s + key, xs[0], obj.a, bytes, names) }
+for k in 0..3 { c.bump() }
+print("worked out", xs[i + 1], m["" + key], [m][0].b, [c][0].n)
+mut pushed = []
+for k in 0..3 { pushed.push(total + k) }
+fn local_push() {
+  mut l = []
+  for k in 0..3 { l.push(total) }
+  return l
+}
+print("pushed", pushed, local_push())
+print("classes", Counter.n, Counter == Counter, [Counter][0].n + i)
+xs[0] = 3
 for k in 0..3 { print("range", k) }
 for k in range(0, 10, 4) { print("stepped", k) }
-let r = 2..=4
+imut r = 2..=4
 for k in r { print("range object", k) }
 for x in ys { print("item", x) }
 for key, v in m { print("entry", key, v) }
@@ -48,42 +76,52 @@ tries(fn() => 1 + "a")
 tries(fn() => s.nope)
 tries(fn() { throw "thrown" })
 tries(fn() {
-  var n = 5
+  mut n = 5
   n.push(1)
 })
 
 // the same in a function, on its locals
 import math
 fn on_locals(r) {
-  var k = Counter()
+  mut k = Counter()
   k.bump()
-  var t = "a"
+  mut t = "a"
   t += "b"
-  var a = [1]
-  let b = a
+  mut a = [1]
+  imut b = a
   a.push(2)
-  var roots = 0
+  mut roots = 0
   for i in 0..3 { roots += math.sqrt(16) }
-  var through = 0
+  mut through = 0
   for v in r { through += v }
   for p, v in r { through += p * v }
-  var listed = []
+  mut listed = []
   for p, q in b { listed.push(p + q) }
   for q in a { listed.push(q) }
   return [k.n, t, a, b, roots, through, listed]
 }
 fn add_one(&xs) => xs.push(1)
-var more = [0]
+mut more = [0]
 add_one(&more)
 print("locals", on_locals(2..=4), more)
 
 // a component: its frame back on the stack for each block of it that runs
 fn Tally() component {
-  var n = 0
+  mut n = 0
   fn add(k) { n += k }
   return n
 }
-let tally = Tally()
+imut tally = Tally()
 tally.add(2)
 print("component", tally.view())
+
+// a global with an `on` block watching it
+mut watched = 1
+on watched (old, new) { print("watched", old, "->", new) }
+watched += 1
+watched = total
+watched += i * 2
+obj.a = watched
+imut was = (watched = 20)
+print("a value", was, watched = 20, watched += 1)
 print("done")

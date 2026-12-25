@@ -154,11 +154,18 @@ FN(f_make_blobs) {
         return err;
     }
     int64_t n = (int64_t)ns;
-    double *centers = (double *)alloc(sizeof(double) * (size_t)(k * d)), *x, *y = (double *)alloc(sizeof(double) * (size_t)n);
+    double *x;
+    LubeValue xv = new_f64(vm, n, d, &x);
+    if (!x) {
+        free(rng);
+        free(stds);
+        data_free(&given);
+        return xv;
+    }
+    double *centers = (double *)alloc(sizeof(double) * (size_t)(k * d)), *y = (double *)alloc(sizeof(double) * (size_t)n);
     if (given.v) memcpy(centers, given.v, sizeof(double) * (size_t)(k * d));
     else mt_fill(rng, centers, k * d, 0, lo, hi);
     data_free(&given);
-    LubeValue xv = new_f64(vm, n, d, &x);
     for (int64_t c = 0, at = 0; c < k; c++) {
         int64_t count = n / k + (c < n % k);
         mt_fill(rng, x + at * d, count * d, 1, 0, 1);
@@ -229,8 +236,27 @@ FN(f_make_regression) {
         !sample_opts(vm, "make_regression", opts, 100, &ns, &shuffle, &rng, &err))
         return err;
     int64_t n = (int64_t)ns, d = (int64_t)nf, t = (int64_t)nt, inf = ni < nf ? (int64_t)ni : d;
-    double *x, *y, *gt = (double *)alloc(sizeof(double) * (size_t)(d * t)), *yy = (double *)alloc(sizeof(double) * (size_t)(n * t));
+    double *x, *y;
     LubeValue xv = new_f64(vm, n, d, &x);
+    if (!x) {
+        free(rng);
+        return xv;
+    }
+    LubeValue yv = new_f64(vm, n, t > 1 ? t : -1, &y);
+    if (!y) {
+        lube->release(xv);
+        free(rng);
+        return yv;
+    }
+    double *c = NULL;
+    LubeValue cv = want_coef ? new_f64(vm, d, t > 1 ? t : -1, &c) : lube->nothing();
+    if (want_coef && !c) {  /* LCOV_EXCL_START: out of memory */
+        lube->release(xv);
+        lube->release(yv);
+        free(rng);
+        return cv;
+    }  /* LCOV_EXCL_STOP */
+    double *gt = (double *)alloc(sizeof(double) * (size_t)(d * t)), *yy = (double *)alloc(sizeof(double) * (size_t)(n * t));
     mt_fill(rng, x, n * d, 1, 0, 1);
     mt_fill(rng, gt, inf * t, 0, 0, 100);
     for (int64_t i = 0; i < n; i++)
@@ -261,13 +287,8 @@ FN(f_make_regression) {
         free(perm);
         free(row);
     }
-    LubeValue yv = new_f64(vm, n, t > 1 ? t : -1, &y), cv = lube->nothing();
     memcpy(y, yy, sizeof(double) * (size_t)(n * t));
-    if (want_coef) {
-        double *c;
-        cv = new_f64(vm, d, t > 1 ? t : -1, &c);
-        memcpy(c, gt, sizeof(double) * (size_t)(d * t));
-    }
+    if (want_coef) memcpy(c, gt, sizeof(double) * (size_t)(d * t));
     free(rng);
     free(gt);
     free(yy);
@@ -301,10 +322,15 @@ FN(f_make_classification) {
                                             : "make_classification(): n_classes * n_clusters_per_class must be at most 2^n_informative");
     }
     int64_t n = (int64_t)ns, d = (int64_t)nf, inf = (int64_t)ni, red = (int64_t)nr, k = (int64_t)nc, clusters = (int64_t)(nc * ncl);
-    double *x, *y = (double *)alloc(sizeof(double) * (size_t)n), *a = (double *)alloc(sizeof(double) * (size_t)(inf * (inf > red ? inf : red)));
+    double *x;
+    LubeValue xv = new_f64(vm, n, d, &x);
+    if (!x) {
+        free(rng);
+        return xv;
+    }
+    double *y = (double *)alloc(sizeof(double) * (size_t)n), *a = (double *)alloc(sizeof(double) * (size_t)(inf * (inf > red ? inf : red)));
     double *row = (double *)alloc(sizeof(double) * (size_t)inf);
     int64_t *corner = (int64_t *)alloc(sizeof(int64_t) * (size_t)clusters);
-    LubeValue xv = new_f64(vm, n, d, &x);
     for (int64_t c = 0; c < clusters; c++) {  /* different corners, at random */
         int fresh;
         do {

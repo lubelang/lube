@@ -218,7 +218,7 @@ true true true true 1 0
 9007199254740991 4503599627370497 0 -2 3
 63 [[[], []], [[], []]] 6.5 6 2 4
 [[1], "x", [[1]], 1, true] [7] text true 42 [9]
-'t' is a Number, so it cannot hold a str: a var keeps the type it starts with
+'t' is a Number, so it cannot hold a str: a mut keeps the type it starts with
 len() expects a str, List, Object, Range or Bytes as argument 1, got Number
 division by zero
 nothing_back() does not return a value, so there is nothing to use here
@@ -230,7 +230,7 @@ list index must be a whole number, got 1.5
 can only repeat by a whole, non-negative number
 can only repeat by a whole, non-negative number
 1 2 3 4 2 7
-'xs' is a List, so it cannot hold a Number[]: a var keeps the type it starts with
+'xs' is a List, so it cannot hold a Number[]: a mut keeps the type it starts with
 list index must be a Number, not a Bool
 unsupported operand types for '+': Bool and Number
 unsupported operand types for '*': List and Bool
@@ -259,10 +259,11 @@ modulo by zero
 no_return() must return a Number, but it ended without returning a value
 parameter 'n' of fib() is a Number, so it cannot take a str
 stack overflow: too much recursion
+7
 300
 [exit 0]
 --- native: the program built
-native: fib, sum_mod, mixed, ops, compare, flags, sums, past_2_53, rounded, tree, nodes, sum_all, corner, depth, flags_on, pair, first, same, negated, boxed_back, nothing_back, deep_fail, constants, maths, nothing, halves, neg, calls, is_even, evens, by_fraction, sieve, lists, bad_index, bad_repeat, many, step, total_x, push_one, moved, local_copy, by_number, halve, then_fails, zero_div, zero_mod, deep, no_return, big, neg_zero, untyped, returns_any, calls_untyped, has_list, statement, record_passed, passes, bool_add, the loop on line 400
+native: fib, sum_mod, mixed, ops, compare, flags, sums, past_2_53, rounded, tree, nodes, sum_all, corner, depth, flags_on, pair, first, same, negated, boxed_back, nothing_back, deep_fail, constants, maths, nothing, halves, neg, calls, is_even, evens, by_fraction, sieve, lists, bad_index, bad_repeat, many, step, total_x, push_one, moved, local_copy, by_number, halve, then_fails, zero_div, zero_mod, deep, no_return, big, neg_zero, untyped, returns_any, calls_untyped, has_list, statement, record_passed, passes, bool_add, jmp_callee, jmp_call_direct, the loop on line 400
 not native: with_text (line 67), uses_list (line 267), sets_global (line 274), inner_fn (line 282), num_cond (line 286), while_num (line 290), for_call (line 295), with_try (line 299), negate_bool (line 305), bool_row (line 307), bad_field (line 308), many_fields (line 312), makes_closure (line 314), list_leaves (line 320), empty_list (line 323), mixed_list (line 327), list_retyped (line 337), index_bool (line 342), push_bool (line 346), text_list (line 350), bool_list_add (line 355), repeat_bool (line 359), index_number (line 362), push_value (line 365), contains (line 367)
 built TMP/native_app: 1 file, N bytes
 6765 2997 18.5 23.5 59.66666666666667 58.5 35.33333333333333
@@ -273,7 +274,7 @@ true true true true 1 0
 9007199254740991 4503599627370497 0 -2 3
 63 [[[], []], [[], []]] 6.5 6 2 4
 [[1], "x", [[1]], 1, true] [7] text true 42 [9]
-'t' is a Number, so it cannot hold a str: a var keeps the type it starts with
+'t' is a Number, so it cannot hold a str: a mut keeps the type it starts with
 len() expects a str, List, Object, Range or Bytes as argument 1, got Number
 division by zero
 nothing_back() does not return a value, so there is nothing to use here
@@ -285,7 +286,7 @@ list index must be a whole number, got 1.5
 can only repeat by a whole, non-negative number
 can only repeat by a whole, non-negative number
 1 2 3 4 2 7
-'xs' is a List, so it cannot hold a Number[]: a var keeps the type it starts with
+'xs' is a List, so it cannot hold a Number[]: a mut keeps the type it starts with
 list index must be a Number, not a Bool
 unsupported operand types for '+': Bool and Number
 unsupported operand types for '*': List and Bool
@@ -314,6 +315,7 @@ modulo by zero
 no_return() must return a Number, but it ended without returning a value
 parameter 'n' of fib() is a Number, so it cannot take a str
 stack overflow: too much recursion
+7
 300
 [exit 0]
 --- native: a limit on items, as a script
@@ -325,7 +327,7 @@ true true true true 1 0
 9007199254740991 4503599627370497 0 -2 3
 63 [[[], []], [[], []]] 6.5 6 2 4
 [[1], "x", [[1]], 1, true] [7] text true 42 [9]
-'t' is a Number, so it cannot hold a str: a var keeps the type it starts with
+'t' is a Number, so it cannot hold a str: a mut keeps the type it starts with
 len() expects a str, List, Object, Range or Bytes as argument 1, got Number
 division by zero
 nothing_back() does not return a value, so there is nothing to use here
@@ -337,7 +339,7 @@ list index must be a whole number, got 1.5
 can only repeat by a whole, non-negative number
 can only repeat by a whole, non-negative number
 1 2 3 4 2 7
-'xs' is a List, so it cannot hold a Number[]: a var keeps the type it starts with
+'xs' is a List, so it cannot hold a Number[]: a mut keeps the type it starts with
 list index must be a Number, not a Bool
 unsupported operand types for '+': Bool and Number
 unsupported operand types for '*': List and Bool
@@ -366,6 +368,7 @@ modulo by zero
 no_return() must return a Number, but it ended without returning a value
 parameter 'n' of fib() is a Number, so it cannot take a str
 stack overflow: too much recursion
+7
 lube: out of memory
 [exit 70]
 --- native: a limit on items, built
@@ -377,7 +380,7 @@ true true true true 1 0
 9007199254740991 4503599627370497 0 -2 3
 63 [[[], []], [[], []]] 6.5 6 2 4
 [[1], "x", [[1]], 1, true] [7] text true 42 [9]
-'t' is a Number, so it cannot hold a str: a var keeps the type it starts with
+'t' is a Number, so it cannot hold a str: a mut keeps the type it starts with
 len() expects a str, List, Object, Range or Bytes as argument 1, got Number
 division by zero
 nothing_back() does not return a value, so there is nothing to use here
@@ -389,7 +392,7 @@ list index must be a whole number, got 1.5
 can only repeat by a whole, non-negative number
 can only repeat by a whole, non-negative number
 1 2 3 4 2 7
-'xs' is a List, so it cannot hold a Number[]: a var keeps the type it starts with
+'xs' is a List, so it cannot hold a Number[]: a mut keeps the type it starts with
 list index must be a Number, not a Bool
 unsupported operand types for '+': Bool and Number
 unsupported operand types for '*': List and Bool
@@ -418,6 +421,7 @@ modulo by zero
 no_return() must return a Number, but it ended without returning a value
 parameter 'n' of fib() is a Number, so it cannot take a str
 stack overflow: too much recursion
+7
 lube: out of memory
 [exit 70]
 --- small: only the parts of Lube it uses, built
@@ -483,12 +487,12 @@ Point {x: 6, y: 0, label: "p"} [Point {x: 4, y: 0, label: "p"}, Point {x: 8, y: 
 6
 Body {x: 1, v: -1, name: "body"} 1 false body
 4 true false
-cannot change 'this' here: the method was called on something that cannot change (a let, or a value that is not in a variable)
+cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
 1
 Moon {x: 3, v: 1, name: "body"} 100 true
 [Body {x: -0.5, v: -1, name: "body"}, Body {x: 7.5, v: 5, name: "body"}, Body {x: 1.5, v: 1, name: "body"}] Body {x: 13, v: 4, name: "body"} 12.5
 Object has no method 'mass'
-cannot change 'this' here: the method was called on something that cannot change (a let, or a value that is not in a variable)
+cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
 2
 1 -0.5 0.5 0
 turn 0
@@ -511,12 +515,12 @@ Point {x: 6, y: 0, label: "p"} [Point {x: 4, y: 0, label: "p"}, Point {x: 8, y: 
 6
 Body {x: 1, v: -1, name: "body"} 1 false body
 4 true false
-cannot change 'this' here: the method was called on something that cannot change (a let, or a value that is not in a variable)
+cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
 1
 Moon {x: 3, v: 1, name: "body"} 100 true
 [Body {x: -0.5, v: -1, name: "body"}, Body {x: 7.5, v: 5, name: "body"}, Body {x: 1.5, v: 1, name: "body"}] Body {x: 13, v: 4, name: "body"} 12.5
 Object has no method 'mass'
-cannot change 'this' here: the method was called on something that cannot change (a let, or a value that is not in a variable)
+cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
 2
 1 -0.5 0.5 0
 turn 0
@@ -614,7 +618,7 @@ TMP/pkgs/broken/bad.lube:3:1: syntax error: expected an expression but found end
 [exit 65]
 --- a package that fails as it loads
 TMP/pkgs/boomy/b.lube:3: error: division by zero
-    3 | let x = 1 / 0
+    3 | imut x = 1 / 0
 traceback (innermost call first):
   at <package> (TMP/pkgs/boomy/b.lube:3)
   at <script> (<eval>:1)
@@ -689,7 +693,7 @@ factor = 2
 (lube) =>#0 total (tests/cli/debug_app.lube:13)
   #1 <script> (tests/cli/debug_app.lube:27)
 (lube)    at <script> (tests/cli/debug_app.lube:27)
-   27 | let t = total(items)
+   27 | imut t = total(items)
 (lube) (lube) there is no frame 9 (bt lists them)
 (lube)    at total (tests/cli/debug_app.lube:13)
    13 |     sum += item.price
@@ -697,14 +701,14 @@ factor = 2
 (lube)      8 |   }
      9 | }
     10 | fn total(items: List): Number {
-    11 |   var sum = 0
+    11 |   mut sum = 0
     12 |   for item in items {
 =>  13 |     sum += item.price
     14 |   }
     15 |   return sum
     16 | }
     17 | fn shadow(): Number {
-    18 |   let x = 1
+    18 |   imut x = 1
 (lube)    at total (tests/cli/debug_app.lube:12)
    12 |   for item in items {
 (lube) breakpoint 1
@@ -717,16 +721,16 @@ factor = 2
 (lube) logpoint 2: undefined variable 'i'
 breakpoint 3
    at <script> (tests/cli/debug_app.lube:28)
-   28 | let scaled = items.map(fn(i) => i.price * factor)
+   28 | imut scaled = items.map(fn(i) => i.price * factor)
 (lube) mapping pen
    at <lambda> (tests/cli/debug_app.lube:28)
-   28 | let scaled = items.map(fn(i) => i.price * factor)
+   28 | imut scaled = items.map(fn(i) => i.price * factor)
 (lube) i = Item {name: "pen", price: 2}
 (lube) mapping book
 mapping ink
 logpoint 2: undefined variable 'i'
    at <script> (tests/cli/debug_app.lube:28)
-   28 | let scaled = items.map(fn(i) => i.price * factor)
+   28 | imut scaled = items.map(fn(i) => i.price * factor)
 (lube) breakpoint 4 at tests/cli/debug_app.lube:22
 (lube) breakpoint 4
    at shadow (tests/cli/debug_app.lube:22)
@@ -734,7 +738,7 @@ logpoint 2: undefined variable 'i'
 (lube) add = <fn add>
 x = 2
 (lube)    at add (tests/cli/debug_app.lube:19)
-   19 |   let add = fn(y) => x + y
+   19 |   imut add = fn(y) => x + y
 (lube) y = 2
 x = 1
 (lube) unknown command 'what' (h lists them)
@@ -800,7 +804,7 @@ Lube debugger: h lists the commands (Ctrl-C pauses the program)
    at <script> (TMP/uses_shapes.lube:1)
     1 | import shapes.Point
 (lube)    at <script> (TMP/uses_shapes.lube:2)
-    2 | let p = Point(1, 2)
+    2 | imut p = Point(1, 2)
 (lube) Point {x: 3, y: 4}
 (lube) error: undefined variable 'p'
 (lube) Point {x: 1, y: 2}
@@ -866,6 +870,11 @@ and/or false x 1
 joined abc
 lists [3, 1, 2, 4, 5, 6] [3, 1, 2] 1 6 b
 index2 1 3 two
+error: this str[] can only hold str values, not a Number
+globals 10 2 abcb 10 11 Bytes(41 42) ["a", "n0", "n1", "c", "d"]
+worked out 2 two two 5
+pushed [10, 11, 12] [10, 10, 10]
+classes 0 true 1
 range 0
 range 1
 range 2
@@ -889,6 +898,12 @@ error: thrown
 error: push() expects a List as argument 1, got Number
 locals [1, "ab", [1, 2], [1], 12, 20, [1, 1, 2]] [0, 1]
 component 2
+watched 1 -> 2
+watched 2 -> 10
+watched 10 -> 12
+watched 12 -> 20
+watched 20 -> 21
+a value 20 20 21
 done
 [exit 0]
 --- debugger without a file
@@ -946,7 +961,7 @@ game.lube:1: error: Animal cannot extend Player: Player already extends Animal
 lube: game.lube reloaded only up to the error above
 [] <class Animal>
 game.lube:2: error: undefined variable 'undefined_thing'
-    2 | var later = undefined_thing
+    2 | mut later = undefined_thing
 lube: game.lube reloaded only up to the error above
 []
 division by zero
@@ -986,7 +1001,7 @@ Lube 0.1.0  (type exit() or press Ctrl-D to quit)
 >>> "text"
 >>> printed
 >>> ... [1, 2]
->>> <repl>:1: error: cannot change 'x': it was declared with let (use var for a variable that changes)
+>>> <repl>:1: error: cannot change 'x': it was declared with imut (use mut for a variable that changes)
     1 | x = 5
 >>> <repl>:1: error: undefined variable 'undefined_thing'
     1 | undefined_thing
@@ -1044,8 +1059,8 @@ traceback (innermost call first):
   at <module> (TMP/mods/fails.lube:3)
   at <script> (TMP/mods/main4.lube:1)
 [exit 70]
---- on a let from an import
-TMP/mods/main5.lube:2: error: this 'on' block would never run: cannot change 'LIMIT': it was declared with let (use var for a variable that changes)
+--- on an imut from an import
+TMP/mods/main5.lube:2: error: this 'on' block would never run: cannot change 'LIMIT': it was declared with imut (use mut for a variable that changes)
     2 | on LIMIT { print(LIMIT) }
 [exit 70]
 --- a fn an import replaces
@@ -1255,7 +1270,7 @@ a kept text that is longer a kept text that is longer a kept text that is longer
 é é ["m", 1, true] ["abcdefghij", 10, true] ["abcdefghijk", 11, true] ["", 0, true]
 [exit 0]
 --- plugin: made for a later Lube
-lube: plugin 'old' needs a newer Lube (it was made for plugin API 4; this Lube has 3)
+lube: plugin 'old' needs a newer Lube (it was made for plugin API 5; this Lube has 4)
 <eval>:1: error: cannot load plugin old (see above)
     1 | import old
 [exit 65]
@@ -1323,6 +1338,8 @@ twice(21): status 0, 42
 len("hello"): status 0, 5
 len(): status 1
 error: len() takes 1 argument but got 0
+len(argc=-1): status 1
+error: lube_call: negative argument count (-1)
 twice(21), the result dropped: status 0
 status 1: error: lube_call: there is no global 'nothing_here'
 status 1: error: lube_call: a Number is not a function
@@ -1340,9 +1357,9 @@ true true
 calls counted in C: 5
 -- errors
 status 1
-bad_syntax:2:18: syntax error: expected an expression but found end of file
-    2 | let broken = (1 +
-      |                  ^
+bad_syntax:2:19: syntax error: expected an expression but found end of file
+    2 | imut broken = (1 +
+      |                   ^
 status 1
 bad_run:1: error: unsupported operand types for '/': Number and List
     1 | fn inner() { return 1 / [] }
@@ -1399,7 +1416,7 @@ List of 3: 1.5 -2 1 Bool
 1 text 2 3
 -- errors
 lube::Error: broken:1: error: unsupported operand types for '/': Number and List
-    1 | let x = 1 / [1]
+    1 | imut x = 1 / [1]
 lube::Error: error: greet() is missing argument 'who'
 -- exit
 ran to its end: 0, exit code 5
@@ -1528,42 +1545,42 @@ error: parameter 's' of length() is a Sound, so it cannot take a Voice
 none true
 [exit 0]
 --- hex literal without digits
-program:1:9: syntax error: hexadecimal literal needs digits after '0x'
-    1 | let x = 0x
-      |         ^
+program:1:10: syntax error: hexadecimal literal needs digits after '0x'
+    1 | imut x = 0x
+      |          ^
 [exit 65]
 --- number literal too long
-program:1:9: syntax error: number literal is too long
-    1 | let x = 1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
-      |         ^
+program:1:10: syntax error: number literal is too long
+    1 | imut x = 1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
+      |          ^
 [exit 65]
 --- letter inside a number
-program:1:10: syntax error: unexpected character 'a' in number
-    1 | let x = 3abc
-      |          ^
+program:1:11: syntax error: unexpected character 'a' in number
+    1 | imut x = 3abc
+      |           ^
 [exit 65]
 --- line continuation
 3
 [exit 0]
 --- stray backslash
-program:1:11: syntax error: unexpected '\' (a line continuation must end the line)
-    1 | let x = 1 \ 2
-      |           ^
+program:1:12: syntax error: unexpected '\' (a line continuation must end the line)
+    1 | imut x = 1 \ 2
+      |            ^
 [exit 65]
 --- unterminated string
-program:1:9: syntax error: unterminated string
-    1 | let s = "abc
-      |         ^
+program:1:10: syntax error: unterminated string
+    1 | imut s = "abc
+      |          ^
 [exit 65]
 --- unterminated interpolation
-program:1:9: syntax error: unterminated string (an unclosed '{' starts an interpolation; write \{ for a literal brace)
-    1 | let s = "a {b
-      |         ^
+program:1:10: syntax error: unterminated string (an unclosed '{' starts an interpolation; write \{ for a literal brace)
+    1 | imut s = "a {b
+      |          ^
 [exit 65]
 --- unterminated single-quoted string
-program:1:9: syntax error: unterminated string
-    1 | let s = 'abc
-      |         ^
+program:1:10: syntax error: unterminated string
+    1 | imut s = 'abc
+      |          ^
 [exit 65]
 --- strings nested too deeply
 program:1:7: syntax error: strings are nested too deeply inside interpolations
@@ -1571,29 +1588,29 @@ program:1:7: syntax error: strings are nested too deeply inside interpolations
       |       ^
 [exit 65]
 --- brackets nested too deeply
-program:1:265: syntax error: brackets are nested too deeply
-    1 | let x = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
-      |                                                                                                                                                                                                                                                                         ^
+program:1:266: syntax error: brackets are nested too deeply
+    1 | imut x = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+      |                                                                                                                                                                                                                                                                          ^
 [exit 65]
 --- the old pipe operator
-program:1:16: syntax error: the pipe operator is '|', not '|>': write x | f(y)
-    1 | let x = [1, 2] |> len
-      |                ^
+program:1:17: syntax error: the pipe operator is '|', not '|>': write x | f(y)
+    1 | imut x = [1, 2] |> len
+      |                 ^
 [exit 65]
 --- control character
-program:1:9: syntax error: unexpected control character (byte 0x01)
-    1 | let x = 
-      |         ^
+program:1:10: syntax error: unexpected control character (byte 0x01)
+    1 | imut x = 
+      |          ^
 [exit 65]
 --- unexpected character
-program:1:9: syntax error: unexpected character '$'
-    1 | let x = $
-      |         ^
+program:1:10: syntax error: unexpected character '$'
+    1 | imut x = $
+      |          ^
 [exit 65]
 --- two expressions on one line
-program:1:11: syntax error: expected a new line or ';' after the statement, found '2'
-    1 | let x = 1 2
-      |           ^
+program:1:12: syntax error: expected a new line or ';' after the statement, found '2'
+    1 | imut x = 1 2
+      |            ^
 [exit 65]
 --- bad interpolation
 program:1:11: syntax error: unexpected '2' inside string interpolation
@@ -1634,44 +1651,44 @@ program:2:3: syntax error: '&' must be followed by a variable, a field like a.b,
       |   ^
 [exit 65]
 --- bad object key
-program:1:10: syntax error: expected an object key (a name, string, number or [expression]) but found '('
-    1 | let m = {(1): 2}
-      |          ^
+program:1:11: syntax error: expected an object key (a name, string, number or [expression]) but found '('
+    1 | imut m = {(1): 2}
+      |           ^
 [exit 65]
 --- Function has no default
-program:1:9: syntax error: Function has no default value: write a function with fn, or use Function[] for a list of them
-    1 | let f = Function
-      |         ^
+program:1:10: syntax error: Function has no default value: write a function with fn, or use Function[] for a list of them
+    1 | imut f = Function
+      |          ^
 [exit 65]
 --- missing expression
-program:1:9: syntax error: expected an expression but found ')'
-    1 | let x = )
-      |         ^
+program:1:10: syntax error: expected an expression but found ')'
+    1 | imut x = )
+      |          ^
 [exit 65]
 --- number after a dot
 program:2:3: syntax error: expected a name after '.' but found '1'
     2 | x.1
       |   ^
 [exit 65]
---- let without a value
-program:1:6: syntax error: 'let x' needs a starting value (Lube has no nil)
-    1 | let x
-      |      ^
+--- imut without a value
+program:1:7: syntax error: 'imut x' needs a starting value (Lube has no nil)
+    1 | imut x
+      |       ^
 [exit 65]
---- var without a value
-program:1:6: syntax error: 'var y' needs a starting value (Lube has no nil)
-    1 | var y
+--- mut without a value
+program:1:6: syntax error: 'mut y' needs a starting value (Lube has no nil)
+    1 | mut y
       |      ^
 [exit 65]
 --- Map value type missing
-program:1:21: syntax error: expected a value type after ',' in Map[...] but found '5'
-    1 | let m = Map[String, 5]
-      |                     ^
+program:1:22: syntax error: expected a value type after ',' in Map[...] but found '5'
+    1 | imut m = Map[String, 5]
+      |                      ^
 [exit 65]
 --- Map with one type
-program:1:13: syntax error: Map[...] needs a key type and a value type, like Map[String, Number]
-    1 | let m = Map[String]
-      |             ^
+program:1:14: syntax error: Map[...] needs a key type and a value type, like Map[String, Number]
+    1 | imut m = Map[String]
+      |              ^
 [exit 65]
 --- import with interpolation
 program:2:8: syntax error: the import path cannot use interpolation
@@ -1683,14 +1700,14 @@ program:1: error: cannot find package x (in the program's folder or LUBE_PATH, o
     1 | import x
 [exit 65]
 --- unary minus nested too deeply
-program:1:409: syntax error: code is nested too deeply
-    1 | let x = --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------1
-      |                                                                                                                                                                                                                                                                                                                                                                                                                         ^
+program:1:410: syntax error: code is nested too deeply
+    1 | imut x = --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------1
+      |                                                                                                                                                                                                                                                                                                                                                                                                                          ^
 [exit 65]
 --- not nested too deeply
-program:1:1609: syntax error: code is nested too deeply
-    1 | let x = not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not true
-      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         ^
+program:1:1610: syntax error: code is nested too deeply
+    1 | imut x = not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not true
+      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          ^
 [exit 65]
 --- missing closing brace
 program:3:1: syntax error: missing '}' to close the block opened on line 1
@@ -1743,7 +1760,7 @@ program:2:1: syntax error: expected ']' to close the typed list but found end of
       | ^
 [exit 65]
 --- changing a parameter
-program:1: error: cannot change parameter 'n' (write 'var n' for a changeable copy, or '&n' to change the caller's variable)
+program:1: error: cannot change parameter 'n' (write 'mut n' for a changeable copy, or '&n' to change the caller's variable)
     1 | fn f(n) { n = 1 }
 [exit 65]
 --- changing a loop variable
@@ -1751,7 +1768,7 @@ program:1: error: cannot change loop variable 'i'
     1 | for i in 0..3 { i = 1 }
 [exit 65]
 --- changing a caught error
-program:1: error: cannot change 'e', the caught error (copy it into a var first)
+program:1: error: cannot change 'e', the caught error (copy it into a mut first)
     1 | try { throw "x" } catch e { e = 1 }
 [exit 65]
 --- changing a local function
@@ -1759,19 +1776,19 @@ program:3: error: cannot change 'f': it is a function declared with fn
     3 |   f = 2
 [exit 65]
 --- changing a built-in
-program:1: error: cannot change 'print': it is a built-in (declare your own with let or var to replace it)
+program:1: error: cannot change 'print': it is a built-in (declare your own with imut or mut to replace it)
     1 | print = 1
 [exit 65]
---- changing a let in a block
-program:3: error: cannot change 'x': it was declared with let (use var for a variable that changes)
+--- changing an imut in a block
+program:3: error: cannot change 'x': it was declared with imut (use mut for a variable that changes)
     3 |   x += 1
 [exit 65]
 --- changing a top-level let
-program:2: error: cannot change 'limit': it was declared with let (use var for a variable that changes)
+program:2: error: cannot change 'limit': it was declared with imut (use mut for a variable that changes)
     2 | fn raise() { limit = 4 }
 [exit 65]
---- passing a let with &
-program:3: error: cannot change 'k': it was declared with let (use var for a variable that changes)
+--- passing an imut with &
+program:3: error: cannot change 'k': it was declared with imut (use mut for a variable that changes)
     3 | f(&k)
 [exit 65]
 --- break outside a loop
@@ -1788,7 +1805,7 @@ program:1: error: 'return' can only be used inside a function
 [exit 65]
 --- declared twice
 program:3: error: 'a' is already declared in this scope
-    3 |   let a = 2
+    3 |   imut a = 2
 [exit 65]
 --- duplicate parameter
 program:1: error: duplicate parameter 'a'
@@ -1800,7 +1817,7 @@ program:1: error: 'String' is a type name, so it cannot be used as a name here
 [exit 65]
 --- field declared again in a subclass
 program:5: error: field 'x' is already declared in A
-    5 |   var x = 2
+    5 |   mut x = 2
 [exit 70]
 --- extending something that is not a class
 program:2: error: 'NotAClass' is not a class, so B cannot extend it
@@ -1836,7 +1853,7 @@ program:3: error: 'go' is both a field and a method
 [exit 65]
 --- field declared twice
 program:3: error: field 'x' is declared twice
-    3 |   var x = 2
+    3 |   mut x = 2
 [exit 65]
 --- two constructors
 program:3:3: syntax error: a class has only one constructor
@@ -1844,13 +1861,13 @@ program:3:3: syntax error: a class has only one constructor
       |   ^
 [exit 65]
 --- something else in a class body
-program:2:3: syntax error: expected 'var', 'fn' or 'constructor' in the class body but found 'print'
+program:2:3: syntax error: expected 'mut', 'fn' or 'constructor' in the class body but found 'print'
     2 |   print(1)
       |   ^
 [exit 65]
 --- field without a starting value
 program:2:8: syntax error: expected '=' and a starting value for the field (there is no nil) but found end of line
-    2 |   var x
+    2 |   mut x
       |        ^
 [exit 65]
 --- unclosed class
@@ -1898,9 +1915,9 @@ Tree {root: Node {label: "n"}}
 --- method calling a sibling through this
 2
 [exit 0]
---- super method on a let
+--- super method on an imut
 100
-program:3: error: cannot change 'this' here: the method was called on something that cannot change (a let, or a value that is not in a variable)
+program:3: error: cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
     3 |   fn bump() { this.n += 1 }
 traceback (innermost call first):
   at bump (program:3)
@@ -1944,11 +1961,11 @@ program:5: error: adopt() must return a Dog, so 'return' needs a value
 [exit 65]
 --- a bare return in a lambda with a return type
 program:1: error: f() must return a str, so 'return' needs a value
-    1 | let f = fn(): str { return }
+    1 | imut f = fn(): str { return }
 [exit 65]
 --- strict: return in a lambda without a return type
 program:2: error: #strict: f() has no return type, so it cannot return a value (declare one, like ): Number)
-    2 | let f = fn() { return 1 }
+    2 | imut f = fn() { return 1 }
 [exit 65]
 --- a constructor with a return type
 program:2:3: syntax error: a constructor cannot have a return type: it always makes the instance
@@ -1984,8 +2001,8 @@ program:1:9: syntax error: expected a type after ':' but found '=>'
 program:3: error: this 'on' block would never run: cannot change 'x' here: it belongs to an enclosing function, and closures only get a read-only copy of it
     3 |   return fn() { on x { } }
 [exit 65]
---- on a let in a function
-program:3: error: this 'on' block would never run: cannot change 'x': it was declared with let (use var for a variable that changes)
+--- on an imut in a function
+program:3: error: this 'on' block would never run: cannot change 'x': it was declared with imut (use mut for a variable that changes)
     3 |   on x { }
 [exit 65]
 --- on this outside a method
@@ -2012,7 +2029,7 @@ traceback (innermost call first):
   at <script> (program:3)
 [exit 70]
 --- on a missing global in a function
-program:2: error: there is no global variable 'nothing_here' to watch (declare it with var first)
+program:2: error: there is no global variable 'nothing_here' to watch (declare it with mut first)
     2 |   on nothing_here { }
 traceback (innermost call first):
   at f (program:2)
@@ -2059,12 +2076,12 @@ traceback (innermost call first):
   at main (program:5)
   at <script> (program:8)
 [exit 70]
---- on a let
-program:2: error: this 'on' block would never run: cannot change 'score': it was declared with let (use var for a variable that changes)
+--- on an imut
+program:2: error: this 'on' block would never run: cannot change 'score': it was declared with imut (use mut for a variable that changes)
     2 | on score { print(score) }
 [exit 65]
 --- on a built-in
-program:1: error: this 'on' block would never run: cannot change 'print': it is a built-in (declare your own with let or var to replace it)
+program:1: error: this 'on' block would never run: cannot change 'print': it is a built-in (declare your own with imut or mut to replace it)
     1 | on print { }
 [exit 65]
 --- on several variables with (old, new)
@@ -2093,7 +2110,7 @@ program:2:6: syntax error: expected '{', (old, new) or 'when' after the variable
       |      ^
 [exit 65]
 --- on a variable that does not exist
-program:1: error: there is no global variable 'missing_var' to watch (declare it with var first)
+program:1: error: there is no global variable 'missing_var' to watch (declare it with mut first)
     1 | on missing_var { }
 [exit 70]
 --- strict: on parameters need types
@@ -2103,7 +2120,7 @@ program:3:10: syntax error: #strict: parameter 'old' needs a type, like old: Num
 [exit 65]
 --- an Isolate has no default value
 program:1:9: syntax error: Isolate has no default value: start one with spawn(f, ...)
-    1 | var i = Isolate
+    1 | mut i = Isolate
       |         ^
 [exit 65]
 --- component: in a function
@@ -2114,9 +2131,9 @@ program:2: error: a component is declared at the top level of a file, as fn Name
 program:2: error: a component is declared at the top level of a file, as fn Name(...) component { ... }
     2 |   fn shown() component {
 [exit 65]
---- component: a var parameter
-program:1: error: a component's parameters are plain: 'title' cannot take & or var
-    1 | fn Card(var title) component {
+--- component: a mut parameter
+program:1: error: a component's parameters are plain: 'title' cannot take & or mut
+    1 | fn Card(mut title) component {
 [exit 65]
 --- component: with a return type
 program:1:19: syntax error: a component cannot have a return type: calling it makes the component
@@ -2125,7 +2142,7 @@ program:1:19: syntax error: a component cannot have a return type: calling it ma
 [exit 65]
 --- component: no view at the end
 program:2: error: a component's body ends with 'return' and the view it shows, like 'return div(...)'
-    2 |   var n = 0
+    2 |   mut n = 0
 [exit 65]
 --- component: an empty body
 program:1: error: a component's body ends with 'return' and the view it shows, like 'return div(...)'
@@ -2136,7 +2153,7 @@ program:2: error: a component returns once, at the end of its body: the view it 
     2 |   if x { return 1 }
 [exit 65]
 --- component: a handler with a default
-program:2: error: a handler's parameters are plain: 'n' cannot take &, var or a default
+program:2: error: a handler's parameters are plain: 'n' cannot take &, mut or a default
     2 |   fn set(n = 1) { }
 [exit 65]
 --- component: a handler with a return type
@@ -2159,11 +2176,25 @@ program:3: error: a component's 'on' blocks watch its own vars, and 'score' is a
 program:1: error: 'div' is imported from web, and this file declares a 'div' too
     1 | import web.div
 [exit 65]
---- a component's let in a handler
-program:3: error: 'shown' is a let of the component, worked out again with each view: only the view sees it (make it a var to keep it, or work it out where it is needed)
+--- a component's imut in a handler
+program:3: error: 'shown' is an imut of the component, worked out again with each view: only the view sees it (make it a mut to keep it, or work it out where it is needed)
     3 |   fn f() => shown
 [exit 65]
---- a component's let in its body
-program:3: error: 'shown' is a let of the component, worked out again with each view: only the view sees it (make it a var to keep it, or work it out where it is needed)
-    3 |   var copy = shown
+--- a component's imut in its body
+program:3: error: 'shown' is an imut of the component, worked out again with each view: only the view sees it (make it a mut to keep it, or work it out where it is needed)
+    3 |   mut copy = shown
+[exit 65]
+--- subclassing a plugin type
+program:3: error: Bad cannot extend File: a plugin's type cannot be subclassed
+    3 | class Bad extends F {}
+[exit 70]
+--- parse error in on target
+program:1:6: syntax error: expected a field name after '.' but found '123'
+    1 | on a.123 { }
+      |      ^
+[exit 65]
+--- parse error in import dotted name
+program:1:10: syntax error: expected a name after '.' but found '123'
+    1 | import a.123
+      |          ^
 [exit 65]

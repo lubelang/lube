@@ -11,12 +11,12 @@ max changed
 true false false true
 ada false
 fido says woof! fido has 4 legs, knows 
-cannot change 'this' here: the method was called on something that cannot change (a let, or a value that is not in a variable)
-cannot change 'this' here: the method was called on something that cannot change (a let, or a value that is not in a variable)
+cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
+cannot change 'this' here: the method was called on something that cannot change (an imut, or a value that is not in a variable)
 field 'legs' of Dog is a Number, so it cannot hold a str
 a Dog has no field 'color'
 a Dog has no field 'color'
-'x' is a str, so it cannot hold a Number: a var keeps the type it starts with
+'x' is a str, so it cannot hold a Number: a mut keeps the type it starts with
 changed
 2 2 Bird {name: "", sound: "...", legs: 2, wings: 2}
 Dog() takes 1 to 2 arguments but got 0

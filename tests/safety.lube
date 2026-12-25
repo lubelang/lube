@@ -1,0 +1,523 @@
+// Regression tests for memory safety, type safety, integer overflow,
+// re-entrancy, cycle reclamation, and thread safety across core VM and plugins.
+import array as np
+import nn
+import learn
+import llm
+import random
+import statistics
+import fs
+import web
+import gfx
+import audio
+import net
+
+fn tries(f) {
+  try { print("ok:", f()) }
+  catch e { print("err:", e) }
+}
+
+imut INF = exp(1000)
+imut NAN = sqrt(-1)
+
+fs.make_dir("build/safety")
+
+// ======================================================================
+// 1. Core VM and stdlib
+// ======================================================================
+print("-- core")
+
+// Bytes.pack receiver mutation during argument evaluation
+mut bp_global = Object
+bp_global = Bytes()
+fn bp_mut() { bp_global = [1, 2]; return 42 }
+tries(fn() => bp_global.pack("u32", bp_mut()))
+
+// Bytes.pack i64/u64 exact boundary checks (2^63 and 2^64 must fail)
+mut b_edge = Bytes()
+tries(fn() => b_edge.pack("i64", 9223372036854775808))
+tries(fn() => b_edge.pack("u64", 18446744073709551616))
+mut b_ok = Bytes()
+b_ok.pack("i64", -9223372036854775808)
+b_ok.pack("u64", 0)
+print("pack bounds ok:", len(b_ok))
+
+// OP_PUSH_DO / OP_GPUSH_DO receiver mutation (global)
+mut gp_buf = Object
+gp_buf = Bytes()
+fn gp_mut() { gp_buf = {}; return 65 }
+tries(fn() => gp_buf.push(gp_mut()))
+gp_buf = Bytes()
+tries(fn() => push(&gp_buf, gp_mut()))
+fn set_and_ret(&x, val, ret) { x = val; return ret }
+fn local_push_mut() {
+  mut lp_buf = Bytes()
+  lp_buf.push(set_and_ret(&lp_buf, Bytes("x"), 65))
+  return len(lp_buf)
+}
+print("local push ok:", local_push_mut())
+
+// op_assign lazy-global failure cleanup (must release rhs without leaking)
+mut lazy_fail_flag = false
+fn make_lazy_target() {
+  if lazy_fail_flag { return 1 / 0 }
+  return [1, 2]
+}
+mut lazy_target = make_lazy_target()
+fn lazy_assign_worker() {
+  lazy_fail_flag = true
+  try { lazy_target = [3, 4] } catch e { return "caught" }
+  return "nope"
+}
+print("lazy assign:", spawn(lazy_assign_worker).join())
+
+// component_leave UAF via bound c.leave dropping last reference to component
+fn LeaveComp(drop_fn) component {
+  mut tag = "alive"
+  on leave {
+    drop_fn()
+    // allocate to reuse memory if c had been freed prematurely
+    imut junk = [1, 2, 3, 4, 5, 6, 7, 8]
+    print("leave1:", tag, len(junk))
+  }
+  on leave {
+    print("leave2:", tag)
+  }
+  return tag
+}
+mut held_comp = Object
+held_comp = LeaveComp(fn() { held_comp = Object })
+imut leave_fn = held_comp.leave
+leave_fn()
+tries(leave_fn)
+
+// Component self-reference cycle (must be reclaimed cleanly on VM exit)
+fn CycleComp() component {
+  mut self_ref = Object
+  fn set_self(x) { self_ref = x }
+  return set_self
+}
+imut cyc = CycleComp()
+cyc.view()(cyc)
+
+// Channel self-reference cycle (must be reclaimed cleanly when dropped)
+fn make_chan_cycle() {
+  imut ch = Channel()
+  ch.send(ch)
+}
+make_chan_cycle()
+
+// Channel mutual cycle (ch1 -> ch2 -> ch1)
+fn make_chan_cycle2() {
+  imut c1 = Channel()
+  imut c2 = Channel()
+  c1.send(c2)
+  c2.send(c1)
+}
+make_chan_cycle2()
+
+// call_from_c retaining active Frame->fn (reflect.call_method dropping fn mid-call)
+mut sd_box = {}
+fn run_self_drop() {
+  imut secret = "intact"
+  fn inner(_) {
+    sd_box["go"] = 0
+    imut spam = [111, 222, 333, 444, 555, 666]
+    return "{secret}:{len(spam)}"
+  }
+  sd_box["go"] = inner
+  return call_method(sd_box, "go", [])
+}
+print("self-drop:", run_self_drop())
+
+// Subclassing foreign plugin types is tested in tests/cli.sh (top-level class decl)
+
+// SELF_LEND invoke receiver swap (non-instance and wrong class)
+class BoxA {
+  mut x = 0
+  constructor(x) { this.x = x }
+  fn set(v) { this.x = v; return this.x }
+}
+class BoxB {
+  mut y = 0
+  constructor(y) { this.y = y }
+}
+mut box_g = Object
+fn swap_box(val, ret) { box_g = val; return ret }
+fn lend_swap_noninst() {
+  box_g = BoxA(1)
+  return box_g.set(swap_box([99], 2))
+}
+fn lend_swap_wrongclass() {
+  box_g = BoxA(1)
+  return box_g.set(swap_box(BoxB(2), 3))
+}
+tries(lend_swap_noninst)
+tries(lend_swap_wrongclass)
+
+// Money.allocate overflow / extreme ratios, INT64_MIN negation, and Money.round overflow
+print("money alloc:", Money(100, "USD").allocate([1e308, 1e308, 1e-300]))
+print("money alloc min:", Money(-100, "USD").allocate([1e308, 1e308]))
+imut max_m = Money("9223372036854775.80", "USD") * 10 + Money("0.07", "USD")
+tries(fn() => max_m.round(1))
+imut min_m = -max_m - Money("0.01", "USD")
+print("money int64min alloc:", len(min_m.allocate([1, 1])))
+
+// Deep recursion guards (VM frame limit and C-via-map recursion)
+fn deep_vm(n) {
+  if n <= 0 { return 0 }
+  return deep_vm(n - 1) + 1
+}
+tries(fn() => deep_vm(100005))
+fn deep_c(n) {
+  if n <= 0 { return 0 }
+  return map([n - 1], deep_c)[0] + 1
+}
+print("deep_c:", deep_c(200))
+
+// ======================================================================
+// 2. Array plugin
+// ======================================================================
+print("-- array")
+
+tries(fn() => np.broadcast_to(np.zeros(1), [2000000, 2000000]))
+tries(fn() => np.broadcast_to(np.zeros([0, 1, 1, 1]), [0, 1000000, 1000000, 1000000]))
+tries(fn() => np.stack([np.zeros(1), np.zeros([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])]))
+tries(fn() => np.concatenate([np.broadcast_to(np.zeros(1), [1024, 1024, 1024, 1024]),
+                              np.broadcast_to(np.zeros(1), [1024, 1024, 1024, 1024])]))
+tries(fn() => np.concatenate([np.broadcast_to(np.zeros(1), [1099511627776]),
+                              np.broadcast_to(np.zeros(1), [1])]))
+tries(fn() => np.concatenate([np.zeros(2), np.zeros(2)], 1e20))
+tries(fn() => np.tile(np.zeros([1025, 1]), [1024, 1024 * 1024]))
+tries(fn() => np.tile(np.broadcast_to(np.zeros(1), [1048577]), [1048577]))
+tries(fn() => np.repeat(np.zeros([1025]), 1024 * 1024 * 1024))
+tries(fn() => np.repeat(np.zeros([2]), INF))
+tries(fn() => np.diag(np.zeros(1), 2000000))
+tries(fn() => np.diag(np.zeros(1), 1e20))
+tries(fn() => np.diag(np.zeros(1), INF))
+print("diag2 huge k:", np.diag(np.zeros([2, 2]), 1e20).shape)
+tries(fn() => np.eye(1e20, 1))
+tries(fn() => np.eye(INF, 1))
+print("eye huge k:", np.eye(2, 2, 1e20).sum())
+tries(fn() => np.zeros(1).reshape([1024 * 1024, 1024 * 1024, 1024]))
+tries(fn() => np.zeros(1).reshape([1e20]))
+tries(fn() => np.zeros(1).reshape(1e20))
+
+imut big_a = np.broadcast_to(np.zeros(1), [1025, 1024, 1024, 1])
+imut big_b = np.broadcast_to(np.zeros(1), [1, 1, 1, 1024])
+tries(fn() => np.where(true, big_a, big_b))
+tries(fn() => np.isclose(big_a, big_b))
+imut big_q = np.broadcast_to(np.zeros(1), [1024, 1024, 1024])
+tries(fn() => np.quantile(np.zeros([1025, 2]), big_q, 1))
+
+// unique on empty array
+print("unique empty:", np.unique([]).shape)
+
+// bincount bounds
+tries(fn() => np.bincount([1], {minlength: -1}))
+tries(fn() => np.bincount([1], {minlength: 1e20}))
+tries(fn() => np.bincount([1], {minlength: INF}))
+tries(fn() => np.bincount(np.array([1099511627776], "int64")))
+tries(fn() => np.bincount([1099511627776]))
+
+// randint exact int64 bounds
+tries(fn() => np.randint(-1e19, -1e19 + 10))
+tries(fn() => np.randint(0, 1e19))
+tries(fn() => np.randint(0, INF))
+
+// choice validation
+tries(fn() => np.choice(1e20, 1))
+tries(fn() => np.choice(2, 1, {p: [-1, 2]}))
+tries(fn() => np.choice(2, 1, {p: [NAN, 1]}))
+tries(fn() => np.choice(3, 2, {replace: false, p: [1, 0, 0]}))
+tries(fn() => np.choice(2, [2000000, 2000000]))
+
+// savetxt format validation
+tries(fn() { np.savetxt("build/safety/badfmt.txt", [1, 2], {fmt: "%s"}) })
+np.savetxt("build/safety/okfmt.txt", [1.5, 2.5], {fmt: "v=%d"})
+print("savetxt ok:", split(trim(fs.read_bytes("build/safety/okfmt.txt").decode()), "\n"))
+
+// linalg.qr complete and lstsq overflow checks
+tries(fn() => np.qr(np.zeros([1048577, 1]), {mode: "complete"}))
+tries(fn() => np.lstsq(np.zeros([1, 1048577]), np.zeros([1, 1048577])))
+
+// Crafted malformed .npy and .safetensors files
+mut bad_npy = Bytes("\x93NUMPY\x02\x00")
+bad_npy.pack("u32", 33554432)  // 32 MiB header > 16 MiB cap
+fs.write_bytes("build/safety/huge_hdr.npy", bad_npy)
+tries(fn() => np.load("build/safety/huge_hdr.npy"))
+
+mut empty_descr = Bytes("\x93NUMPY\x01\x00")
+imut hdr_txt = "\{'descr': '', 'fortran_order': False, 'shape': (1,), \}          \n"
+empty_descr.pack("u16", len(hdr_txt))
+push(&empty_descr, hdr_txt)
+fs.write_bytes("build/safety/empty_descr.npy", empty_descr)
+tries(fn() => np.load("build/safety/empty_descr.npy"))
+
+// Deeply nested JSON in safetensors (> 64 depth)
+mut deep_json = "\{\"__metadata__\":"
+for i in 0..70 { deep_json += "[" }
+for i in 0..70 { deep_json += "]" }
+deep_json += "\}"
+mut st_deep = Bytes()
+st_deep.pack("u64", len(deep_json))
+push(&st_deep, deep_json)
+fs.write_bytes("build/safety/deep.safetensors", st_deep)
+tries(fn() => np.load_safetensors("build/safety/deep.safetensors"))
+
+// Safetensors huge integer offset overflow
+imut st_ovf_json = "\{\"a\":\{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,99999999999999999999]\}\}"
+mut st_ovf = Bytes()
+st_ovf.pack("u64", len(st_ovf_json))
+push(&st_ovf, st_ovf_json)
+fs.write_bytes("build/safety/ovf.safetensors", st_ovf)
+tries(fn() => np.load_safetensors("build/safety/ovf.safetensors"))
+
+// Safetensors huge tensor shape rejected cleanly
+imut st_big_json = "\{\"a\":\{\"dtype\":\"F32\",\"shape\":[2000000,2000000],\"data_offsets\":[0,0]\}\}"
+mut st_big = Bytes()
+st_big.pack("u64", len(st_big_json))
+push(&st_big, st_big_json)
+fs.write_bytes("build/safety/big.safetensors", st_big)
+tries(fn() => np.load_safetensors("build/safety/big.safetensors"))
+
+// ======================================================================
+// 3. NN plugin
+// ======================================================================
+print("-- nn")
+
+// Deep autograd chain drop (iterative node_free: no C stack overflow)
+fn drop_deep_graph() {
+  mut t = nn.tensor([1.0], {requires_grad: true})
+  for i in 0..3000 { t = t + 1.0 }
+  // Also fan-out tree to exercise FreeQueue growth
+  mut xs = []
+  for i in 0..25 { xs.push(t + i) }
+  imut combined = nn.cat(xs, 0)
+  return combined.shape[0]
+}
+print("nn deep:", drop_deep_graph())
+
+// t_index snapshot safety: mutating list / tensor index before backward
+imut ix_x = nn.tensor([10.0, 20.0, 30.0, 40.0], {requires_grad: true})
+mut ix_list = [1, 2]
+imut ix_y = ix_x[ix_list]
+ix_list.push(999)
+ix_list[0] = 999
+ix_y.sum().backward()
+print("nn index list grad:", ix_x.grad.to_list())
+
+imut ix_x2 = nn.tensor([10.0, 20.0, 30.0], {requires_grad: true})
+imut ix_idx = nn.tensor([0, 2], {requires_grad: true})
+imut ix_y2 = ix_x2[ix_idx]
+// Mutate ix_idx in place via optimizer step
+ix_idx.sum().backward()
+nn.SGD([ix_idx], {lr: 100.0}).step()
+ix_y2.sum().backward()
+print("nn index tensor grad:", ix_x2.grad.to_list())
+
+// T_LINEAR backward with 0-width feature dim (no division by zero)
+imut lin_x = nn.zeros([2, 0], {requires_grad: true})
+imut lin_w = nn.zeros([3, 0], {requires_grad: true})
+imut lin_y = nn.linear(lin_x, lin_w)
+lin_y.sum().backward()
+print("nn linear 0-dim:", lin_x.grad.shape, lin_w.grad.shape)
+
+// T_CAT backward with >48 tensors (no Temps overflow / leak)
+mut cat_xs = []
+for i in 0..55 { cat_xs.push(nn.tensor([1.0], {requires_grad: true})) }
+nn.cat(cat_xs, 0).sum().backward()
+print("nn cat 55:", cat_xs[0].grad.item(), cat_xs[54].grad.item())
+
+// Oversized / invalid arguments in nn ops and modules
+tries(fn() => nn.cat([nn.zeros(1), nn.zeros(1)], 1e20))
+tries(fn() => nn.cat([nn.tensor(np.broadcast_to(np.zeros(1), [1024, 1024, 1024, 1024])),
+                      nn.tensor(np.broadcast_to(np.zeros(1), [1024, 1024, 1024, 1024]))], 0))
+tries(fn() => nn.embedding(np.broadcast_to(np.zeros(1, "int64"), [1024, 1024, 1024]), nn.zeros([2, 1025])))
+tries(fn() => nn.conv2d(nn.zeros([1, 1, 2, 2]), nn.zeros([1, 1, 5, 5]), {stride: 4}))
+tries(fn() => nn.conv2d(nn.zeros([1, 1, 2, 2]), nn.zeros([1, 1, 1, 1]), {stride: 1e20}))
+tries(fn() => nn.conv2d(nn.zeros([1, 1, 2, 2]), nn.zeros([1, 1, 1, 1]), {padding: 1000000}))
+tries(fn() => nn.conv2d(nn.zeros([2, 1, 2, 2]), nn.zeros([1, 1, 1, 1]), {padding: 500000}))
+tries(fn() => nn.max_pool2d(nn.zeros([1, 1, 4, 4]), 1e20))
+tries(fn() => nn.Linear(2000000, 2000000))
+tries(fn() => nn.Conv2d(1000000, 1000000, 3))
+tries(fn() => nn.Conv2d(1, 1, 3, {stride: 1e20}))
+tries(fn() => nn.Embedding(2000000, 2000000))
+tries(fn() => nn.Softmax(1e20))
+tries(fn() => nn.MaxPool2d(2, {stride: 1e20}))
+tries(fn() => nn.arange(0, INF, 1))
+
+// Custom module returning non-Tensor from parameters()
+class BadMod {
+  fn forward(x) => x
+  fn parameters() => [123]
+}
+imut bad_seq = nn.Sequential([BadMod()])
+tries(fn() => bad_seq.parameters())
+tries(fn() => nn.SGD(bad_seq))
+
+// ======================================================================
+// 4. Learn plugin
+// ======================================================================
+print("-- learn")
+
+// DecisionTree float32 overflow feature (1e39) must error, not overflow stack
+tries(fn() => learn.DecisionTreeClassifier().fit([[0], [1e39]], [0, 1]))
+
+// Non-string map keys in options
+tries(fn() => learn.accuracy_score([1, 0], [1, 0], {1: true}))
+tries(fn() => learn.DecisionTreeClassifier({1: 2}))
+
+// Dataset oversized shapes
+tries(fn() => learn.make_blobs({n_samples: 2000000, n_features: 1000000}))
+tries(fn() => learn.make_regression({n_samples: 2000000, n_features: 1000000}))
+tries(fn() => learn.make_regression({n_samples: 2000000, n_features: 1, n_targets: 1000000}))
+tries(fn() => learn.make_classification({n_samples: 2000000, n_features: 1000000}))
+
+// ======================================================================
+// 5. LLM plugin
+// ======================================================================
+print("-- llm")
+
+fn gstr(&b, s) { b.pack("u64", len(s)); push(&b, s) }
+
+// GGUF tensor dim overflow break (must not overflow count *= n)
+mut g_dim = Bytes("GGUF")
+g_dim.pack("u32", 3)
+g_dim.pack("u64", 1)  // 1 tensor
+g_dim.pack("u64", 0)  // 0 kv
+gstr(&g_dim, "t")
+g_dim.pack("u32", 2)  // ndim = 2
+g_dim.pack("u64", 2000000000000)  // > 2^40
+g_dim.pack("u64", 2)
+g_dim.pack("u32", 0)
+g_dim.pack("u64", 0)
+fs.write_bytes("build/safety/bad_dim.gguf", g_dim)
+tries(fn() => llm.load("build/safety/bad_dim.gguf"))
+
+// GGUF offset exceeding file size (wraparound check)
+mut g_off = Bytes("GGUF")
+g_off.pack("u32", 3)
+g_off.pack("u64", 1)
+g_off.pack("u64", 0)
+gstr(&g_off, "t")
+g_off.pack("u32", 1)
+g_off.pack("u64", 4)
+g_off.pack("u32", 0)
+g_off.pack("u32", 4294967264)  // UINT64_MAX - 31 low 32 bits (aligned to 32)
+g_off.pack("u32", 4294967295)  // UINT64_MAX - 31 high 32 bits
+fs.write_bytes("build/safety/bad_off.gguf", g_off)
+tries(fn() => llm.load("build/safety/bad_off.gguf"))
+
+// GGUF n_head * hd overflow
+mut g_hd = Bytes("GGUF")
+g_hd.pack("u32", 3)
+g_hd.pack("u64", 0)
+g_hd.pack("u64", 9)
+fn gkv_str(&b, k, v) { gstr(&b, k); b.pack("u32", 8); gstr(&b, v) }
+fn gkv_u32(&b, k, v) { gstr(&b, k); b.pack("u32", 4); b.pack("u32", v) }
+gkv_str(&g_hd, "general.architecture", "llama")
+gkv_str(&g_hd, "tokenizer.ggml.model", "llama")
+gstr(&g_hd, "tokenizer.ggml.tokens")
+g_hd.pack("u32", 9)
+g_hd.pack("u32", 8)
+g_hd.pack("u64", 1)
+gstr(&g_hd, "a")
+gkv_u32(&g_hd, "llama.embedding_length", 32)
+gkv_u32(&g_hd, "llama.block_count", 1)
+gkv_u32(&g_hd, "llama.feed_forward_length", 32)
+gkv_u32(&g_hd, "llama.attention.head_count", 1000000)
+gkv_u32(&g_hd, "llama.attention.key_length", 1000000)
+gkv_u32(&g_hd, "llama.rope.dimension_count", 2)
+fs.write_bytes("build/safety/bad_hd.gguf", g_hd)
+tries(fn() => llm.load("build/safety/bad_hd.gguf"))
+
+// ======================================================================
+// 6. Random and Statistics plugins
+// ======================================================================
+print("-- random & statistics")
+
+tries(fn() => random.sample(["a", "b"], 1, {counts: [5, -2]}))
+tries(fn() => random.sample(["a", "b"], 1, {counts: [9007199254740992, 2]}))
+tries(fn() => random.gammavariate(1e308, 1))
+tries(fn() => statistics.NormalDist().samples(INF))
+tries(fn() => statistics.NormalDist().samples(1e12))
+
+// ======================================================================
+// 7. FS, Web, and GFX plugins
+// ======================================================================
+print("-- fs, web, gfx")
+
+// fs.make_dir embedded NUL byte
+tries(fn() => fs.make_dir("build/safety/a\0b"))
+
+// web non-string keys, case-insensitive attr guards, origins "http://"
+tries(fn() => web.div({1: "x"}))
+tries(fn() => web.div({ONCLICK: "alert(1)"}))
+tries(fn() => web.div({SRCDOC: "<p>hi</p>"}))
+print("web HREF:", web.html(web.a({HREF: "javascript:alert(1)"}, "x")))
+tries(fn() => web.App({1: true}))
+tries(fn() => web.App({policy: {origins: ["http://"]}}))
+imut web_maxh = web.App({policy: {max_headers: 1e10}})
+print("web max_headers ok:", web_maxh is web.App)
+
+// web non-string answer/header keys, case-insensitive STYLE CSP, and drop_page re-entrancy
+imut wapp = web.App({dev: true})
+wapp.get("/badkey", fn(req) => {1: "x"})
+wapp.get("/badhdr", fn(req) => {headers: {1: "x"}, body: "hi"})
+wapp.get("/badstyle", fn(req) => web.div({STYLE: "color:red"}))
+fn ReenterPage() component {
+  on leave {
+    wapp.stop()
+    try { wapp.step(0) } catch e { print("reenter step blocked") }
+  }
+  return web.p("hi")
+}
+wapp.page("/p", fn(req) => ReenterPage())
+imut wp = wapp.start(0)
+fn web_req(raw) {
+  imut c = net.tcp_connect("127.0.0.1", wp)
+  c.send(raw)
+  mut got = Bytes()
+  for i in 0..100 {
+    wapp.step(0.002)
+    got += c.receive(0.002)
+    if not c.is_open() { break }
+  }
+  c.close()
+  return split(got.decode(), "\r\n")[0]
+}
+print("web badkey:", web_req("GET /badkey HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+print("web badhdr:", web_req("GET /badhdr HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+print("web badstyle:", web_req("GET /badstyle HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+print("web page:", web_req("GET /p HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+wapp.stop()
+print("web stopped:", wapp.port())
+
+// gfx NaN / Inf / huge coordinate guards
+imut img = gfx.image(8, 8)
+imut red = gfx.color("red")
+img.fill_triangle(0, 0, 1e15, 0, 0, 1e15, red)
+img.fill_triangle(NAN, 0, 1, 0, 0, 1, red)
+img.fill_triangle(1e15, 0, 1e15 + 1, 0, 1e15, 1, red)
+img.draw(img, INF, 0)
+img.draw(img, 1e20, 0)
+img.line(-1000000000, 0, 1000000000, 0, red)
+print("gfx nan pixel:", img.pixel(NAN, 0), gfx.rgb(NAN, 0, 0))
+print("gfx text_size:", gfx.text_size("hi", 1e9))
+img.text("hi", 1e9, 0, red, 1000)
+
+// Concurrent isolates (TSan): PNG encode/decode, Money, web policy, array BLAS
+imut png_bytes = img.to_png()
+fn par_worker(item) {
+  imut id = item[0]
+  imut bytes = item[1]
+  imut im = gfx.load_image(bytes)
+  imut enc = im.to_png()
+  imut a = web.App({policy: {max_headers: 100}})
+  imut m = Money(id * 100, "USD")
+  imut b = np.blas()
+  return len(enc) > 0 and a is web.App and m.amount == id * 100 and len(b) > 0
+}
+imut results = parallel_map([[1, png_bytes], [2, png_bytes], [3, png_bytes], [4, png_bytes]], par_worker)
+print("parallel safe:", results)

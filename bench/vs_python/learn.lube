@@ -10,41 +10,41 @@ fn score_on(X, y) => fn(m) => m.score(X, y)
 fn absum(a) => np.abs(a).sum()
 
 for cfg in [[1000, 10], [20000, 20]] {
-  let n = cfg[0]
-  let f = cfg[1]
-  let size = "{n}x{f}"
-  let blobs = learn.make_blobs({n_samples: n, n_features: f, centers: 3, cluster_std: 4.0, random_state: 0})
-  let X = blobs[0]
-  let y = blobs[1]
-  let yb = np.array(y == 0, "int64")
-  let reg = learn.make_regression({n_samples: n, n_features: f, noise: 10, random_state: 0})
-  let Xr = reg[0]
-  let yr = reg[1]
-  let Xs = learn.StandardScaler().fit_transform(X)
-  let Xq = X[0..1000]
-  let nd = min(n, 5000)
-  let Xd = Xs[0..nd]
+  imut n = cfg[0]
+  imut f = cfg[1]
+  imut size = "{n}x{f}"
+  imut blobs = learn.make_blobs({n_samples: n, n_features: f, centers: 3, cluster_std: 4.0, random_state: 0})
+  imut X = blobs[0]
+  imut y = blobs[1]
+  imut yb = np.array(y == 0, "int64")
+  imut reg = learn.make_regression({n_samples: n, n_features: f, noise: 10, random_state: 0})
+  imut Xr = reg[0]
+  imut yr = reg[1]
+  imut Xs = learn.StandardScaler().fit_transform(X)
+  imut Xq = X[0..1000]
+  imut nd = min(n, 5000)
+  imut Xd = Xs[0..nd]
   np.seed(40)
-  let cat = np.randint(0, 5, [n, 4])
+  imut cat = np.randint(0, 5, [n, 4])
 
   // ---------- linear models ----------
   bench_chk("LinearRegression.fit", size, fn() => learn.LinearRegression().fit(Xr, yr), score_on(Xr, yr))
-  let linr = learn.LinearRegression().fit(Xr, yr)
+  imut linr = learn.LinearRegression().fit(Xr, yr)
   bench("LinearRegression.predict", size, fn() => linr.predict(Xr))
   bench_chk("Ridge.fit", size, fn() => learn.Ridge({alpha: 1.0}).fit(Xr, yr), score_on(Xr, yr))
   bench_tol("Lasso.fit", size, fn() => learn.Lasso({alpha: 1.0}).fit(Xr, yr), score_on(Xr, yr), 1e-2)
   bench_tol("ElasticNet.fit", size, fn() => learn.ElasticNet({alpha: 1.0, l1_ratio: 0.5}).fit(Xr, yr), score_on(Xr, yr), 1e-2)
   bench_tol("LogisticRegression.fit_multinomial", size, fn() => learn.LogisticRegression({max_iter: 200}).fit(Xs, y), score_on(Xs, y), 1e-2)
   bench_tol("LogisticRegression.fit_binary", size, fn() => learn.LogisticRegression({max_iter: 200}).fit(Xs, yb), score_on(Xs, yb), 1e-2)
-  let logit = learn.LogisticRegression({max_iter: 200}).fit(Xs, y)
+  imut logit = learn.LogisticRegression({max_iter: 200}).fit(Xs, y)
   bench_tol("LogisticRegression.predict_proba", size, fn() => logit.predict_proba(Xs), false, 1e-2)
   bench_tol("LinearSVC.fit", size, fn() => learn.LinearSVC().fit(Xs, yb), score_on(Xs, yb), 1e-2)
 
   // ---------- neighbors ----------
-  let knn = learn.KNeighborsClassifier(5).fit(X, y)
+  imut knn = learn.KNeighborsClassifier(5).fit(X, y)
   bench_chk("KNeighborsClassifier.fit", size, fn() => learn.KNeighborsClassifier(5).fit(X, y), fn(m) => m.n_features_in_)
   bench("KNeighborsClassifier.predict_1000", size, fn() => knn.predict(Xq))
-  let knr = learn.KNeighborsRegressor(5).fit(Xr, yr)
+  imut knr = learn.KNeighborsRegressor(5).fit(Xr, yr)
   bench("KNeighborsRegressor.predict_1000", size, fn() => knr.predict(Xr[0..1000]))
 
   // ---------- trees and forests ----------
@@ -52,20 +52,20 @@ for cfg in [[1000, 10], [20000, 20]] {
   bench_chk("DecisionTreeRegressor.fit", size, fn() => learn.DecisionTreeRegressor({max_depth: 10, random_state: 0}).fit(Xr, yr), score_on(Xr, yr))
   bench_tol("RandomForestClassifier.fit", size, fn() => learn.RandomForestClassifier({n_estimators: 50, random_state: 0}).fit(X, y), score_on(X, y), 0.05)
   bench_tol("RandomForestRegressor.fit", size, fn() => learn.RandomForestRegressor({n_estimators: 50, max_depth: 10, random_state: 0}).fit(Xr, yr), score_on(Xr, yr), 0.05)
-  let forest = learn.RandomForestClassifier({n_estimators: 50, random_state: 0}).fit(X, y)
+  imut forest = learn.RandomForestClassifier({n_estimators: 50, random_state: 0}).fit(X, y)
   bench_tol("RandomForestClassifier.predict", size, fn() => forest.predict(X), false, 0.05)
 
   // ---------- the others ----------
   bench_chk("GaussianNB.fit", size, fn() => learn.GaussianNB().fit(X, y), score_on(X, y))
-  let nb = learn.GaussianNB().fit(X, y)
+  imut nb = learn.GaussianNB().fit(X, y)
   bench("GaussianNB.predict", size, fn() => nb.predict(X))
   bench_tol("KMeans.fit", size, fn() => learn.KMeans({n_clusters: 3, random_state: 0}).fit(X), fn(m) => m.inertia_, 1e-2)
-  let km = learn.KMeans({n_clusters: 3, random_state: 0}).fit(X)
+  imut km = learn.KMeans({n_clusters: 3, random_state: 0}).fit(X)
   bench("KMeans.predict", size, fn() => km.predict(X))
-  let eps = sqrt(f)
+  imut eps = sqrt(f)
   bench("DBSCAN.fit_predict", "{nd}x{f}", fn() => learn.DBSCAN({eps: eps, min_samples: 5}).fit_predict(Xd))
   bench_chk("PCA.fit", size, fn() => learn.PCA(5).fit(X), fn(m) => m.explained_variance_ratio_)
-  let pca = learn.PCA(5).fit(X)
+  imut pca = learn.PCA(5).fit(X)
   bench_chk("PCA.transform", size, fn() => pca.transform(X), absum)
   bench("StandardScaler.fit_transform", size, fn() => learn.StandardScaler().fit_transform(X))
   bench("MinMaxScaler.fit_transform", size, fn() => learn.MinMaxScaler().fit_transform(X))
@@ -80,9 +80,9 @@ for cfg in [[1000, 10], [20000, 20]] {
   bench("cross_val_score_Ridge", size, fn() => learn.cross_val_score(learn.Ridge({alpha: 1.0}), Xr, yr, {cv: 5}))
 
   // ---------- metrics ----------
-  let pred = nb.predict(X)
-  let proba = nb.predict_proba(X)
-  let rpred = linr.predict(Xr)
+  imut pred = nb.predict(X)
+  imut proba = nb.predict_proba(X)
+  imut rpred = linr.predict(Xr)
   bench("accuracy_score", size, fn() => learn.accuracy_score(y, pred))
   bench("precision_score_macro", size, fn() => learn.precision_score(y, pred, {average: "macro"}))
   bench("recall_score_macro", size, fn() => learn.recall_score(y, pred, {average: "macro"}))

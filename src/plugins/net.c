@@ -386,8 +386,9 @@ static LubeValue open_on(LubeVM *vm, const char *fn, int kind, int argc, const L
                            net_text(err));
     no_sigpipe(s);
     struct sockaddr_storage at;
+    memset(&at, 0, sizeof at);
     socklen_t len = sizeof at;
-    getsockname(s, (struct sockaddr *)&at, &len);  /* (port 0: the one the system chose) */
+    if (getsockname(s, (struct sockaddr *)&at, &len) != 0) memset(&at, 0, sizeof at);  /* LCOV_EXCL_LINE */
     return new_socket(vm, s, kind, (struct sockaddr *)&at);
 }
 
@@ -448,8 +449,9 @@ FN(f_tcp_connect) {
     }
     no_delay(s);
     struct sockaddr_storage peer;
+    memset(&peer, 0, sizeof peer);
     socklen_t len = sizeof peer;
-    getpeername(s, (struct sockaddr *)&peer, &len);
+    if (getpeername(s, (struct sockaddr *)&peer, &len) != 0) memset(&peer, 0, sizeof peer);  /* LCOV_EXCL_LINE */
     return new_socket(vm, s, TCP, (struct sockaddr *)&peer);
 }
 

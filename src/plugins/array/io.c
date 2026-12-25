@@ -62,6 +62,10 @@ static LubeValue npy_load(LubeVM *vm, const char *path) {
         }
         hlen |= (size_t)magic[10] << 16 | (size_t)magic[11] << 24;
     }
+    if (hlen > 16u * 1024u * 1024u) {  /* LCOV_EXCL_START: oversized .npy header */
+        r = lube->error(vm, "load(): '%s' is not a .npy file", path);
+        goto out;
+    }  /* LCOV_EXCL_STOP */
     header = (char *)malloc(hlen + 1);
     if (!header || fread(header, 1, hlen, f) != hlen) {
         r = lube->error(vm, "load(): '%s' is not a .npy file", path);
@@ -71,8 +75,8 @@ static LubeValue npy_load(LubeVM *vm, const char *path) {
     const char *descr = npy_field(header, "'descr'"), *fo = npy_field(header, "'fortran_order'"),
                *sh = npy_field(header, "'shape'");
     int dtype = -1;
-    for (int t = 0; t < ARR_NDTYPES && descr; t++)
-        if (!strncmp(descr + 1, NPY_DESCR[t] + 1, 2) && (descr[0] == '<' || descr[0] == '|' || descr[0] == '=')) dtype = t;
+    for (int t = 0; t < ARR_NDTYPES && descr && (descr[0] == '<' || descr[0] == '|' || descr[0] == '='); t++)
+        if (!strncmp(descr + 1, NPY_DESCR[t] + 1, 2)) dtype = t;
     if (descr && !strncmp(descr, "|i1", 3)) dtype = -1;
     if (dtype < 0 || !fo || !sh || *sh != '(') {
         int len = 0;
@@ -189,15 +193,18 @@ static LubeValue txt_load(LubeVM *vm, const char *path, const char *delim, int64
     }
     Array *a;
     r = arr_new(vm, dtype, nd, shape, &a, 0);
-    for (int64_t i = 0; i < nvals; i++) store(a->data + i * ITEMSIZE[dtype], dtype, vals[i]);
+    if (a)
+        for (int64_t i = 0; i < nvals; i++) store(a->data + i * ITEMSIZE[dtype], dtype, vals[i]);
     free(vals);
     free(all.s);
     return r;
 }
 
-/* Whether fmt has exactly one conversion, of a number (%e, %f, %g, %d with flags, width, precision). */
-static int number_format(const char *fmt) {
+/* Whether fmt has exactly one conversion, of a number (%e, %f, %g, %d with flags, width, precision).
+ * Writes its specifier char into *conv. */
+static int number_format(const char *fmt, char *conv) {
     int conversions = 0;
+    *conv = 0;
     for (const char *p = fmt; *p; p++) {
         if (*p != '%') continue;
         if (p[1] == '%') {
@@ -210,6 +217,7 @@ static int number_format(const char *fmt) {
         if (*p == '.') p++;
         while (*p >= '0' && *p <= '9') p++;
         if (!*p || !strchr("eEfFgGd", *p)) return 0;
+        *conv = *p;
         conversions++;
     }
     return conversions == 1;
@@ -220,8 +228,9 @@ static int number_format(const char *fmt) {
 static LubeValue txt_save(LubeVM *vm, const char *path, LubeValue av, const char *fmt, const char *delim, const char *header) {
     Array *a = arr_of(av);
     if (a->ndim < 1 || a->ndim > 2) return lube->error(vm, "savetxt() writes an Array of 1 or 2 dimensions");
-    if (!number_format(fmt)) return lube->error(vm, "savetxt(): fmt must have one number in it, such as \"%%.6f\"");
-    int is_int = strchr(fmt, 'd') != NULL && !strpbrk(fmt, "eEfFgG");
+    char conv;
+    if (!number_format(fmt, &conv)) return lube->error(vm, "savetxt(): fmt must have one number in it, such as \"%%.6f\"");
+    int is_int = conv == 'd';
     FILE *f = fopen(path, "wb");
     if (!f) return lube->error(vm, "savetxt(): cannot write '%s'", path);
     if (header) fprintf(f, "# %s\n", header);
@@ -230,7 +239,7 @@ static LubeValue txt_save(LubeVM *vm, const char *path, LubeValue av, const char
         for (int64_t j = 0; j < cols; j++) {
             const unsigned char *p = a->data + (i * a->strides[0] + (a->ndim == 2 ? j * a->strides[1] : 0)) * ITEMSIZE[a->dtype];
             if (j) fputs(delim, f);
-            if (is_int) fprintf(f, fmt, (int)load_int(p, a->dtype));
+            if (is_int) fprintf(f, fmt, (int)(IS_FLOAT(a->dtype) ? to_i64(load(p, a->dtype)) : load_int(p, a->dtype)));
             else fprintf(f, fmt, load(p, a->dtype));
         }
         fputc('\n', f);
@@ -313,8 +322,9 @@ static int json_char(Json *j, char c) {
     return 0;
 }
 
-/* Skips any value: 0 if it is not one. */
-static int json_skip(Json *j) {
+/* Skips any value (depth bounded): 0 if it is not one. */
+static int json_skip_d(Json *j, int depth) {
+    if (depth > 64) return 0;
     char tmp[2];
     json_space(j);
     if (j->p >= j->end) return 0;
@@ -325,7 +335,7 @@ static int json_skip(Json *j) {
         if (json_char(j, close)) return 1;
         do {
             if (close == '}' && (!json_string(j, tmp, sizeof tmp) || !json_char(j, ':'))) return 0;
-            if (!json_skip(j)) return 0;
+            if (!json_skip_d(j, depth + 1)) return 0;
         } while (json_char(j, ','));
         return json_char(j, close);
     }
@@ -334,15 +344,33 @@ static int json_skip(Json *j) {
     return j->p > start;
 }
 
+static int json_skip(Json *j) { return json_skip_d(j, 0); }
+
 static int json_int(Json *j, int64_t *out) {
     json_space(j);
-    char *stop;
-    long long v = strtoll(j->p, &stop, 10);
-    if (stop == j->p || stop > j->end) return 0;
-    j->p = stop;
-    *out = v;
+    if (j->p >= j->end) return 0;
+    const char *p = j->p;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }  /* LCOV_EXCL_LINE: negative offset rejected by caller */
+    if (p >= j->end || *p < '0' || *p > '9') return 0;
+    uint64_t v = 0;
+    while (p < j->end && *p >= '0' && *p <= '9') {
+        uint64_t d = (uint64_t)(*p++ - '0');
+        if (v > ((uint64_t)INT64_MAX - d) / 10) return 0;
+        v = v * 10 + d;
+    }
+    j->p = p;
+    *out = neg ? -(int64_t)v : (int64_t)v;
     return 1;
 }
+
+#ifdef _WIN32
+#define st_seek _fseeki64
+#define st_tell _ftelli64
+#else
+#define st_seek fseeko
+#define st_tell ftello
+#endif
 
 /* load_safetensors(path): an object of the Arrays in the file, by name */
 static LubeValue st_load(LubeVM *vm, const char *path) {
@@ -354,13 +382,14 @@ static LubeValue st_load(LubeVM *vm, const char *path) {
     uint64_t hlen = 0;
     if (fread(len8, 1, 8, f) == 8)
         for (int i = 7; i >= 0; i--) hlen = hlen << 8 | len8[i];
-    if (hlen == 0 || hlen > 100000000 || !(header = (char *)malloc((size_t)hlen)) || fread(header, 1, (size_t)hlen, f) != hlen) {
+    if (hlen == 0 || hlen > 100000000 || !(header = (char *)malloc((size_t)hlen + 1)) || fread(header, 1, (size_t)hlen, f) != hlen) {
         r = lube->error(vm, "load_safetensors(): '%s' is not a safetensors file", path);
         goto out;
     }
-    fseek(f, 0, SEEK_END);
-    long total = ftell(f);
-    long base = (long)(8 + hlen);
+    header[hlen] = '\0';
+    st_seek(f, 0, SEEK_END);
+    int64_t total = (int64_t)st_tell(f);
+    int64_t base = (int64_t)(8 + hlen);
     Json j = {header, header + hlen};
     r = lube->new_object(vm);
     if (!json_char(&j, '{')) goto bad;
@@ -409,12 +438,17 @@ static LubeValue st_load(LubeVM *vm, const char *path) {
             goto out;
         }
         int64_t n = shape_size(nd, shape);
-        if (n < 0 || off[1] - off[0] != n * kinds[k].size || base + off[1] > total) goto bad;
+        if (n < 0 || off[1] - off[0] != n * kinds[k].size || total < base || off[1] > total - base) goto bad;
         Array *a;
         LubeValue av = arr_new(vm, kinds[k].to, nd, shape, &a, 0);
+        if (!a) {  /* LCOV_EXCL_START: out of memory */
+            lube->release(r);
+            r = av;
+            goto out;
+        }  /* LCOV_EXCL_STOP */
         unsigned char *raw = (unsigned char *)malloc((size_t)(n * kinds[k].size + 1));
         if (!raw) abort();  /* LCOV_EXCL_LINE: out of memory */
-        fseek(f, base + (long)off[0], SEEK_SET);
+        st_seek(f, base + off[0], SEEK_SET);
         if (fread(raw, 1, (size_t)(n * kinds[k].size), f) != (size_t)(n * kinds[k].size)) {  /* LCOV_EXCL_START: (its size was checked) */
             free(raw);
             lube->release(av);

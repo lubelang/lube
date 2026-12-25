@@ -6,7 +6,7 @@ import shapes
 import shapes.extra as ex
 import shapes as geometry
 
-let p = Point(3, 4)
+imut p = Point(3, 4)
 print(p, size(p), label(p), shapes.origin(), ex.label(shapes.Point(1, 2)))
 print(type(p), p is Point, p is shapes.Point, class_of(p).name, shapes, ex == ex)
 print(Square(2).side(), Square(2) is Point)

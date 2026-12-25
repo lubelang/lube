@@ -1,35 +1,35 @@
 # Programs that stop with an error (or check an edge of the syntax).
 # tests/cli.sh runs each one separately; '### name' starts a program.
 ### hex literal without digits
-let x = 0x
+imut x = 0x
 ### number literal too long
-let x = 1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
+imut x = 1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
 ### letter inside a number
-let x = 3abc
+imut x = 3abc
 ### line continuation
-let x = 1 + \
+imut x = 1 + \
   2
 print(x)
 ### stray backslash
-let x = 1 \ 2
+imut x = 1 \ 2
 ### unterminated string
-let s = "abc
+imut s = "abc
 ### unterminated interpolation
-let s = "a {b
+imut s = "a {b
 ### unterminated single-quoted string
-let s = 'abc
+imut s = 'abc
 ### strings nested too deeply
 print("{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{"{1}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}"}")
 ### brackets nested too deeply
-let x = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+imut x = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 ### the old pipe operator
-let x = [1, 2] |> len
+imut x = [1, 2] |> len
 ### control character
-let x = 
+imut x = 
 ### unexpected character
-let x = $
+imut x = $
 ### two expressions on one line
-let x = 1 2
+imut x = 1 2
 ### bad interpolation
 print("{1 2}")
 ### bad hex escape
@@ -49,31 +49,31 @@ line"))
 fn f(&x) {}
 f(&1)
 ### bad object key
-let m = {(1): 2}
+imut m = {(1): 2}
 ### Function has no default
-let f = Function
+imut f = Function
 ### missing expression
-let x = )
+imut x = )
 ### number after a dot
-let x = [1]
+imut x = [1]
 x.1
-### let without a value
-let x
-### var without a value
-var y
+### imut without a value
+imut x
+### mut without a value
+mut y
 ### Map value type missing
-let m = Map[String, 5]
+imut m = Map[String, 5]
 ### Map with one type
-let m = Map[String]
+imut m = Map[String]
 ### import with interpolation
-let x = 1
+imut x = 1
 import "{x}"
 ### import without a string
 import x
 ### unary minus nested too deeply
-let x = --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------1
+imut x = --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------1
 ### not nested too deeply
-let x = not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not true
+imut x = not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not true
 ### missing closing brace
 fn f() {
   return 1
@@ -95,7 +95,7 @@ fn f() 5
 ### bad second loop variable
 for a, 1 in [] {}
 ### unclosed typed list
-let l = String[1, 2
+imut l = String[1, 2
 ### changing a parameter
 fn f(n) { n = 1 }
 ### changing a loop variable
@@ -109,17 +109,17 @@ fn g() {
 }
 ### changing a built-in
 print = 1
-### changing a let in a block
+### changing an imut in a block
 if true {
-  let x = 1
+  imut x = 1
   x += 1
 }
 ### changing a top-level let
-let limit = 3
+imut limit = 3
 fn raise() { limit = 4 }
-### passing a let with &
+### passing an imut with &
 fn f(&x) {}
-let k = [1]
+imut k = [1]
 f(&k)
 ### break outside a loop
 break
@@ -129,8 +129,8 @@ fn f() { continue }
 return 1
 ### declared twice
 fn f() {
-  let a = 1
-  let a = 2
+  imut a = 1
+  imut a = 2
 }
 ### duplicate parameter
 fn f(a, b, a) {}
@@ -138,13 +138,13 @@ fn f(a, b, a) {}
 fn f(String) {}
 ### field declared again in a subclass
 class A {
-  var x = 1
+  mut x = 1
 }
 class B extends A {
-  var x = 2
+  mut x = 2
 }
 ### extending something that is not a class
-let NotAClass = 5
+imut NotAClass = 5
 class B extends NotAClass {}
 ### class inside a function
 fn f() {
@@ -169,13 +169,13 @@ class A {
 }
 ### field and method with one name
 class A {
-  var go = 1
+  mut go = 1
   fn go() => 2
 }
 ### field declared twice
 class A {
-  var x = 1
-  var x = 2
+  mut x = 1
+  mut x = 2
 }
 ### two constructors
 class A {
@@ -188,11 +188,11 @@ class A {
 }
 ### field without a starting value
 class A {
-  var x
+  mut x
 }
 ### unclosed class
 class A {
-  var x = 1
+  mut x = 1
 ### replacing this
 class A {
   fn reset() { this = A }
@@ -201,7 +201,7 @@ class A {
 class A {}
 A = 5
 ### is with something that is not a type
-let x = 5
+imut x = 5
 print(1 is x)
 ### is without a type
 print(1 is 2)
@@ -225,27 +225,27 @@ class B extends A {
 print(B())
 ### class name in a class field
 class Node {
-  var label = "n"
+  mut label = "n"
 }
 class Tree {
-  var root = Node
+  mut root = Node
 }
 print(Tree())
 ### method calling a sibling through this
 class Counter {
-  var n = 0
+  mut n = 0
   fn add() { this.n += 1 }
   fn add_twice() {
     this.add()
     this.add()
   }
 }
-var c = Counter
+mut c = Counter
 c.add_twice()
 print(c.n)
-### super method on a let
+### super method on an imut
 class A {
-  var n = 0
+  mut n = 0
   fn bump() { this.n += 1 }
   fn show() => this.n
 }
@@ -253,7 +253,7 @@ class B extends A {
   fn show() => super.show() + 100
   fn bump() { super.bump() }
 }
-let b = B()
+imut b = B()
 print(b.show())
 b.bump()
 ### strict: a parameter without a type
@@ -286,16 +286,16 @@ fn f(): Number {
 }
 ### a bare return in a function returning a class
 class Dog {
-  var name = ""
+  mut name = ""
 }
 fn adopt(): Dog {
   return
 }
 ### a bare return in a lambda with a return type
-let f = fn(): str { return }
+imut f = fn(): str { return }
 ### strict: return in a lambda without a return type
 #strict
-let f = fn() { return 1 }
+imut f = fn() { return 1 }
 ### a constructor with a return type
 class A {
   constructor(): A {}
@@ -312,28 +312,28 @@ fn f(x: 5) {}
 fn f(): => 1
 ### on a captured variable
 fn f() {
-  var x = 0
+  mut x = 0
   return fn() { on x { } }
 }
-### on a let in a function
+### on an imut in a function
 fn f() {
-  let x = 0
+  imut x = 0
   on x { }
 }
 ### on this outside a method
 fn f() { on this { } }
 ### on with a default
-var a = 0
+mut a = 0
 on a (old = 1, new) { }
 ### on a field that does not exist
 class P {
-  var hp = 1
+  mut hp = 1
   fn f() { on this.hpp { } }
 }
-var p = P()
+mut p = P()
 p.f()
 ### on a field of a number
-var n = 5
+mut n = 5
 fn f() { on n.x { } }
 f()
 ### on a missing global in a function
@@ -343,7 +343,7 @@ fn f() {
 f()
 ### break in an on block
 fn f() {
-  var x = 0
+  mut x = 0
   while true {
     on x { break }
   }
@@ -351,69 +351,69 @@ fn f() {
 ### strict: on parameters in a function need types
 #strict
 fn f() {
-  var x = 0
+  mut x = 0
   on x (a, b) { }
 }
 ### an on block's parameter type
 fn f() {
-  var x = 0
+  mut x = 0
   on x (a: str, b: str) { }
   x = 1
 }
 f()
 ### an error in an on block in a function
 fn f() {
-  var x = 0
+  mut x = 0
   on x { throw "boom" }
   x = 1
 }
 f()
 ### on blocks in a recursion too deep
 fn r(k) {
-  var x = 0
+  mut x = 0
   on x { }
   x = 1
   r(k + 1)
 }
 r(0)
 ### an on block that needs a variable lent out
-var score = 0
+mut score = 0
 fn main() {
-  var state = {n: 1}
+  mut state = {n: 1}
   on score { print(state.n) }
   update(&state)
 }
 fn update(&s) { score += 1 }
 main()
-### on a let
-let score = 0
+### on an imut
+imut score = 0
 on score { print(score) }
 ### on a built-in
 on print { }
 ### on several variables with (old, new)
-var a = 0
-var b = 0
+mut a = 0
+mut b = 0
 on a, b (old, new) { }
 ### on with one parameter
-var a = 0
+mut a = 0
 on a (value) { }
 ### on with an & parameter
-var a = 0
+mut a = 0
 on a (&old, new) { }
 ### on with a return type
-var a = 0
+mut a = 0
 on a (old, new): Number { }
 ### on without a block
-var a = 0
+mut a = 0
 on a print(a)
 ### on a variable that does not exist
 on missing_var { }
 ### strict: on parameters need types
 #strict
-var a = 0
+mut a = 0
 on a (old, new) { }
 ### an Isolate has no default value
-var i = Isolate
+mut i = Isolate
 ### component: in a function
 fn outer() {
   fn Inner() component {
@@ -426,8 +426,8 @@ class Box {
     return 1
   }
 }
-### component: a var parameter
-fn Card(var title) component {
+### component: a mut parameter
+fn Card(mut title) component {
   return title
 }
 ### component: with a return type
@@ -436,7 +436,7 @@ fn Card(): Number component {
 }
 ### component: no view at the end
 fn Card() component {
-  var n = 0
+  mut n = 0
 }
 ### component: an empty body
 fn Card() component { }
@@ -466,7 +466,7 @@ fn Card() component {
   return 0
 }
 ### component: on a global
-var score = 0
+mut score = 0
 fn Card() component {
   on score { }
   return score
@@ -475,15 +475,23 @@ fn Card() component {
 import web.div
 fn div() => 1
 print(div())
-### a component's let in a handler
+### a component's imut in a handler
 fn Card() component {
-  let shown = 1
+  imut shown = 1
   fn f() => shown
   return shown
 }
-### a component's let in its body
+### a component's imut in its body
 fn Card() component {
-  let shown = 1
-  var copy = shown
+  imut shown = 1
+  mut copy = shown
   return copy
 }
+### subclassing a plugin type
+import fs
+imut F = fs.File
+class Bad extends F {}
+### parse error in on target
+on a.123 { }
+### parse error in import dotted name
+import a.123

@@ -21,10 +21,13 @@
  */
 #include "array.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define NN_MAX_ELEMENTS ((int64_t)1 << 40)
 
 #ifdef __clang__  /* (no fused multiply-adds: the same results on every system) */
 #pragma STDC FP_CONTRACT OFF
@@ -207,12 +210,14 @@ FN(f_arange) {
     }
     int dtype = opt_dtype(vm, FNAME, opts, ARR_F32, &err);
     if (dtype < -1) return err;
-    if (v[2] == 0) return lube->error(vm, "arange(): the step cannot be 0");
+    if (!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2]) || v[2] == 0) return lube->error(vm, "arange(): the step cannot be 0");
     double count = ceil((v[1] - v[0]) / v[2]);
-    if (count > 1e12) return lube->error(vm, "arange(): that would be too long");
-    int64_t len = count > 0 ? (int64_t)count : 0;
+    if (!(count > 0)) count = 0;
+    if (count > (double)NN_MAX_ELEMENTS) return lube->error(vm, "arange(): that would be too long");
+    int64_t len = (int64_t)count;
     void *dp;
     LubeValue a = arr->make(vm, ARR_F64, 1, &len, &dp);
+    if (!dp) return a;  /* LCOV_EXCL_LINE: out of memory */
     for (int64_t i = 0; i < len; i++) ((double *)dp)[i] = v[0] + (double)i * v[2];
     LubeValue r = make_tensor(vm, a, dtype, opt_bool(vm, opts, "requires_grad", 0));
     lube->release(a);
@@ -428,14 +433,18 @@ FN(f_embedding) {
 FN(f_conv2d) {
     LubeValue b = argc > 2 && !is_object(argv[2]) ? argv[2] : lube->nothing();
     LubeValue opts = argc > 2 && is_object(argv[argc - 1]) ? argv[argc - 1] : lube->nothing();
-    return t_conv2d(vm, argv[0], argv[1], b, (int)opt_num(vm, opts, "stride", 1), (int)opt_num(vm, opts, "padding", 0));
+    double sd = opt_num(vm, opts, "stride", 1), pd = opt_num(vm, opts, "padding", 0);
+    if (!isfinite(sd) || sd != floor(sd) || sd < 1 || sd > INT_MAX || !isfinite(pd) || pd != floor(pd) || pd < 0 || pd > INT_MAX)
+        return lube->error(vm, "conv2d(): stride is a whole Number 1 or more, padding 0 or more");
+    return t_conv2d(vm, argv[0], argv[1], b, (int)sd, (int)pd);
 }
 
 static LubeValue pool_call(LubeVM *vm, int op, int argc, const LubeValue *argv) {
     if (lube->kind(argv[1]) != LUBE_NUMBER) return lube->error(vm, "pooling takes a kernel size (a Number)");
-    int k = (int)lube->number(argv[1]);
-    int s = argc > 2 ? (int)opt_num(vm, argv[2], "stride", k) : k;
-    return t_pool(vm, op, argv[0], k, s);
+    double kd = lube->number(argv[1]), sd = argc > 2 ? opt_num(vm, argv[2], "stride", kd) : kd;
+    if (!isfinite(kd) || kd != floor(kd) || kd < 1 || kd > INT_MAX || !isfinite(sd) || sd != floor(sd) || sd < 1 || sd > INT_MAX)
+        return lube->error(vm, "pooling: kernel size and stride must be whole Numbers of 1 or more");
+    return t_pool(vm, op, argv[0], (int)kd, (int)sd);
 }
 
 FN(f_max_pool2d) { return pool_call(vm, T_MAX_POOL, argc, argv); }
@@ -873,6 +882,12 @@ FN(f_Linear) {
     double bound = 1 / sqrt((double)s[0]);
     int64_t ws[2] = {s[1], s[0]}, bs = s[1];
     m->weight = parameter(vm, 2, ws, bound, 0);
+    if (lube->failed(m->weight)) {
+        LubeValue e = m->weight;
+        m->weight = lube->nothing();
+        lube->release(v);
+        return e;
+    }
     if (opt_bool(vm, opts, "bias", 1)) m->bias = parameter(vm, 1, &bs, bound, 0);
     return v;
 }
@@ -882,8 +897,10 @@ FN(f_Conv2d) {
     int s[3];
     LubeValue opts, err;
     if (!sizes(vm, "Conv2d", argc, argv, 3, s, &err) || !layer_options(vm, "Conv2d", argc, argv, 3, &opts, &err)) return err;
-    int stride = (int)opt_num(vm, opts, "stride", 1), pad = (int)opt_num(vm, opts, "padding", 0);
-    if (stride < 1 || pad < 0) return lube->error(vm, "Conv2d(): stride is 1 or more, padding 0 or more");
+    double sd = opt_num(vm, opts, "stride", 1), pd = opt_num(vm, opts, "padding", 0);
+    if (!isfinite(sd) || sd != floor(sd) || sd < 1 || sd > INT_MAX || !isfinite(pd) || pd != floor(pd) || pd < 0 || pd > INT_MAX)
+        return lube->error(vm, "Conv2d(): stride is 1 or more, padding 0 or more");
+    int stride = (int)sd, pad = (int)pd;
     Module *m;
     LubeValue v = module_new(vm, M_CONV2D, &m);
     m->a = s[0];
@@ -894,6 +911,12 @@ FN(f_Conv2d) {
     double bound = 1 / sqrt((double)s[0] * s[2] * s[2]);
     int64_t ws[4] = {s[1], s[0], s[2], s[2]}, bs = s[1];
     m->weight = parameter(vm, 4, ws, bound, 0);
+    if (lube->failed(m->weight)) {
+        LubeValue e = m->weight;
+        m->weight = lube->nothing();
+        lube->release(v);
+        return e;
+    }
     if (opt_bool(vm, opts, "bias", 1)) m->bias = parameter(vm, 1, &bs, bound, 0);
     return v;
 }
@@ -909,6 +932,12 @@ FN(f_Embedding) {
     m->b = s[1];
     int64_t ws[2] = {s[0], s[1]};
     m->weight = parameter(vm, 2, ws, 1, 1);
+    if (lube->failed(m->weight)) {
+        LubeValue e = m->weight;
+        m->weight = lube->nothing();
+        lube->release(v);
+        return e;
+    }
     return v;
 }
 
@@ -986,7 +1015,8 @@ FN(f_LeakyReLU) {
 
 static LubeValue softmax_module(LubeVM *vm, int kind, int argc, const LubeValue *argv) {
     double d = argc ? lube->number(argv[0]) : -1;
-    if (argc && (lube->kind(argv[0]) != LUBE_NUMBER || d != floor(d))) return lube->error(vm, "%s(): the dimension is a whole Number", MODULE_NAMES[kind]);
+    if (argc && (lube->kind(argv[0]) != LUBE_NUMBER || !isfinite(d) || d != floor(d) || fabs(d) > INT_MAX))
+        return lube->error(vm, "%s(): the dimension is a whole Number", MODULE_NAMES[kind]);
     Module *m;
     LubeValue v = module_new(vm, kind, &m);
     m->dim = (int)d;
@@ -1000,10 +1030,13 @@ static LubeValue pool_module(LubeVM *vm, int kind, int argc, const LubeValue *ar
     int s[1];
     LubeValue opts, err;
     if (!sizes(vm, MODULE_NAMES[kind], argc, argv, 1, s, &err) || !layer_options(vm, MODULE_NAMES[kind], argc, argv, 1, &opts, &err)) return err;
+    double sd = opt_num(vm, opts, "stride", s[0]);
+    if (!isfinite(sd) || sd != floor(sd) || sd < 1 || sd > INT_MAX)
+        return lube->error(vm, "%s(): stride is a whole Number of 1 or more", MODULE_NAMES[kind]);
     Module *m;
     LubeValue v = module_new(vm, kind, &m);
     m->k = s[0];
-    m->stride = (int)opt_num(vm, opts, "stride", s[0]);
+    m->stride = (int)sd;
     return v;
 }
 

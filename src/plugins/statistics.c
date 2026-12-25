@@ -129,7 +129,7 @@ static int data_of(LubeVM *vm, const char *fn, const LubeValue *argv, int i, Dat
 static int whole_of(LubeVM *vm, const char *fn, const LubeValue *argv, int i, double *out, LubeValue *err) {
     char num[32];
     *out = lube->number(argv[i]);
-    if (lube->kind(argv[i]) == LUBE_NUMBER && *out == floor(*out)) return 1;
+    if (lube->kind(argv[i]) == LUBE_NUMBER && isfinite(*out) && *out == floor(*out) && fabs(*out) <= 9007199254740992.0) return 1;
     lube->format_number(*out, num, sizeof num);
     *err = lube->error(vm, "%s() expects a whole Number as argument %d, got %s", fn, i + 1,
                        lube->kind(argv[i]) == LUBE_NUMBER ? num : lube->type_name(argv[i]));
@@ -867,14 +867,15 @@ FN(f_quantiles) {
     else {
         sort_numbers(d.x, ld);
         int64_t m = (int64_t)ld + (inclusive ? -1 : 1), nn = (int64_t)n;
+        int64_t mq = m / nn, mr = m % nn;
         for (int64_t i = 1; i < nn; i++) {
-            int64_t j = i * m / nn, delta;
+            int64_t j0 = i * mq + (i * mr) / nn, rem = (i * mr) % nn, j, delta;
             if (inclusive) {
-                delta = i * m - j * nn;
-                j++;  /* (data[j] and data[j + 1], as data[j - 1] and data[j] below) */
+                j = j0 + 1;  /* (data[j0] and data[j0 + 1], as data[j - 1] and data[j] below) */
+                delta = rem;
             } else {
-                j = j < 1 ? 1 : j > (int64_t)ld - 1 ? (int64_t)ld - 1 : j;
-                delta = i * m - j * nn;
+                j = j0 < 1 ? 1 : j0 > (int64_t)ld - 1 ? (int64_t)ld - 1 : j0;
+                delta = (j0 - j) * nn + rem;
             }
             double a = d.x[j - 1], b = d.x[j];
             lube->list_push(out, lube->number_value((a * (double)(nn - delta) + b * (double)delta) / n));
@@ -1280,6 +1281,7 @@ FN(m_samples) {
     void *gen;
     int shared;
     WHOLE(1, n);
+    if (n > 2147483647.0) return lube->error(vm, "samples(): n is too large");
     if (argc > 2) NEED(lube->kind(argv[2]) == LUBE_OBJECT, 2, "an object of options");
     const char *why = generator(vm, argc, argv, 2, buf, &gen, &shared);
     if (why) return lube->error(vm, "samples(): %s", why);

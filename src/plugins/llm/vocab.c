@@ -29,11 +29,11 @@ static uint32_t hash_of(const char *s, size_t n) {
 }
 
 static void hash_build(Hash *h, const Str *keys, int n) {
-    uint32_t cap = 16;
-    while (cap < (uint32_t)n * 2) cap *= 2;
+    size_t cap = 16;
+    while (cap < (size_t)n * 2) cap *= 2;
     h->slot = (int32_t *)calloc(cap, sizeof(int32_t));
     if (!h->slot) abort();  /* LCOV_EXCL_LINE: out of memory */
-    h->mask = cap - 1;
+    h->mask = (uint32_t)(cap - 1);
     h->keys = keys;
     for (int i = 0; i < n; i++) {
         uint32_t at = hash_of(keys[i].s, keys[i].n) & h->mask;
@@ -172,11 +172,11 @@ static int vocab_load(Vocab *v, const Gguf *g, char *err, size_t errsize) {
     if (str_is(model, "llama")) v->kind = VOCAB_SPM;
     else if (str_is(model, "gpt2")) v->kind = VOCAB_BPE;
     else {
-        snprintf(err, errsize, "has a tokenizer of kind '%.*s' (llm knows llama's and gpt2's)", (int)model.n, model.s);
+        snprintf(err, errsize, "has a tokenizer of kind '%.*s' (llm knows llama's and gpt2's)", str_lim(model.n), model.s);
         return 0;
     }
     const Kv *tokens = kv_array(g, "tokenizer.ggml.tokens", GV_STR);
-    if (!tokens || tokens->count == 0 || tokens->count > 0x7fffffff) {
+    if (!tokens || tokens->count == 0 || tokens->count > (1u << 28)) {
         snprintf(err, errsize, "has no tokens (tokenizer.ggml.tokens)");
         return 0;
     }
@@ -612,7 +612,8 @@ static void token_piece(const Vocab *v, int id, int special, Text *t) {
     } else if (a == TOK_USER) {
         text_add(t, s->s, s->n);
     } else if (a == TOK_BYTE && v->kind == VOCAB_SPM && s->n == 6) {
-        unsigned char b = (unsigned char)strtol(s->s + 3, NULL, 16);
+        char buf[3] = {s->s[3], s->s[4], 0};
+        unsigned char b = (unsigned char)strtol(buf, NULL, 16);
         text_add(t, &b, 1);
     } else if (v->kind == VOCAB_SPM) {
         for (size_t i = 0; i < s->n; i++) {

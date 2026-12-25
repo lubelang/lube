@@ -1,0 +1,57 @@
+// The VM's shortcuts for globals (see globals.lube), in spawned isolates.
+// In a spawned isolate a global is made the first time it is used: by whatever reads or assigns it first.
+fn make_offset() => 100
+mut factor = 3
+mut offset = make_offset()
+mut table = [10, 20, 30]
+mut conf = {scale: 2, name: "iso"}
+mut tally = 0
+mut bag = []
+mut label = "L"
+mut limit = 2
+fn by_operator(x) => x * factor + offset
+fn by_compare(x) {
+  if x < limit { return "below" }
+  if label == "L" { return "L" }
+  return "other"
+}
+fn by_index(i) => table[i] + table[limit]
+fn by_field(x) => conf.scale * x
+fn by_assign(x) {
+  tally += x
+  tally = tally + 1
+  for i in 0..3 { tally += i }
+  return tally
+}
+fn by_push(x) {
+  bag.push(x)
+  bag.push("{x}!")
+  for i in 0..2 { bag.push(i) }
+  return bag
+}
+fn by_push_global(x) {
+  for i in 0..2 { bag.push(factor) }
+  bag.push(offset + x)
+  bag.push([label, limit])
+  return bag
+}
+fn by_store(x) {
+  table[0] = x
+  conf.scale += x
+  return [table, conf]
+}
+class Unit {
+  mut size = 5
+  constructor() { tally += 1000 }
+}
+fn by_class() => [Unit.size, Unit == Unit, tally]
+print(spawn(by_operator, 2).join(), spawn(by_compare, 1).join(), spawn(by_compare, 5).join())
+print(spawn(by_index, 1).join(), spawn(by_field, 4).join(), spawn(by_assign, 5).join())
+print(spawn(by_push, 7).join(), spawn(by_store, 9).join(), spawn(by_class).join())
+print(spawn(by_push_global, 1).join())
+print(tally, bag, table, conf)
+fn fails() { throw "no starting value" }
+fn uses_broken(x) => broken + x
+fn sets_broken(x) { broken = x }
+mut broken = 5
+print(spawn(uses_broken, 1).join())

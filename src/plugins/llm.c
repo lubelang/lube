@@ -316,6 +316,7 @@ FN(m_tensor) {
     for (int d = 0; d < t->ndim; d++) shape[d] = t->ne[t->ndim - 1 - d];
     void *data;
     LubeValue a = arr->make(vm, ARR_F32, t->ndim, shape, &data);
+    if (!data) return a;  /* LCOV_EXCL_LINE: out of memory */
     int64_t rows = t->ne[1] * t->ne[2] * t->ne[3], rb = type_row_bytes(t->type, t->ne[0]);
     for (int64_t r = 0; r < rows; r++) dequant_row(t->type, t->data + r * rb, (float *)data + r * t->ne[0], t->ne[0]);
     return a;
@@ -368,6 +369,7 @@ static LubeValue logits_array(LubeVM *vm, const Model *m) {
     int64_t n = m->n_vocab;
     void *data;
     LubeValue a = arr->make(vm, ARR_F32, 1, &n, &data);
+    if (!data) return a;  /* LCOV_EXCL_LINE: out of memory */
     memcpy(data, m->logits, sizeof(float) * (size_t)n);
     return a;
 }
@@ -417,7 +419,9 @@ typedef struct {
 
 static int by_logit(const void *a, const void *b) {
     const Cand *x = (const Cand *)a, *y = (const Cand *)b;
-    if (x->logit != y->logit) return x->logit < y->logit ? 1 : -1;
+    int nx = isnan(x->logit), ny = isnan(y->logit);
+    if (nx != ny) return nx - ny;
+    if (!nx && x->logit != y->logit) return x->logit < y->logit ? 1 : -1;
     return x->id - y->id;
 }
 

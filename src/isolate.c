@@ -49,9 +49,7 @@ static unsigned long epoch; /* counts changes */
 static int leaked;          /* an isolate's leak check failed (LUBE_CHECK_LEAKS builds) */
 static int doomed;          /* the program has ended with every isolate left waiting */
 
-static void world_init(void) {
-    if (!world) world = lock_new();
-}
+static void world_init(void) { lube_lock_once(&world); }
 
 /* Something a waiter may want happened (world lock held). */
 static void changed(void) {
@@ -81,11 +79,18 @@ static int wait_change(Interp *I) {
 
 /* ---------- messages: values copied between heaps ---------- */
 
+typedef struct {
+    struct LubeType *type;
+    void *handle;
+} SharedForeign;
+
 typedef struct Message {
     struct Message *next;
     StrBuf data;
     struct Channel **channels;  /* channels inside the value: each holds a reference */
     int nchannels;
+    SharedForeign *shared;      /* shareable plugin objects (AtomicInt, Mutex, SharedBuf, Mmap...) */
+    int nshared;
 } Message;
 
 typedef struct Channel {
@@ -93,9 +98,14 @@ typedef struct Channel {
     size_t count, capacity;     /* capacity 0: no limit */
     int closed;
     int refs;                   /* wrappers (in any isolate) and messages holding it */
+    int qrefs;                  /* references from messages currently queued inside channels */
+    int mark;                   /* cycle sweep when refs > 0 && refs == qrefs */
+    struct Channel *prev, *next;
 } Channel;
 
-enum { M_NUM, M_TRUE, M_FALSE, M_INT, M_STR, M_STROBJ, M_LIST, M_MAP, M_INSTANCE, M_RANGE, M_CHANNEL, M_BYTES, M_MONEY };
+static Channel *all_channels;   /* all live channels (world lock) */
+
+enum { M_NUM, M_TRUE, M_FALSE, M_INT, M_STR, M_STROBJ, M_LIST, M_MAP, M_INSTANCE, M_RANGE, M_CHANNEL, M_BYTES, M_MONEY, M_FOREIGN };
 
 static void put_u32(StrBuf *sb, size_t n) {
     uint32_t v = (uint32_t)n;
@@ -111,6 +121,9 @@ static void message_free(Message *m) {
     for (int i = 0; i < m->nchannels; i++)
         if (m->channels[i]) channel_release(m->channels[i]);
     free(m->channels);
+    for (int i = 0; i < m->nshared; i++)
+        if (m->shared[i].handle) lube_foreign_unshare_handle(m->shared[i].type, m->shared[i].handle);
+    free(m->shared);
     sb_free(&m->data);
     free(m);
 }
@@ -120,7 +133,7 @@ static void message_free(Message *m) {
 /* Copies v into the message. 0, or -1 after raising an error. */
 static int encode(Interp *I, Message *m, Value v, int depth) {
     StrBuf *sb = &m->data;
-    if (depth > MAX_SEND_DEPTH) {
+    if (depth > MAX_SEND_DEPTH || !lube_stack_ok(I)) {
         lube_error(I, "this value is nested too deeply to send to another isolate (at most %d levels)", MAX_SEND_DEPTH);
         return -1;
     }
@@ -156,7 +169,7 @@ static int encode(Interp *I, Message *m, Value v, int depth) {
         }
         put_u32(sb, mp->count);
         for (size_t i = 0; i < mp->used; i++) {
-            if (!mp->entries[i].live) continue;
+            if (!MAP_LIVE(mp->entries[i])) continue;
             if (encode(I, m, mp->entries[i].key, depth + 1) < 0 || encode(I, m, mp->entries[i].value, depth + 1) < 0)
                 return -1;
         }
@@ -185,6 +198,16 @@ static int encode(Interp *I, Message *m, Value v, int depth) {
         sb_putc(sb, M_CHANNEL);
         put_u32(sb, (size_t)m->nchannels++);
     } else {
+        struct LubeType *ft = NULL;
+        void *fh = NULL;
+        if (lube_foreign_share(v, &ft, &fh)) {
+            m->shared = xrealloc(m->shared, sizeof(SharedForeign) * (size_t)(m->nshared + 1));
+            m->shared[m->nshared].type = ft;
+            m->shared[m->nshared].handle = fh;
+            sb_putc(sb, M_FOREIGN);
+            put_u32(sb, (size_t)m->nshared++);
+            return 0;
+        }
         lube_error(I, "%s cannot be sent to another isolate: only data can (numbers, text, bytes, lists, maps, "
                       "instances and channels)", with_article(type_name(v)));
         return -1;
@@ -198,6 +221,8 @@ static Message *new_message(void) {
     sb_init(&m->data);
     m->channels = NULL;
     m->nchannels = 0;
+    m->shared = NULL;
+    m->nshared = 0;
     return m;
 }
 
@@ -323,6 +348,13 @@ static Value decode(Reader *r) {
         r->pos += 25;
         return OBJ_VAL(new_range(a, b, s, inclusive));
     }
+    case M_FOREIGN: {
+        uint32_t i = get_u32(r);
+        SharedForeign *sf = &r->m->shared[i];
+        void *h = sf->handle;
+        if (r->take) sf->handle = NULL;
+        return lube_foreign_attach(I, sf->type, h, r->take);
+    }
     default:  /* M_CHANNEL */
         break;
     }
@@ -349,17 +381,79 @@ static Value decode_message(Interp *I, Message *m, int take) {
 
 /* ---------- channels ---------- */
 
+static void channel_unlink(Channel *ch) {
+    if (ch->prev) ch->prev->next = ch->next;
+    else all_channels = ch->next;
+    if (ch->next) ch->next->prev = ch->prev;
+    ch->prev = ch->next = NULL;
+}
+
+static void msg_qrefs(const Message *m, int delta) {
+    for (int i = 0; i < m->nchannels; i++)
+        if (m->channels[i]) m->channels[i]->qrefs += delta;
+}
+
 void channel_release(Channel *ch) {
+    Message *dead_msgs = NULL;
+    Channel *dead_chs = NULL;
     lock_acquire(world);
-    int last = --ch->refs == 0;
+    --ch->refs;
+    if (ch->refs == 0) {
+        channel_unlink(ch);
+        while (ch->head) {  /* messages nobody received (they may hold other channels) */
+            Message *m = ch->head;
+            ch->head = m->next;
+            msg_qrefs(m, -1);
+            m->next = dead_msgs;
+            dead_msgs = m;
+        }
+        ch->next = dead_chs;
+        dead_chs = ch;
+    } else if (ch->refs == ch->qrefs) {
+        /* No isolate or isolate-message holds ch: sweep for unreachable channel cycles (e.g. ch.send(ch)). */
+        for (Channel *c = all_channels; c; c = c->next) c->mark = c->refs > c->qrefs;
+        int again = 1;
+        while (again) {
+            again = 0;
+            for (Channel *c = all_channels; c; c = c->next) {
+                if (!c->mark) continue;
+                for (Message *m = c->head; m; m = m->next)
+                    for (int i = 0; i < m->nchannels; i++)
+                        if (m->channels[i] && !m->channels[i]->mark) {
+                            m->channels[i]->mark = 1;
+                            again = 1;
+                        }
+            }
+        }
+        for (Channel *c = all_channels, *next; c; c = next) {
+            next = c->next;
+            if (c->mark) continue;
+            channel_unlink(c);
+            while (c->head) {
+                Message *m = c->head;
+                c->head = m->next;
+                msg_qrefs(m, -1);
+                m->next = dead_msgs;
+                dead_msgs = m;
+            }
+            c->next = dead_chs;
+            dead_chs = c;
+        }
+        for (Message *m = dead_msgs; m; m = m->next)
+            for (int i = 0; i < m->nchannels; i++)
+                if (m->channels[i] && !m->channels[i]->mark) m->channels[i] = NULL;
+    }
     lock_release(world);
-    if (!last) return;
-    while (ch->head) {  /* messages nobody received (they may hold other channels) */
-        Message *m = ch->head;
-        ch->head = m->next;
+    while (dead_msgs) {
+        Message *m = dead_msgs;
+        dead_msgs = m->next;
         message_free(m);
     }
-    free(ch);
+    while (dead_chs) {
+        Channel *c = dead_chs;
+        dead_chs = c->next;
+        free(c);
+    }
 }
 
 static Channel *channel_arg(Interp *I, const char *fn, Value v) {
@@ -378,6 +472,7 @@ static int channel_get(Interp *I, Channel *ch, Message **out) {
             ch->head = m->next;
             if (!ch->head) ch->tail = NULL;
             ch->count--;
+            msg_qrefs(m, -1);
             changed();  /* there is room for a waiting sender */
             lock_release(world);
             *out = m;
@@ -405,6 +500,14 @@ NATIVE(n_channel) {
     ch->capacity = capacity;
     ch->closed = 0;
     ch->refs = 1;
+    ch->qrefs = 0;
+    ch->mark = 0;
+    lock_acquire(world);
+    ch->prev = NULL;
+    ch->next = all_channels;
+    if (all_channels) all_channels->prev = ch;
+    all_channels = ch;
+    lock_release(world);
     return wrap_channel(ch);
 }
 
@@ -434,6 +537,7 @@ NATIVE(n_send) {
     else ch->head = m;
     ch->tail = m;
     ch->count++;
+    msg_qrefs(m, 1);
     changed();
     lock_release(world);
     return NIL_VAL;
@@ -465,6 +569,7 @@ NATIVE(n_try_receive) {  /* a value if one is waiting, else the default: never w
         ch->head = m->next;
         if (!ch->head) ch->tail = NULL;
         ch->count--;
+        msg_qrefs(m, -1);
         changed();
     }
     lock_release(world);
@@ -595,7 +700,7 @@ static Program *snapshot(Interp *I) {
         p->bundle = xmalloc(sizeof(struct ProgFile) * (size_t)(I->bundle->count ? I->bundle->count : 1));
         for (size_t i = 0; i < I->bundle->used; i++) {
             MapEntry *e = &I->bundle->entries[i];
-            if (!e->live) continue;
+            if (!MAP_LIVE(*e)) continue;
             struct ProgFile *f = &p->bundle[p->nbundle++];
             f->path = copy_text(AS_STRING(e->key)->chars, AS_STRING(e->key)->length);
             f->len = AS_STRING(e->value)->length;
@@ -756,7 +861,7 @@ static void isolate_main(void *arg) {
  * waiting for something that can never happen gets a deadlock error (and
  * ends), so this never hangs on a forgotten close(). */
 void lube_wait_isolates(void) {
-    if (!world) return;
+    world_init();
     lock_acquire(world);
     while (running > 1) {
         if (!doomed && blocked + 1 >= running) {  /* every one left is waiting: wake them to a deadlock error */
@@ -767,11 +872,12 @@ void lube_wait_isolates(void) {
         unsigned long seen = epoch;
         while (epoch == seen) lock_wait(world);
     }
+    doomed = 0;
     lock_release(world);
 }
 
 int lube_isolates_leaked(void) {
-    if (!world) return 0;
+    world_init();
     lock_acquire(world);
     int r = leaked;
     lock_release(world);
@@ -819,8 +925,8 @@ static Value start_isolate(Interp *I, FuncDecl *d, Message *args, int map, Progr
     if (!thread_start(isolate_main, iso, LUBE_STACK_SIZE)) {  /* LCOV_EXCL_START: the system has no threads left */
         lock_acquire(world);
         running--;
-        p->refs--;
         lock_release(world);
+        program_release(p);
         iso->refs = 1;
         isolate_release(iso);
         return lube_error(I, "cannot start an isolate: the system has no more threads");
@@ -923,6 +1029,7 @@ NATIVE(n_parallel_map) {
             break;
         }
         Value h = start_isolate(I, d, m, 1, p);
+        if (IS_ERR(h)) { err = ERR_VAL; break; }  /* LCOV_EXCL_LINE: thread_start failed */
         handles[started++] = h;
     }
     program_release(p);

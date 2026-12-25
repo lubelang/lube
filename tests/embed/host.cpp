@@ -12,7 +12,7 @@ int main() {
     std::map<std::string, double> stats;
 
     std::cout << "-- running code" << std::endl;
-    vm.run("var level = 1\nfn greet(who) => \"hello, {who}\"\nprint(\"ready\")", "setup");
+    vm.run("mut level = 1\nfn greet(who) => \"hello, {who}\"\nprint(\"ready\")", "setup");
     std::cout << "level " << vm.get("level").number() << ", " << vm.call("greet", {vm.str("C++")}).str() << std::endl;
 
     std::cout << "-- functions in C++" << std::endl;
@@ -58,7 +58,7 @@ int main() {
 
     std::cout << "-- errors" << std::endl;
     try {
-        vm.run("let x = 1 / [1]", "broken");
+        vm.run("imut x = 1 / [1]", "broken");
     } catch (const lube::Error &e) {
         std::cout << "lube::Error: " << e.what();
     }

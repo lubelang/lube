@@ -19,8 +19,8 @@ print(Complex("inf+nanj"), Complex("-Infinity-INFj"), Complex("NaN"), Complex("1
 print(Complex("1e+2+3e-1j"), Complex("(4)"), Complex("0j"), Complex("-0-0j"), Complex(" 7 "), Complex("1_000_000.000_1j"))
 
 // parts
-let z = Complex(3, 4)
-let w = Complex(1, -2)
+imut z = Complex(3, 4)
+imut w = Complex(1, -2)
 print(z.real, z.imag, z.conjugate(), w.conjugate(), Complex(5).imag, abs(z), abs(Complex(0, -2)), abs(Complex(-inf, nan)), abs(Complex(nan, inf)))
 print(abs(Complex(nan, 1)), r(abs(Complex(1, 1))), abs(Complex(1e308, 1e308)) > 1e308, abs(-5), abs(5), abs(-0.0), abs(-inf), abs(nan), abs(-2.5))
 
@@ -63,7 +63,7 @@ print(isclose(Complex(0, 0), Complex(0, 1e-10), {abs_tol: 1e-9}), isclose(z, Com
 
 // with text, as + does with any value
 print("z = " + z, z + " (z)", "{z} and {w}", [z, w])
-var long = "x"
+mut long = "x"
 for i in 0..300 { long += "y" }
 print(len(long + z), len(Complex(1, 1) + long))
 

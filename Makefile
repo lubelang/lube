@@ -7,12 +7,12 @@
 # file: the static Linux release is built this way).
 
 CC      ?= cc
-CFLAGS  ?= -O2
+CFLAGS  ?= -O3
 CFLAGS  += -std=c99 -Wall -Wextra -Wno-unused-parameter -pedantic
 LDLIBS  += -lm -lpthread
 UNAME   := $(shell uname -s 2>/dev/null)
 EXE     :=
-PLUGINS := fs net audio gfx array math cmath random statistics nn learn llm web
+PLUGINS := fs net audio gfx array math cmath random statistics nn learn llm web mem ffi sys sync
 
 # Give the interpreter a 64 MB stack on macOS and Windows so deep recursion
 # works. (On Linux the main thread's stack is set by `ulimit -s`, usually
@@ -40,6 +40,8 @@ else
     PLUGIN_LIBS_audio := -ldl  # sound: ALSA, opened when the first sound plays
     PLUGIN_LIBS_gfx := -ldl  # windows: X11, opened when the first window opens
     PLUGIN_LIBS_array := -ldl  # the system's BLAS (OpenBLAS), if it has one
+    PLUGIN_LIBS_ffi := -ldl
+    PLUGIN_LIBS_sync := -lpthread
   endif
 endif
 ifdef STACK
@@ -61,6 +63,7 @@ endif
 OBJ  := $(SRC:src/%.c=build/%.o)
 LIB_OBJ := $(filter-out build/main.o,$(OBJ))  # (Lube for a host program: lube_embed.h)
 EXE_OBJ := $(filter-out build/embed.o,$(OBJ))  # (and the lube command, which hosts no one)
+NATIVE_OBJ := $(filter-out build/embed.o build/nativetab.o,$(OBJ))  # (lube --build --native links this)
 PREFIX ?= /usr/local
 
 # The checking builds have the plugins inside, so the sanitizers watch them too.
@@ -68,7 +71,7 @@ CHECK_SRC := $(wildcard src/*.c) $(PLUGIN_SRC)
 PLUGIN_PARTS := $(wildcard src/plugins/*/*.c src/plugins/*.h) src/lube_gfx.h  # (what plugins include)
 CHECK_LIBS := $(LDLIBS) $(PLUGIN_LIBS_net) $(PLUGIN_LIBS_gfx)
 
-all: lube$(EXE) $(PLUGIN_FILES) liblube.a
+all: lube$(EXE) $(PLUGIN_FILES) liblube.a liblube_native.a
 
 lube$(EXE): $(EXE_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $(EXE_OBJ) $(LDLIBS)
@@ -84,6 +87,10 @@ lib: liblube.a
 liblube.a: $(LIB_OBJ)
 	rm -f $@
 	$(AR) rcs $@ $(LIB_OBJ)
+
+liblube_native.a: $(NATIVE_OBJ)
+	rm -f $@
+	$(AR) rcs $@ $(NATIVE_OBJ)
 
 build/%.o: src/%.c src/lube.h src/lube_plugin.h src/lube_embed.h src/interp_ops.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -101,6 +108,10 @@ plugins/nn$(PLUGIN_EXT): $(wildcard src/plugins/nn/*.c) src/plugins/array.h src/
 plugins/learn$(PLUGIN_EXT): $(wildcard src/plugins/learn/*.c) src/plugins/array.h
 plugins/llm$(PLUGIN_EXT): $(wildcard src/plugins/llm/*.c) src/plugins/array.h
 plugins/web$(PLUGIN_EXT): $(wildcard src/plugins/web/*.c)
+plugins/mem$(PLUGIN_EXT): src/plugins/mem_api.h
+plugins/ffi$(PLUGIN_EXT): src/plugins/mem_api.h
+plugins/sys$(PLUGIN_EXT): src/plugins/mem_api.h
+plugins/sync$(PLUGIN_EXT): src/plugins/mem_api.h
 
 # The page script: client.c is made from client.js (needs python3; only after changing client.js).
 web-client:
@@ -168,6 +179,6 @@ pgo: all
 	CFLAGS="-O2 -fprofile-instr-use=$(CURDIR)/build/pgo/lube.profdata -Wno-profile-instr-unprofiled" $(MAKE) all
 
 clean:
-	rm -rf build plugins lube lube.exe liblube.a lube-check lube-check.dSYM lube-tsan lube-tsan.dSYM
+	rm -rf build plugins lube lube.exe liblube.a liblube_native.a lube-check lube-check.dSYM lube-tsan lube-tsan.dSYM
 
 .PHONY: all lib test check tsan coverage install clean pgo web-client browser

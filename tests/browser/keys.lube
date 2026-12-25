@@ -2,8 +2,8 @@
 // and a handler that fails.
 import web.*
 fn L() component {
-  var names = ["a", "b", "c", "d"]
-  var extra = 0
+  mut names = ["a", "b", "c", "d"]
+  mut extra = 0
   fn flip() { names = names.reverse() }
   fn rotate() { names = names.slice(1) + [names[0]] }
   fn more() { extra += 1 }
@@ -19,7 +19,7 @@ fn L() component {
     textarea({id: "t"}, "server text {extra}"),
     select({id: "s"}, option({value: "1"}, "one"), option({value: "2", selected: extra > 0}, "two")))
 }
-let app = App()
+imut app = App()
 app.page("/", fn(r) => L())
 app.get("/stop", fn(r) {  // (run.mjs stops it so: it ends as a program does, and lube-check checks for leaks)
   app.stop()

@@ -1,13 +1,13 @@
 # Lube
 
-Lube is a small scripting language with a smooth syntax: no semicolons, string interpolation, closures, classes, a `|` pipe operator, and method-style calls on everything. Every value carries its type, a `var` keeps the type it starts with, and there is no null.
+Lube is a fast, general-purpose and systems programming language with a smooth syntax: no semicolons, string interpolation, closures, classes, a `|` pipe operator, and method-style calls on everything. Every value carries its type, a `mut` keeps the type it starts with, and there is no null. Run it as a script, compile to standalone native executables (`--build --native`), or drop into explicit `unsafe` blocks for raw memory, C FFI, OS primitives, and shared-memory concurrency.
 
 It manages memory **without a garbage collector**. It does this without lifetimes or a borrow checker either: every value has exactly one owner, and memory is freed the moment that owner lets go.
 
 ```lube
-let words = "the quick brown fox jumps over the lazy dog".split()
+imut words = "the quick brown fox jumps over the lazy dog".split()
 
-let longest = words
+imut longest = words
   | filter(fn(w) => len(w) > 3)
   | map(fn(w) => w.upper())
   | sort()
@@ -65,12 +65,12 @@ native: fib, collatz, mandel
 built app: 1 file, 339570 bytes
 ```
 
-`--native` also compiles the program's functions that compute only with Numbers and Bools to machine code, through the system's C compiler. A function qualifies when its result is typed `Number` or `Bool` (or it returns nothing), each parameter is typed `Number` or `Bool` or is a record (below), and its body uses only:
+`--native` also compiles the program's functions that compute only with Numbers and Bools — or with sized integers (`int8..uint64`), bitwise operators, wrapping/saturating math, bit-casts, `unsafe` blocks, and read-only `Bytes` (`len(b)`, `b[i]`) — to machine code, through the system's C compiler. A function qualifies when its result is typed `Number`, `Bool`, or a sized integer (or it returns nothing), each parameter is typed `Number`, `Bool`, a sized integer, `Bytes`, or is a record (below), and its body uses only:
 - arithmetic, comparisons, `and`, `or` and `not`;
 - `if`, `while`, and `for` over a range (`0..n`, `1..=n`);
-- local `var`s and `let`s;
+- local `mut`s and `imut`s;
 - lists of Numbers or of Bools that the function makes itself (`[0] * n`, `Number[]`, `[a, b]`), and indexes, changes, pushes to and measures with `len`, but never passes on or returns;
-- records: an untyped parameter that the function uses as an object or class instance (`p.x`), or as a list of them (`bodies[i].vx`, `for b in bodies`, `len(bodies)`), reading and changing their Number fields (up to 16 of them). Copies (`let b = bodies[i]`) work too. As on the VM, changes reach the caller only through a `&` parameter;
+- records: an untyped parameter that the function uses as an object or class instance (`p.x`), or as a list of them (`bodies[i].vx`, `for b in bodies`, `len(bodies)`), reading and changing their Number fields (up to 16 of them). Copies (`imut b = bodies[i]`) work too. As on the VM, changes reach the caller only through a `&` parameter;
 - values: an untyped parameter that isn't a record holds any value, read with `len(t)` and `t[i]` (lists of lists, a list of Numbers from the VM...), passed on, and turned into a Number or Bool where one is needed; a list literal makes a new one (`[left, right]`), and a function without a written result type returns one;
 - calls to other such functions (passing records on, with `&` or without) and to the math built-ins (`sqrt`, `abs`, `floor`, `pow`, `log`...);
 - method calls on a record, when the method qualifies too and only one class has a method of that name.
@@ -89,14 +89,14 @@ fn names(n: Number): str => "{n}"   // not compiled (text): runs on the VM
 
 ```lube
 class Body {
-  var x = 0
-  var vx = 1
+  mut x = 0
+  mut vx = 1
   fn move(dt: Number) { this.x += this.vx * dt }   // compiled: a method
 }
 fn advance(&bodies, dt: Number) {   // compiled: a list of records
   for i in 0..len(bodies) { bodies[i].move(dt) }
 }
-var bodies = [Body(), Body()]
+mut bodies = [Body(), Body()]
 for step in 0..1000 { advance(&bodies, 0.01) }   // compiled: a top-level loop
 ```
 
@@ -108,7 +108,7 @@ The machine code computes exactly what the VM would, down to the last bit of eve
 ./lube --build --native --fast app.lube -o app
 ```
 
-It needs a C compiler (`cc`, or `CC`; `gcc` on Windows) when building, not when running, and Lube's C sources: the `src` folder next to `lube`, or the folder `LUBE_SRC` names. On the benchmarks in `bench/vs_rust`, the native builds run `fib` 25 times faster than the VM, the arithmetic `loop` 11 times faster, the `sieve` (a list of Bools) 27 times faster in a twelfth of the memory, `nbody` (a list of class instances, stepped by a top-level loop) 58 times faster, `methods` (a method called five million times) 44 times faster, and `trees` (building and walking lists of lists) 6 times faster. That's 1.7, 2.2, 1.3, 1.3, 1.5 and 0.7 times the time of the same programs in Rust, and `sort` (a top-level loop filling a list of a million Numbers, then `sort()`) takes 1.2 times as long. Over all ten benchmarks, the geometric mean is 1.35 times Rust's time with `--native`, and 1.2 times with `--native --fast` (`python3 bench/vs_rust/run.py --native [--fast]`).
+It needs a C compiler (`cc`, or `CC`; `gcc` on Windows) when building, not when running, and Lube's C sources: the `src` folder next to `lube`, or the folder `LUBE_SRC` names. On the benchmarks in `bench/vs_rust`, the native builds run `fib` 25 times faster than the VM, the arithmetic `loop` 11 times faster, the `sieve` (a list of Bools) 27 times faster in a twelfth of the memory, `nbody` (a list of class instances, stepped by a top-level loop) 58 times faster, `methods` (a method called five million times) 44 times faster, and `trees` (building and walking lists of lists) 6 times faster. That's 1.7, 2.2, 1.3, 1.3, 1.5 and 0.7 times the time of the same programs in Rust, and `sort` (a top-level loop filling a list of a million Numbers, then `sort()`) takes 1.2 times as long. Over all ten benchmarks, the geometric mean is 1.2 times Rust's time with `--native`, and 1.05 times with `--native --fast` (`python3 bench/vs_rust/run.py --native [--fast]`).
 
 ### Small executables: `lube --build --small`
 
@@ -135,8 +135,8 @@ Like `--native`, it needs a C compiler when building (Raspberry Pi OS comes with
 Lube gives every value **value semantics**, the way numbers already behave in every language:
 
 ```lube
-var a = [1, 2, 3]
-var b = a          # b gets its own copy
+mut a = [1, 2, 3]
+mut b = a          # b gets its own copy
 b.push(4)
 print(a, b)        # [1, 2, 3] [1, 2, 3, 4]
 ```
@@ -149,39 +149,39 @@ What follows from that:
 - **Memory is freed deterministically.** Values are freed at the end of a block, when a variable is overwritten, or when a function returns. There's no collector running in the background, no pauses, and no leaks.
 - **Iteration can't be broken.** A loop over a list keeps seeing the list as it was when the loop started, even if the body changes the variable.
 
-Lube programs can't corrupt memory: there are no pointers, every index is bounds-checked, integer arithmetic is overflow-checked, and nothing is ever freed by hand. Extreme input gets a clear error instead of a crash. That covers numbers like `1e300` or NaN used as sizes, code nested thousands of levels deep, and runaway recursion. A string can hold at most 1 GB and a list, object or map at most 268 million items, so one expression can't claim all of the machine's memory. To run untrusted scripts with less, set `LUBE_MAX_BYTES` (the longest string, and the largest source file) and `LUBE_MAX_ITEMS` (the most items in one list, object or map). They can lower the limits but never raise them. A program that goes over a limit stops with `lube: out of memory`.
+Safe Lube programs can't corrupt memory: there are no raw pointers outside `unsafe { ... }`, every index is bounds-checked, integer arithmetic is overflow-checked, and nothing is ever freed by hand. Extreme input gets a clear error instead of a crash. That covers numbers like `1e300` or NaN used as sizes, code nested thousands of levels deep, and runaway recursion. A string can hold at most 1 GB and a list, object or map at most 268 million items, so one expression can't claim all of the machine's memory. To run untrusted scripts with less, set `LUBE_MAX_BYTES` (the longest string, and the largest source file) and `LUBE_MAX_ITEMS` (the most items in one list, object or map). They can lower the limits but never raise them. A program that goes over a limit stops with `lube: out of memory`.
 
 The interpreter itself is written in C, so its safety rests on testing. `make check` runs the whole suite under AddressSanitizer and UndefinedBehaviorSanitizer and verifies at exit that every object was freed. `make coverage` checks that the suite runs every line and every function of the interpreter. The interpreter has also been fuzzed with tens of thousands of malformed and adversarial programs, and a soak test runs every part of Lube for an hour while watching its memory (see Testing).
 
 ## Language tour
 
-### Variables: `let` and `var`
+### Variables: `imut` and `mut`
 
 ```lube
-let name = "Lube"     # let: can never change
-var count = 0         # var: can change
+imut name = "Lube"     # imut: can never change
+mut count = 0         # mut: can change
 count += 1
 
 name = "other"        # error, before the program even runs:
-                      # cannot change 'name': it was declared with let
+                      # cannot change 'name': it was declared with imut
 ```
 
-`let` freezes the whole value, so a `let` list can't be pushed to and a `let` object's fields can't be set. Function names, loop variables and caught errors also can't be reassigned.
+`imut` freezes the whole value, so an `imut` list can't be pushed to and an `imut` object's fields can't be set. Function names, loop variables and caught errors also can't be reassigned.
 
-A `var` can change its value, but not its type:
+A `mut` can change its value, but not its type:
 
 ```lube
-var count = 0
+mut count = 0
 count = 10            // fine
 count = "ten"         // error: 'count' is a Number, so it cannot hold a str:
-                      //        a var keeps the type it starts with
+                      //        a mut keeps the type it starts with
 
-var name = String()   // a String, starting as ""
+mut name = String()   // a String, starting as ""
 name = ""             // error: 'name' is a String, so it cannot hold a str
                       //        ("" is a str: write String(""), see Text below)
 ```
 
-A `var` that starts as an `Object` accepts any object, and one that starts as a class instance accepts instances of its subclasses. A plain whole number adapts to a sized integer `var`, so `count = 5` works for a `uint32` count.
+A `mut` that starts as an `Object` accepts any object, and one that starts as a class instance accepts instances of its subclasses. A plain whole number adapts to a sized integer `mut`, so `count = 5` works for a `uint32` count.
 
 Comments start with `#` or `//`. Statements end at the end of a line. Use `;` to put several on one line. A line that starts with `.`, `|`, `and` or `or` continues the previous one, and so does any line inside `( )` or `[ ]`.
 
@@ -214,8 +214,8 @@ Only `false` is falsy. `0`, `""` and `[]` are all truthy. There is no `nil`: see
 Lube has no `nil`, `null` or "undefined". Every value you can hold is a real value, so a missing value can never quietly travel through a program and fail somewhere far away.
 
 ```lube
-var count = 0                        // every variable starts with a value
-let user = {name: "ada"}
+mut count = 0                        // every variable starts with a value
+imut user = {name: "ada"}
 
 user.email                           // error: the object has no field 'email'
 user.has("email")                    // false
@@ -226,12 +226,12 @@ num("abc", 0)                        // 0: a fallback you chose
 
 fn greet(who) { print("hi", who) }   // returns nothing
 greet("bob")                         // fine as a statement
-let r = greet("eve")                 // error: greet() does not return a value
+imut r = greet("eve")                 // error: greet() does not return a value
 ```
 
 | where other languages give null | Lube |
 |---|---|
-| a variable declared without a value | not allowed: `var x` needs a starting value |
+| a variable declared without a value | not allowed: `mut x` needs a starting value |
 | a missing object key | an error; check with `has()` or use `get(object, key, default)` |
 | a function that returns nothing | can be called, but its result can't be stored, passed or printed |
 | text that isn't a number | an error, or `num(text, fallback)` |
@@ -243,11 +243,11 @@ let r = greet("eve")                 // error: greet() does not return a value
 Every value has a type, and `type(x)` gives its name: `str`, `String`, `Number`, `Bool`, `Object`, `List`, `Map`, `Function`, `Range`, `Bytes`, `Money`, the sized integers such as `int32`, typed lists such as `String[]`, typed maps such as `Map[str, Number]`, and class names. `x is T` checks a type, including a class and its parents. Type names do three things:
 
 ```lube
-var o = Object               // a bare type name is its default value: {}
-var s = String("Hello")      // Type(x) converts a value
-var arrstring = String[]     // Type[] is an empty list that only holds that type
-var ids = int32[1, 2, 3]     // ...or one that starts with items
-var maps = Map[Object, String]   // a map with typed keys and values
+mut o = Object               // a bare type name is its default value: {}
+mut s = String("Hello")      // Type(x) converts a value
+mut arrstring = String[]     // Type[] is an empty list that only holds that type
+mut ids = int32[1, 2, 3]     // ...or one that starts with items
+mut maps = Map[Object, String]   // a map with typed keys and values
 ```
 
 | type | default | conversion |
@@ -269,19 +269,19 @@ Conversion is never implicit: a `str` doesn't turn into a `String` or back on it
 A typed list keeps its promise: every item always has its type. A `str[]` refuses a number whether it arrives by `push`, `insert`, `xs[i] = v`, `+=`, `+`, a `str[...]` literal, or a function that changes an element through `&`. Plain whole numbers adapt to integer lists, so `ids.push(5)` works for an `int32[]`, but nothing else converts: a `String[]` takes `String("a")`, not `"a"`. Lists derived from a typed list keep its type: `names.sort()`, `slice`, `filter`, `reverse`, `+` and `*` all return `str[]`. `List(x)` makes a plain list that accepts anything.
 
 ```lube
-var names = str["ada"]
+mut names = str["ada"]
 names.push("bob")            // fine
 names.push(5)                // error: this str[] can only hold str values, not a Number
 ```
 
-Type names are reserved, so `let String = 1` is an error.
+Type names are reserved, so `imut String = 1` is an error.
 
 ### Sized integers
 
 ```lube
-let number1 = int32()       // default 0
-let number2 = int64(23)
-var count = uint32(0)
+imut number1 = int32()       // default 0
+imut number2 = int64(23)
+mut count = uint32(0)
 count += 1                  // a plain whole number takes the integer's type
 print(number2 * 2, type(number2))   // 46 int64
 ```
@@ -298,12 +298,26 @@ They never silently go wrong:
 
 Plain numbers are exact only up to 2⁵³, so write larger 64-bit values as strings: `int64("9223372036854775807")`.
 
+Bitwise and low-level integer operations work on all eight sized integer types (preserving the operand's type and width):
+
+```lube
+imut flags = uint32(0x0f)
+print(flags & 0x05, flags ^ 0xff, ~uint8(0), uint16(1) << 8, uint16(256) >> 4)
+print(flags.bor(0xf0), uint32(1).rotl(3), popcount(flags), bswap(uint32(0x12345678)))
+print(uint8(250).wrapping_add(10), uint8(250).saturating_add(10))   // 4, 255
+print(bit_cast_u32(1.0), bit_cast_f64(bit_cast_u64(3.14)))          // 1065353216, 3.14
+```
+
+- Operators: `&` (AND), `^` (XOR), `~` (NOT), `<<` (left shift), `>>` (logical right shift on unsigned, arithmetic on signed), and compound assignments `&=`, `^=`, `<<=`, `>>=`. Because `|` is Lube's pipe operator, bitwise OR is `bor(a, b)` (or `a.bor(b)` / `a | bor(b)`). Shifts validate `0 <= shift < bit_width`.
+- Built-ins (all callable in method style via UFCS): `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `rotl`, `rotr`, `clz`, `ctz`, `popcount`, `bswap`, `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `wrapping_neg`, `saturating_add`, `saturating_sub`, `saturating_mul`, and float bit-casts `bit_cast_f32`, `bit_cast_u32`, `bit_cast_f64`, `bit_cast_u64`.
+- All of these compile to direct machine instructions under `lube --build --native` (with overflow checking on regular arithmetic, and wrapping arithmetic under `--native --fast`).
+
 ### Text: `str` and `String`
 
 Lube has two text types. `str` is plain, primitive text: every string literal is a `str`. A `String` is an object holding text, with read-only properties:
 
 ```lube
-let s = String("héllo world")
+imut s = String("héllo world")
 print(s.length)      // 11: characters (len(s) counts bytes: 12)
 print(s.upper)       // HéLLO WORLD: upper and lower change ASCII letters only
 print(s.words)       // ["héllo", "world"]
@@ -314,7 +328,7 @@ print(s.value)       // the text as a str
 Both work with every text function (`split`, `upper`, `replace`, ...), and they compare equal when their text is the same: `String("a") == "a"` is true. They are still different types, so a `String` variable can't take a `str` (write `String("...")`), and a `str` variable can't take a `String` (use `s.value`).
 
 ```lube
-let who = "world"
+imut who = "world"
 print("Hello, {who}! 2 + 2 = {2 + 2}")    # interpolation runs any expression
 print('single quotes: {not interpolated}')
 print("escapes: \n \t \" \\ \{ \u{2764} \x41")
@@ -327,13 +341,14 @@ print("Lube"[0], len("Lube"), "a,b".split(","), "Hi".upper())
 
 | precedence (low to high) | operators |
 |---|---|
-| assignment | `=` `+=` `-=` `*=` `/=` `%=` |
+| assignment | `=` `+=` `-=` `*=` `/=` `%=` `&=` `^=` `<<=` `>>=` |
 | pipe | `\|` |
 | logic | `or` / `\|\|`, `and` / `&&`, `not` |
 | equality | `==` `!=` (lists and objects compare by contents) |
 | comparison | `<` `<=` `>` `>=` `in` |
 | range | `..` `..=` |
-| arithmetic | `+` `-`, then `*` `/` `%` `@`, then unary `-` `!`, then `**` |
+| bitwise | `^`, then `&`, then `<<` `>>` |
+| arithmetic | `+` `-`, then `*` `/` `%` `@`, then unary `-` `!` `~`, then `**` |
 
 The pipe passes its left side as the first argument: `x | f(y)` is `f(x, y)`, and `x | f` is `f(x)`.
 
@@ -374,21 +389,21 @@ fn greet(name, greeting = "Hello") {   # default parameters
   return "{greeting}, {name}!"
 }
 
-let twice = fn(f, x) => f(f(x))        # functions are values
+imut twice = fn(f, x) => f(f(x))        # functions are values
 print(twice(square, 3))                # 81
 ```
 
 Parameters can't be reassigned unless you mark them:
 
 ```lube
-fn countdown(var n) {        # var: a changeable local copy
+fn countdown(mut n) {        # mut: a changeable local copy
   while n > 0 { n -= 1 }
 }
 
 fn add_tax(&price) {         # &: changes the caller's variable
   price = price * 1.2
 }
-var cost = 100
+mut cost = 100
 add_tax(&cost)               # cost is now 120
 cost.add_tax()               # method style passes &cost automatically
 ```
@@ -403,7 +418,7 @@ Parameters and return values can declare types, in functions, methods and lambda
 fn scale(by: Number, &shape: Rect): Bool { ... }
 fn greet(name: str = "you"): str => "hi " + name
 fn next(n: int32): int32 => n + 1          // next(5) is int32(6)
-let double = fn(x: Number): Number => x * 2
+imut double = fn(x: Number): Number => x * 2
 ```
 
 A type is any type name (`str`, `String`, `Number`, `Bool`, `Object`, `Map`, `List`, `Function`, `Range`, the sized integers), a typed list such as `str[]`, `Map[K, V]`, or a class name. They are checked on every call:
@@ -412,7 +427,7 @@ A type is any type name (`str`, `String`, `Number`, `Bool`, `Object`, `Map`, `Li
 - The result must have the return type, and a function with a return type must return a value on every path: *forgets() must return a Number, but it ended without returning a value*.
 - `List` and `Map` accept any list or map, the way `x is List` does. `str[]` and `Map[str, Number]` accept only that exact kind, and a class accepts its subclasses.
 - A plain whole number becomes the integer type a parameter or result asks for. Through `&` nothing converts: the caller's variable must already have the type.
-- A typed `var` parameter keeps its declared type, so `var o: Object` can later hold any object.
+- A typed `mut` parameter keeps its declared type, so `mut o: Object` can later hold any object.
 
 Without types, a function accepts and returns anything, as before. To make types required, start a file with the line `#strict`:
 
@@ -434,7 +449,7 @@ State lives in plain values. Functions that change state take it with `&`, and m
 fn account(owner) => {owner: owner, balance: 0}
 fn deposit(&acct, amount) { acct.balance += amount }
 
-var acct = account("ada")
+mut acct = account("ada")
 acct.deposit(50)              # same as deposit(&acct, 50)
 print(acct.balance)           # 50
 ```
@@ -447,23 +462,23 @@ A closure captures a **copy** of each local variable it uses, made when the clos
 
 ```lube
 fn make_multiplier(factor) => fn(x) => x * factor
-let triple = make_multiplier(3)
+imut triple = make_multiplier(3)
 print(triple(7))     # 21
 ```
 
 Closures can read what they captured but not change it, because it's their own copy. Trying to is an error that explains this. Put changing state in a value and pass it with `&` instead.
 
-Top-level variables are globals, which every function sees live. A global `var` is the simple way to keep script-wide state, and top-level functions can call each other in any order.
+Top-level variables are globals, which every function sees live. A global `mut` is the simple way to keep script-wide state, and top-level functions can call each other in any order.
 
 ### Lists and objects
 
 ```lube
-var xs = [1, 2, 3]
+mut xs = [1, 2, 3]
 xs.push(4)
 xs[0] = 10
 print(xs[-1], len(xs), xs.slice(1, 3), 2 in xs)
 
-var user = {name: "Ada", tags: []}
+mut user = {name: "Ada", tags: []}
 user.email = "ada@example.com"          # add or change a field
 user.tags.push("admin")                 # change a nested value in place
 print(user.name, user["email"], get(user, "phone", "none"))   # user.phone alone is an error
@@ -474,12 +489,12 @@ Objects remember insertion order. Keys can be `str`, numbers or booleans. Readin
 A **map** is like an object, but its keys can be any value, including lists and objects, compared by contents (all but `nan`, which is not equal to itself: storing under it is an error). `Map[K, V]` makes one that checks its key and value types:
 
 ```lube
-var scores = Map[str, Number]
+mut scores = Map[str, Number]
 scores["ada"] = 3
 scores[1] = 2            // error: this Map[str, Number] has str keys, not a Number
 scores["bob"] = "high"   // error: this Map[str, Number] can only hold Number values, not a str
 
-var seen = Map           // any keys and values
+mut seen = Map           // any keys and values
 seen[[1, 2]] = "pair"
 print(seen[[1, 2]], keys(scores), values(scores))   // pair ["ada"] [3]
 ```
@@ -492,14 +507,14 @@ Every class is an object type: `Object` is the base of all classes.
 
 ```lube
 class Animal {
-  var name = "animal"              // fields, each with a default value
-  var legs = 4
+  mut name = "animal"              // fields, each with a default value
+  mut legs = 4
   fn speak() => "{this.name} makes a sound"
   fn rename(n) { this.name = n }   // methods can change this
 }
 
 class Dog extends Animal {
-  var tricks = str[]
+  mut tricks = str[]
   constructor(name) {              // optional; runs on Dog(...)
     super()                        // the parent's constructor
     this.name = name
@@ -508,7 +523,7 @@ class Dog extends Animal {
   fn learn(trick) { this.tricks.push(trick) }
 }
 
-var rex = Dog("rex")
+mut rex = Dog("rex")
 rex.learn("sit")
 print(rex)                  // Dog {name: "rex", legs: 4, tricks: ["sit"]}
 print(rex.speak())          // rex makes a sound: woof
@@ -516,9 +531,9 @@ print(rex is Animal)        // true
 ```
 
 - **Fields are fixed and typed.** An instance has exactly the fields its class declares, and each keeps the type of its default: `rex.age = 3` and `rex.name = 5` are both errors.
-- **Instances are values.** `var other = rex` copies (cheaply, with copy-on-write), so changing `other` leaves `rex` alone. Instances compare by contents.
-- **A method can change `this` only when its receiver can change.** `rex.rename("max")` works on a `var`, but on a `let` it is an error.
-- A bare class name is a default instance (`var pet = Animal` calls `Animal()`), and a `var` holding an `Animal` also accepts a `Dog`.
+- **Instances are values.** `mut other = rex` copies (cheaply, with copy-on-write), so changing `other` leaves `rex` alone. Instances compare by contents.
+- **A method can change `this` only when its receiver can change.** `rex.rename("max")` works on a `mut`, but on an `imut` it is an error.
+- A bare class name is a default instance (`mut pet = Animal` calls `Animal()`), and a `mut` holding an `Animal` also accepts a `Dog`.
 - Methods and constructors can declare parameter and return types like any function (see Typed functions above). `this` never needs one.
 - `delete` and `clear` refuse instances: an instance always has every field its class declares.
 
@@ -527,8 +542,8 @@ print(rex is Animal)        // true
 A program can look at its own classes, functions and globals:
 
 ```lube
-var rex = Dog("rex")
-let C = class_of(rex)              // the class itself: prints as <class Dog>
+mut rex = Dog("rex")
+imut C = class_of(rex)              // the class itself: prints as <class Dog>
 print(C.name, type(C))             // Dog Class
 print(parent_of(C))                // <class Animal>
 print(fields(rex))                 // [{name: "name", type: "str"}, {name: "legs", type: "Number"}, ...]
@@ -536,19 +551,19 @@ print(methods(C))                  // ["speak", "learn", "rename"]: inherited on
 
 fn scale(by: Number, &shape: Rect): Bool => ...
 print(signature(scale))
-// {name: "scale", params: [{name: "by", type: "Number", mode: "let", has_default: false},
+// {name: "scale", params: [{name: "by", type: "Number", mode: "imut", has_default: false},
 //  {name: "shape", type: "Rect", mode: "&", has_default: false}], returns: "Bool", builtin: false}
 print(signature(C, "learn"))       // a method's (without `this`); signature(C) is the constructor's
 
-let f = "name"
+imut f = "name"
 print(get_field(rex, f))           // rex
 set_field(&rex, f, "max")          // checked against the field's declared type
 print(call_method(rex, "speak"))   // a method by name
 print(has_method(rex, "fly"))      // false
 
 print(classes())                   // [<class Animal>, <class Dog>, ...]
-let D = find_class("Dog")          // a class from its name
-let fido = D("fido")
+imut D = find_class("Dog")          // a class from its name
+imut fido = D("fido")
 print(globals())                   // the program's global names, in order: ["Animal", "Dog", ...]
 ```
 
@@ -559,11 +574,11 @@ print(globals())                   // the program's global names, in order: ["An
 
 ### Reactivity: `on`
 
-An `on` block runs whenever a `var` changes, right after the change:
+An `on` block runs whenever a `mut` changes, right after the change:
 
 ```lube
-var score = 0
-var lives = 3
+mut score = 0
+mut lives = 3
 
 on score (old, new) {                  // the value before and after
   if new > old { print("+", new - old) }
@@ -593,10 +608,10 @@ score = 10       // the same value: nothing runs
 
 ```lube
 class Player {
-  var hp = 10
-  var name = "ada"
+  mut hp = 10
+  mut name = "ada"
   fn fight(enemy) {
-    var hits = 0
+    mut hits = 0
     on this.hp (old, new) when new <= 0 { print(this.name, "is down after", hits, "hits") }
     on hits { print("hit", hits) }
     while this.hp > 0 {
@@ -611,52 +626,52 @@ A block inside a function runs on that function's own frame. It reads and change
 
 - Any change counts: an assignment (`score = 5`, `score += 1`), a change inside the value (`items.push(x)`, `player.hp -= 1`, `grid[r][c] = 1`), or a function changing it through `&` (`heal(&player)`, `player.heal()`). Assigning the value it already has is not a change.
 - Blocks run in the order they were declared, after everything a call lent with `&` is back.
-- A block's own changes don't run it again, so `on count { count = 0 }` can't loop. A block can change other watched vars, and their blocks run.
+- A block's own changes don't run it again, so `on count { count = 0 }` can't loop. A block can change other watched muts, and their blocks run.
 - An error in a block reaches the code that made the change, like an error in a function it called. A change made by a call that then fails doesn't run the blocks.
-- `on` watches `var`s: globals, a function's own locals and `&` or `var` parameters, and `this` in a method. Watching a `let`, a function, a variable a closure captured (it can't change), or a variable that doesn't exist is an error. So is a field that isn't there when the block is declared. A field that's missing before or after a change is not a change.
+- `on` watches `mut`s: globals, a function's own locals and `&` or `mut` parameters, and `this` in a method. Watching an `imut`, a function, a variable a closure captured (it can't change), or a variable that doesn't exist is an error. So is a field that isn't there when the block is declared. A field that's missing before or after a change is not a change.
 - A block inside a function that watches a global also runs when another function changes it. If the block uses a variable the function has lent out with `&` at that moment, running it is an error.
 - In a `#strict` file, `(old, new)` need types: `on score (old: Number, new: Number)`.
 - With hot reload, a changed file's top-level `on` blocks replace the old ones.
 
 ### Components: `fn ... component`
 
-A component is a function whose frame outlives its call. Its `var`s are its state, the `fn`s in its body are its handlers, its `on` blocks are its effects, and what it returns is its view. The body runs once, when the component is made. The view is worked out again each time it's asked for, from the state as it is then, and so are the component's `let`s:
+A component is a function whose frame outlives its call. Its `mut`s are its state, the `fn`s in its body are its handlers, its `on` blocks are its effects, and what it returns is its view. The body runs once, when the component is made. The view is worked out again each time it's asked for, from the state as it is then, and so are the component's `imut`s:
 
 ```lube
 fn Card(title) component {
-  var open = false
-  var clicks = 0
+  mut open = false
+  mut clicks = 0
   on open (old, new) { print("open:", new) }       // an effect: runs when open changes
   on leave { print(title, "leaves") }              // runs once, at c.leave()
-  fn toggle() {                                    // a handler: changes the card's own vars
+  fn toggle() {                                    // a handler: changes the card's own muts
     open = not open
     clicks += 1
   }
   fn add(n) => clicks += n
-  let label = "{title} ({clicks})"                 // a let: worked out again with each view
+  imut label = "{title} ({clicks})"                 // an imut: worked out again with each view
   return {title: label, open: open, clicks: clicks, onclick: toggle}
 }
 
-let c = Card("Lube")
+imut c = Card("Lube")
 c.toggle()                 // open: true
 print(c.view())            // {title: "Lube (1)", open: true, clicks: 1, onclick: <handler toggle>}
-let h = c.toggle           // a handler is a function: kept, passed on, called later
+imut h = c.toggle           // a handler is a function: kept, passed on, called later
 h()                        // open: false
 print(c.add(10))           // 12
 c.leave()                  // Lube leaves
 ```
 
-- A handler runs on the component's frame, as an `on` block in a function does, so it changes the component's vars themselves. A closure gets copies and can't. A handler can call the component's other handlers, wherever they are written, and the body can call them too.
-- A `let` at the top of the body belongs to the view: it is worked out again, in order, before each view. So `let total = sum(prices)` is always up to date. Only the view sees it: a handler, an effect, or the body itself that uses one is an error. A value they need is a `var`, or is worked out where it is used.
+- A handler runs on the component's frame, as an `on` block in a function does, so it changes the component's muts themselves. A closure gets copies and can't. A handler can call the component's other handlers, wherever they are written, and the body can call them too.
+- An `imut` at the top of the body belongs to the view: it is worked out again, in order, before each view. So `imut total = sum(prices)` is always up to date. Only the view sees it: a handler, an effect, or the body itself that uses one is an error. A value they need is a `mut`, or is worked out where it is used.
 - `c.view()` runs the `return` expression again. `c.name(...)` calls a handler, and `c.name` is the handler as a function. A view that holds a handler, like `onclick: toggle` above, is how a page calls back into its component: the `web` plugin serves components as pages (see Web pages below).
 - `c.leave()` runs its `on leave` blocks; after that, its view and handlers are gone. Leaving twice does nothing.
-- A component can hold other components in its vars, a list of them for instance, and its handlers can call theirs.
-- A handler doesn't keep its component alive: once nothing else holds the component, calling the handler is an error. So a component can keep its own handlers in its vars with no cycle, and with no garbage collector nothing is left over.
+- A component can hold other components in its muts, a list of them for instance, and its handlers can call theirs.
+- A handler doesn't keep its component alive: once nothing else holds the component, calling the handler is an error. So a component can keep its own handlers in its muts with no cycle, and with no garbage collector nothing is left over.
 - The rules:
   - A component is declared at the top level of a file.
-  - Its parameters, and its handlers', are plain: no `&`, `var` or defaults. Neither has a return type.
+  - Its parameters, and its handlers', are plain: no `&`, `mut` or defaults. Neither has a return type.
   - Its body ends with `return` and the view, and returns nowhere else.
-  - Its `on` blocks watch its own vars; a global is watched at the top level of the file.
+  - Its `on` blocks watch its own muts; a global is watched at the top level of the file.
   - A handler can't call itself, and a component can't leave while one of its blocks is running.
   - Inside a component, `view` and `leave` are its own names: a handler can't use them, and `on leave` is the leave block.
 - A component isn't data, so it can't be sent to another isolate. It prints as `<component Card>`, and its type is `Component`.
@@ -672,15 +687,15 @@ fn worker(jobs: Channel, results: Channel) {
   }
 }
 
-let jobs = channel()
-let results = channel()
-let pool = [spawn(worker, jobs, results), spawn(worker, jobs, results)]
+imut jobs = channel()
+imut results = channel()
+imut pool = [spawn(worker, jobs, results), spawn(worker, jobs, results)]
 for n in 0..100 { jobs.send(n) }
 jobs.close()
 for w in pool { w.join() }
 print(sum(results.take(100)))
 
-let squares = parallel_map(list(1..=1000), square)   // f on every core, results in order
+imut squares = parallel_map(list(1..=1000), square)   // f on every core, results in order
 print(spawn(add, 2, 3).join())                       // 5: join() gives the function's result
 ```
 
@@ -699,7 +714,7 @@ On a 10-core machine, `parallel_map` over 40 heavy calls runs 4.8× faster than 
 `Bytes` holds raw bytes: a save file, an asset, a network packet. It is a value like a list: `b[i]` is a byte (a whole Number from 0 to 255), it changes in place, and a copy is a separate value (copied only when one of them changes).
 
 ```lube
-var b = Bytes("hi")             // also Bytes(n) (n zeros), Bytes([1, 2, 3]), Bytes() or just Bytes
+mut b = Bytes("hi")             // also Bytes(n) (n zeros), Bytes([1, 2, 3]), Bytes() or just Bytes
 b[0] = 72
 push(&b, 33, "!?")              // a byte, a str's bytes, or more Bytes
 print(b, len(b), b.decode(), b.hex())   // Bytes(48 69 21 21 3f) 5 Hi!!? 486921213f
@@ -710,20 +725,20 @@ for x in b { print(x) }
 Binary formats use `pack` and `unpack`, with a format: `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`, `i64`, `f32` or `f64`. They are little-endian, the order of every common CPU; add `be` for big-endian (`u32be`), the order of network protocols. `u64` and `i64` read as `uint64` and `int64`, so no bit is lost.
 
 ```lube
-var packet = Bytes()
+mut packet = Bytes()
 packet.pack("u16be", 0)                // room for its length, filled in below
 packet.pack("u8", 7)                   // each one added at the end
 packet.pack("f32", player.x)
 packet.pack("u16be", len(packet), 0)   // written at a position, over what is there (past the end, it grows)
-let x = packet.unpack("f32", 3)        // the number at byte 3
+imut x = packet.unpack("f32", 3)        // the number at byte 3
 ```
 
 For a game loop, `now()` is a steady clock in seconds (to the microsecond), and `sleep(seconds)` waits:
 
 ```lube
-var last = now()
+mut last = now()
 while running {
-  let t = now()
+  imut t = now()
   update(t - last)
   last = t
   sleep(max(0, 1 / 60 - (now() - t)))
@@ -733,9 +748,9 @@ while running {
 ### Money: `m`
 
 ```lube
-let price = m(19.99)                   // $19.99: in the default currency, USD until currency() sets another
+imut price = m(19.99)                   // $19.99: in the default currency, USD until currency() sets another
 print(m(0.1) + m(0.2) == m(0.3))       // true: exact, as 0.1 + 0.2 == 0.3 is not
-let tax = price * 0.0725               // $1.45: a Number joins in, and the result rounds half up to the cent
+imut tax = price * 0.0725               // $1.45: a Number joins in, and the result rounds half up to the cent
 print(price + tax, (price + tax) * 3)  // $21.44 $64.32
 print(m(100).split(3))                 // [$33.34, $33.33, $33.33]: shares that add up to the cent
 currency("PHP")                        // or currency("₱"): m() without a currency is in pesos now
@@ -754,7 +769,7 @@ print(m(10, "USD").to("PHP", 58.25))   // ₱582.50
 
 ### Plugins: files, sockets, sound, graphics, maths, machine learning and web pages
 
-Some of Lube comes as plugins: packages written in C, loaded when a program imports them, so a program that uses none of them doesn't load them. `make` builds those that come with Lube into `plugins/` next to `lube`: `fs` for files and folders, `net` for sockets, `audio` for sound and `gfx` for graphics; `math`, `cmath`, `statistics` and `random`, Python's modules of those names; `array`, `nn`, `learn` and `llm`, which do what numpy, PyTorch, scikit-learn and llama.cpp do; and `web` for web pages. They are imported as any package is:
+Some of Lube comes as plugins: packages written in C, loaded when a program imports them, so a program that uses none of them doesn't load them. `make` builds those that come with Lube into `plugins/` next to `lube`: `fs` for files and folders, `net` for sockets, `audio` for sound and `gfx` for graphics; `math`, `cmath`, `statistics` and `random`, Python's modules of those names; `array`, `nn`, `learn` and `llm`, which do what numpy, PyTorch, scikit-learn and llama.cpp do; `web` for web pages; and `mem`, `ffi`, `sys` and `sync` for systems-level programming. They are imported as any package is:
 
 ```lube
 import fs.*                // open, exists, list_dir...: their names, bare
@@ -776,14 +791,14 @@ import fs.*                     // or import fs: fs.open(...), fs.File
 `open(path, mode)` gives a `File`. The mode is `"r"` (read, the default), `"w"` (write, emptied first), `"a"` (add at the end) or `"r+"`, `"w+"`, `"a+"` (read and write). Files are always read and written as bytes, with no translation of line endings.
 
 ```lube
-let f = open("level1.dat")
-let header = f.read(16)         // up to 16 bytes, as Bytes; f.read() reads the rest
-let name = f.read_line()        // a line as a str, without "\n" or "\r\n"; an error at the end
+imut f = open("level1.dat")
+imut header = f.read(16)         // up to 16 bytes, as Bytes; f.read() reads the rest
+imut name = f.read_line()        // a line as a str, without "\n" or "\r\n"; an error at the end
 f.seek(-4, "end")               // from "start" (the default), "current" or "end"; f.tell() says where
 print(f.size(), f.eof())
 f.close()                       // or let it go: a file closes when nothing holds it
 
-let log = open("log.txt", "a")
+imut log = open("log.txt", "a")
 log.write("started\n")          // a str or Bytes; returns how many bytes were written
 log.flush()
 ```
@@ -799,12 +814,12 @@ TCP for connections and UDP for packets, made for game loops (`import net.*`, or
 
 ```lube
 import net.*
-let server = tcp_listen(7777)            // every address of this machine; tcp_listen(7777, "127.0.0.1") for just this one
-var clients = []
+imut server = tcp_listen(7777)            // every address of this machine; tcp_listen(7777, "127.0.0.1") for just this one
+mut clients = []
 while true {
   for c in server.accept() { push(&clients, c) }
   for c in clients {
-    let msg = c.receive()                // Bytes: what has arrived, maybe part of a message, maybe nothing
+    imut msg = c.receive()                // Bytes: what has arrived, maybe part of a message, maybe nothing
     if len(msg) > 0 { c.send(msg) }      // send takes Bytes or a str
   }
   clients = clients.filter(fn(c) => c.is_open())   // closed by the other side: is_open() is false
@@ -813,9 +828,9 @@ while true {
 ```
 
 ```lube
-let c = tcp_connect("example.com", 80)   // waits up to 10 seconds; tcp_connect(host, port, seconds)
+imut c = tcp_connect("example.com", 80)   // waits up to 10 seconds; tcp_connect(host, port, seconds)
 c.send("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
-var page = Bytes()
+mut page = Bytes()
 while c.is_open() { page += c.receive(INF) }   // INF: wait as long as it takes
 print(page.decode())
 ```
@@ -834,10 +849,10 @@ A `Sound` holds samples: from a WAV file, or made by the program (`import audio.
 
 ```lube
 import audio.*
-let jump = Sound("jump.wav")            // or Sound(bytes): a WAV file read some other way
-let music = Sound("theme.wav").loop(0.6)   // loops until stopped; 0.6 is its volume
+imut jump = Sound("jump.wav")            // or Sound(bytes): a WAV file read some other way
+imut music = Sound("theme.wav").loop(0.6)   // loops until stopped; 0.6 is its volume
 jump.play()                             // fire and forget: it plays on, held or not
-let engine = Sound("engine.wav").loop()
+imut engine = Sound("engine.wav").loop()
 engine.set_speed(1 + speed / 100)       // faster is higher, as on tape
 engine.set_pan(-0.5)                    // -1 left, 0 both sides, 1 right
 engine.set_volume(0.3)                  // changes take a few milliseconds: no clicks
@@ -847,9 +862,9 @@ music.stop()                            // fades out at once
 Sounds can be made from numbers, from -1 to 1, 44100 a second unless told otherwise:
 
 ```lube
-var samples = Number[]
+mut samples = Number[]
 for i in 0..4410 { push(&samples, sin(2 * PI * 880 * i / 44100) * (1 - i / 4410)) }  // a falling ping
-let ping = Sound(samples)               // Sound(samples, rate, 2) for stereo: left, right, left, ...
+imut ping = Sound(samples)               // Sound(samples, rate, 2) for stereo: left, right, left, ...
 ping.play(0.5, 1)                       // volume 0.5, on the right
 write_bytes("ping.wav", ping.to_wav())  // a 16-bit WAV file of it
 ```
@@ -866,9 +881,9 @@ write_bytes("ping.wav", ping.to_wav())  // a 16-bit WAV file of it
 
 ```lube
 import gfx.*
-let win = window(320, 180, "Space", 3)               // 320 by 180 pixels, each shown as 3 by 3
-let ship = load_image("ship.png")                    // or load_image(bytes)
-var x = 160
+imut win = window(320, 180, "Space", 3)               // 320 by 180 pixels, each shown as 3 by 3
+imut ship = load_image("ship.png")                    // or load_image(bytes)
+mut x = 160
 while win.is_open() {
   for e in win.events() {                            // what happened since the last frame
     if e.kind == "key_down" and e.key == "escape" { win.close() }
@@ -898,7 +913,7 @@ for e in win.events() {
   if e.kind == "pad_connected" { print("controller", e.pad, "is", e.name) }
   if e.kind == "pad_down" and e.button == "a" { jump() }
 }
-let p = win.pad(0)                                   // controller 0 now
+imut p = win.pad(0)                                   // controller 0 now
 x += p.left_x * speed                                // a stick: -1 to 1 (right and down are more)
 if p.right_trigger > 0.5 { fire() }                  // a trigger: 0 to 1
 ```
@@ -923,7 +938,7 @@ sqrt(-1)                                              // error: sqrt() of a nega
 
 ```lube
 import cmath.*
-let z = Complex(3, 4)                                 // or Complex("3+4j")
+imut z = Complex(3, 4)                                 // or Complex("3+4j")
 print(z, abs(z), z.conjugate(), z * 2 + 1)            // (3+4j) 5 (3-4j) (7+8j)
 print(sqrt(-4), log(-1), exp(Complex(0, pi)))         // 2j 3.141592653589793j (-1+1.2246467991473532e-16j)
 print(polar(Complex(0, 2)), rect(2, 0))               // [2, 1.5707963267948966] (2+0j)
@@ -947,21 +962,21 @@ import random
 random.seed(42)
 print(random.random())                  // 0.6394267984578837, as in Python
 print(random.randint(1, 6), random.choice(["rock", "paper", "scissors"]))
-let deck = random.shuffle(cards)        // a new list: cards stays as it was
-let hand = random.sample(deck, 5)       // 5 cards, none twice
-let rolls = random.choices([1, 2, 3, 4, 5, 6], {weights: [1, 1, 1, 1, 1, 5], k: 10})
-let r = random.Random(7)                // a generator of its own: r.random(), r.gauss(0, 1)...
+imut deck = random.shuffle(cards)        // a new list: cards stays as it was
+imut hand = random.sample(deck, 5)       // 5 cards, none twice
+imut rolls = random.choices([1, 2, 3, 4, 5, 6], {weights: [1, 1, 1, 1, 1, 5], k: 10})
+imut r = random.Random(7)                // a generator of its own: r.random(), r.gauss(0, 1)...
 ```
 
 ```lube
 import statistics.*
-let times = [2.75, 1.75, 1.25, 0.25, 0.5, 1.25, 3.5]
+imut times = [2.75, 1.75, 1.25, 0.25, 0.5, 1.25, 3.5]
 print(mean(times), median(times), stdev(times))      // 1.6071428571428572 1.25 1.171334200612195
 print(quantiles(times, {n: 4, method: "inclusive"}))  // [0.875, 1.25, 2.25]
 print(correlation(xs, ys), linear_regression(xs, ys).slope)
-let iq = NormalDist(100, 15)
+imut iq = NormalDist(100, 15)
 print(iq.cdf(130), iq + 5)        // 0.9772498680518208 NormalDist(mu=105, sigma=15): it works with + - * / ==
-let f = kde(times, 0.5)                              // f.pdf(x), f.cdf(x)
+imut f = kde(times, 0.5)                              // f.pdf(x), f.cdf(x)
 ```
 
 - Python's keyword arguments come in an object at the end: `quantiles(data, {n: 10})`, `correlation(x, y, {method: "ranked"})`, `linear_regression(x, y, {proportional: true})`, `choices(xs, {cum_weights: cw, k: 3})`, `sample(xs, 5, {counts: [4, 2]})`, `NormalDist().samples(10, {seed: 1})`. Positional arguments stay positional: `fmean(data, weights)`, `variance(data, xbar)`, `choices(xs, weights, {k: 5})`.
@@ -976,7 +991,7 @@ let f = kde(times, 0.5)                              // f.pdf(x), f.cdf(x)
 
 ```lube
 import array as np                     // (or import array.*: its names bare)
-let a = np.array([[1, 2, 3], [4, 5, 6]])
+imut a = np.array([[1, 2, 3], [4, 5, 6]])
 print(a.shape, a.dtype, a.T.shape)     // [2, 3] float64 [3, 2]
 print(a * 2 + 1, a @ a.T)              // elementwise, broadcasting; @ is the matrix product
 print(a[0, 1], a[.., 0], a[1, 1..])    // 2 [1, 4] [5, 6]
@@ -991,7 +1006,7 @@ An `Array` is n-dimensional (up to 16) and of one dtype: `"float64"` unless aske
 - Making them: `array(x, dtype?)` (Numbers, Bools, nested lists, ranges, Bytes, other Arrays), `asarray`, `zeros(2, 3)` or `zeros([2, 3])` (a dtype after the shape: `zeros(2, 3, "float32")`), `ones`, `empty`, `full(shape, value)`, `zeros_like`, `ones_like`, `full_like`, `arange(start?, stop, step?)`, `linspace(a, b, n?, {endpoint})`, `logspace`, `eye(n, m?, k?)`, `identity`, `diag`, `from_bytes(b, dtype?, shape?)`; and joined: `concatenate(xs, axis?)`, `stack`, `vstack`, `hstack`, `tile`, `repeat`.
 - The operators are elementwise and broadcast as numpy's: `+ - * / % **`, `-a`, and the comparisons, which give Arrays of Bools: `if a > 0` is an error (*a condition needs a Bool*): ask `any()` or `all()`, or `array_equal(a, b)`. `@` is `matmul`. `len(a)` is the length of the first axis, and `for row in a` goes over it.
 - Indexing: `a[i]`, `a[i, j]`, negative from the end; ranges are slices (`a[1..]`, `a[..3]`, `a[.., 0]`, `a[range(0, 10, 2)]`), lists or Arrays of positions pick those (`a[[0, 2]]`, `a[[0, 1], [2, 0]]`), and an Array of Bools picks where it is true (`a[a > 0]`). Numbers and slices give a view, in no time; the others give a copy. All of them can be assigned to: `a[a < 0] = 0`, `a[.., 0] = [7, 8]`.
-- Arrays are values, as lists are: after `var b = a`, `b[0, 0] = 100` leaves `a` as it was. They share their memory until one of them changes, so views and copies cost nothing until then; `a += 1` changes `a` in place when nothing else holds it.
+- Arrays are values, as lists are: after `mut b = a`, `b[0, 0] = 100` leaves `a` as it was. They share their memory until one of them changes, so views and copies cost nothing until then; `a += 1` changes `a` in place when nothing else holds it.
 - Properties `shape`, `ndim`, `size`, `dtype`, `T`, `itemsize`, `nbytes`; methods `reshape(...)` (one axis may be `-1`), `flatten`, `ravel`, `transpose(axes?)`, `swapaxes`, `squeeze`, `astype(dtype)`, `copy`, `to_list`, `to_bytes`, `item(i?)`, `dot`, `clip`, `round`, `sort`, `argsort`, `nonzero`, and the reductions.
 - Elementwise functions, which take Numbers too (so `import array.*` can replace Lube's own `sqrt`, `abs`...): `abs`, `sqrt`, `cbrt`, `exp`, `exp2`, `expm1`, `log(x, base?)`, `log2`, `log10`, `log1p`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `sinh`, `cosh`, `tanh`, `arcsinh`, `arccosh`, `arctanh`, `erf`, `floor`, `ceil`, `trunc`, `rint`, `round(x, decimals?)` (half to even, as numpy's and Python's), `sign`, `square`, `reciprocal`, `negative`, `isnan`, `isinf`, `isfinite`, `logical_not`; and of two: `add`, `subtract`, `multiply`, `divide`, `mod`, `power`, `maximum`, `minimum`, `arctan2`, `hypot`, `fmod`, `floor_divide`, `copysign`, the comparisons by name (`less`, `equal`...), `logical_and`, `logical_or`, `logical_xor`, `where(cond, x, y)`, `clip`, `isclose`, `allclose`.
 - Reductions over everything or along an axis (`a.sum(0)`, `{keepdims: true}`): `sum`, `prod`, `mean`, `var` and `std` (`{ddof: 1}`), `min`, `max`, `argmin`, `argmax`, `any`, `all`, `ptp`, `cumsum`, `cumprod`, `count_nonzero`, `average(a, axis?, {weights})`, `median`, `percentile(a, q, axis?)`, `quantile`. `min` and `max` of several Numbers are still their smallest and largest. Then `sort` and `argsort` (along an axis; argsort keeps equal ones in order), `unique(a, {return_index, return_inverse, return_counts})`, `searchsorted`, `bincount`, `nonzero`, `flip`, `roll`.
@@ -1005,19 +1020,19 @@ An `Array` is n-dimensional (up to 16) and of one dtype: `"float64"` unless aske
 
 ```lube
 import nn
-let x = nn.tensor([2, 3], {requires_grad: true})
-let y = (x * x).sum()
+imut x = nn.tensor([2, 3], {requires_grad: true})
+imut y = (x * x).sum()
 y.backward()
 print(y.item(), x.grad)                 // 13 [4, 6]
 
 nn.manual_seed(0)
-let model = nn.Sequential([nn.Linear(2, 8), nn.Tanh(), nn.Linear(8, 1)])
-let opt = nn.Adam(model.parameters(), {lr: 0.05})
-let X = nn.tensor([[0, 0], [0, 1], [1, 0], [1, 1]])
-let Y = nn.tensor([[0], [1], [1], [0]])
+imut model = nn.Sequential([nn.Linear(2, 8), nn.Tanh(), nn.Linear(8, 1)])
+imut opt = nn.Adam(model.parameters(), {lr: 0.05})
+imut X = nn.tensor([[0, 0], [0, 1], [1, 0], [1, 1]])
+imut Y = nn.tensor([[0], [1], [1], [0]])
 for step in 0..500 {
     opt.zero_grad()
-    let loss = nn.binary_cross_entropy_with_logits(model.forward(X), Y)
+    imut loss = nn.binary_cross_entropy_with_logits(model.forward(X), Y)
     loss.backward()
     opt.step()
 }
@@ -1041,22 +1056,22 @@ print(nn.no_grad(fn() => nn.sigmoid(model.forward(X))))   // XOR: about 0, 1, 1,
 ```lube
 import array as np
 import learn
-let iris = learn.load_iris()
-let split = learn.train_test_split(iris.data, iris.target, {test_size: 0.25, random_state: 0})
-let X_train = split[0]
-let X_test = split[1]
-let y_train = split[2]
-let y_test = split[3]
-let forest = learn.RandomForestClassifier({n_estimators: 200, random_state: 0}).fit(X_train, y_train)
+imut iris = learn.load_iris()
+imut split = learn.train_test_split(iris.data, iris.target, {test_size: 0.25, random_state: 0})
+imut X_train = split[0]
+imut X_test = split[1]
+imut y_train = split[2]
+imut y_test = split[3]
+imut forest = learn.RandomForestClassifier({n_estimators: 200, random_state: 0}).fit(X_train, y_train)
 print(forest.score(X_test, y_test))     // 0.9736842105263158
-let scale = learn.StandardScaler().fit(X_train)
-let logit = learn.LogisticRegression().fit(scale.transform(X_train), y_train)
+imut scale = learn.StandardScaler().fit(X_train)
+imut logit = learn.LogisticRegression().fit(scale.transform(X_train), y_train)
 print(logit.predict(scale.transform(X_test[..3])))                   // [2, 1, 0]
 print(np.round(logit.predict_proba(scale.transform(X_test[..1])), 3))  // [[0, 0.031, 0.969]]
 print(learn.confusion_matrix(y_test, logit.predict(scale.transform(X_test))))
 print(learn.cross_val_score(learn.KNeighborsClassifier(5), iris.data, iris.target))
                                         // [0.9666666666666667, 1, 0.9333333333333333, 0.9666666666666667, 1]
-let km = learn.KMeans({n_clusters: 3, random_state: 0}).fit(iris.data)
+imut km = learn.KMeans({n_clusters: 3, random_state: 0}).fit(iris.data)
 print(np.bincount(km.labels_), np.round(km.inertia_, 4))             // [61, 50, 39] 78.8557
 ```
 
@@ -1080,17 +1095,17 @@ print(np.bincount(km.labels_), np.round(km.inertia_, 4))             // [61, 50,
 
 ```lube
 import llm
-let m = llm.load("stories15M-q8_0.gguf")   // or llm.Model(path)
+imut m = llm.load("stories15M-q8_0.gguf")   // or llm.Model(path)
 print(m.architecture, m.layers, m.vocab_size, m.context_length, m.quantization)   // llama 6 32000 128 Q8_0
 print(m.generate("Once upon a time", {max_tokens: 24, temperature: 0}))
                                         // , there was a little girl named Lily. She loved to play outside in the sunshine. One day,
-let ids = m.tokenize("Hello world")     // [1, 15043, 3186]: <s>, ▁Hello, ▁world
-let logits = m.forward(ids)             // a float32 Array, one number for each token of the vocabulary
+imut ids = m.tokenize("Hello world")     // [1, 15043, 3186]: <s>, ▁Hello, ▁world
+imut logits = m.forward(ids)             // a float32 Array, one number for each token of the vocabulary
 print(m.detokenize([logits.argmax()]))  // !
 
 m.generate("The little dog", {temperature: 0.8, seed: 42, stop: ".", on_token: fn(piece) => write(piece)})
                                         //  was curious and loved to explore
-let q = llm.load("qwen2.5-0.5b-instruct-q4_k_m.gguf")
+imut q = llm.load("qwen2.5-0.5b-instruct-q4_k_m.gguf")
 print(q.generate("<|im_start|>user\nName three colors of the rainbow.<|im_end|>\n<|im_start|>assistant\n", {temperature: 0}))
                                         // The three colors of the rainbow are:
                                         //
@@ -1119,7 +1134,7 @@ Pages made of components, served by Lube itself over HTTP, safe by default. A pa
 import web.*
 
 fn Todos() component {
-  var items = str[]
+  mut items = str[]
   fn add(fields) {                                 // submit: the form's fields
     if trim(fields.item) != "" { items.push(trim(fields.item)) }
   }
@@ -1132,7 +1147,7 @@ fn Todos() component {
   )
 }
 
-let app = App()                                    // 127.0.0.1 unless told otherwise
+imut app = App()                                    // 127.0.0.1 unless told otherwise
 app.page("/", fn(req) => Todos(), {title: "To do", styles: ["/assets/app.css"]})
 app.get("/hello/:name", fn(req) => "hello {req.params.name}")
 app.post("/api/echo", fn(req) => {status: 201, type: "application/json", body: req.text})
@@ -1163,6 +1178,62 @@ The policy is on from the start. `App({policy: {...}})` loosens a rule by name, 
 - **Forgery.** A POST, PUT, PATCH or DELETE from a page of another site gets 403. That covers an `Origin` that isn't this site's or one of policy `origins`, and `Sec-Fetch-Site: cross-site`. Clients that aren't browsers send neither header, and pass.
 - **Errors.** A handler's error answers a bare `500 Internal Server Error`. The error itself goes to the log, and to the browser only with `App({dev: true})`.
 - **TLS and proxies.** The server listens on `127.0.0.1` unless `App({host: "0.0.0.0"})` says otherwise. It doesn't speak TLS: put it behind a proxy that does, and say `trust_proxy: true`. Then `req.ip` comes from `X-Forwarded-For`, and `X-Forwarded-Proto: https` makes the cookie `Secure`. Without `trust_proxy`, those headers mean nothing.
+
+### Systems programming: `unsafe`, `mem`, `ffi`, `sys` and `sync`
+
+Lube stays memory-safe by default and opts into low-level systems operations through explicit `unsafe { ... }` blocks and four built-in plugins (`mem`, `ffi`, `sys`, `sync`). `unsafe { ... }` works as both a statement and an expression (returning its last expression), and raw pointer dereferences, C FFI calls, raw file-descriptor adoption, and extracting raw pointers from `Buffer`, `Slice`, `Mmap`, or `SharedBuf` raise a runtime error unless called inside `unsafe { ... }`.
+
+```lube
+import mem
+import ffi
+import sys
+import sync
+
+// Raw memory & C-compatible structs (safe Buffer/Slice/StructView, unsafe Ptr)
+imut Point = mem.Struct([["x", "i32"], ["y", "i32"], ["tag", "u8"]])
+imut buf = mem.Buffer(Point.size)
+mut v = Point.view(buf)
+v["x"] = int32(10); v["y"] = int32(-20); v["tag"] = uint8(7)
+
+imut p = unsafe { mem.calloc(1, 16) }
+unsafe {
+  p.write_u64(0, uint64("1234605616436508552"))
+  print(p.read_u64(0))
+  p.free()
+}
+
+// Dynamic C FFI (dlopen / dlsym)
+imut libc = unsafe { ffi.open() }
+imut c_abs = unsafe { libc.fn("abs", "i32", ["i32"]) }
+print(unsafe { c_abs.call(-42) })            // 42
+
+// Shared-memory concurrency across isolates (lock-free atomics, locks, shared buffers)
+fn bump(counter, wg) {
+  for i in 0..1000 { counter.add(1) }
+  wg.done()
+}
+imut counter = sync.AtomicInt(0)
+imut wg = sync.WaitGroup(2)
+imut t1 = spawn(bump, counter, wg)
+imut t2 = spawn(bump, counter, wg)
+wg.wait()
+t1.join(); t2.join()
+print(counter.load())                        // 2000
+```
+
+- **`mem` (raw memory, arenas, zero-copy slices, C structs):**
+  - **Safe types:** `Buffer(size_or_bytes?)` (owned heap buffer with `len(b)`, `b[i]`, `b[i] = v`, `b.slice(off, len?)`, `b.get_i8..u64/f32/f64(off, be?)`, `b.set_i8..u64/f32/f64(off, val, be?)`, `b.read_bytes`, `b.write_bytes`, `b.fill`, `b.zero`, `b.copy_from`, `b.to_bytes()`, and `b.ptr()` in `unsafe`), `Slice` (zero-copy sub-view keeping its backing buffer alive), `Arena(chunk_size?)` (bump allocator returning generation-checked `Ptr`s and `Slice`s; `a.alloc(size, align?)`, `a.slice(size, align?)`, `a.reset()`, `a.used()`, `a.capacity()` — dereferencing a pointer or slice after `reset()` raises an error), and `Struct(fields, opts?)` / `StructView` (C ABI alignment and padding for `i8..u64`, `f32`, `f64`, `ptr`, fixed arrays `[T; N]`, and nested structs; `S.size`, `S.align`, `S.fields`, `S.offset(field)`, `S.pack(obj)`, `S.unpack(buf, off?)`, `S.view(buf_or_slice, off?)`, `S.at(ptr, off?)`, `v[field]`, `v.to_object()`).
+  - **Unsafe raw pointers (`Ptr`):** `alloc(size)`, `calloc(count, size)`, `realloc(ptr, size)`, `null()`, `from_addr(uint64)`, `copy(dst, src, n)`, `move(dst, src, n)`, `set(dst, byte, n)`, `zero(dst, n)`, `cmp(a, b, n)`, plus `ptr_size()`, `page_size()`, `endian()`. `Ptr` supports `+`, `-`, `==`, `!=`, and methods `free()`, `addr()`, `is_null()`, `offset(n)`, `diff(other)`, `read_i8..u64/f32/f64/ptr/bytes/cstr`, `write_i8..u64/f32/f64/ptr/bytes/cstr`. Double-free and null dereference are caught and reported as errors.
+- **`ffi` (dynamic C FFI):**
+  - `open(path?)` (`dlopen` / `LoadLibrary`; omitting `path` opens the current process's symbols), `lib.sym(name)` (`Ptr`), `lib.fn(name, ret_type, arg_types)` (`CFn`, supporting `void`, `bool`, `i8..u64`, `isize`, `usize`, `f32`, `f64`, `ptr`, `cstr`), `lib.close()`, `cfn.call(...)`, `errno()`, `strerror(code)`, `sizeof(type)`, `alignof(type)`, `cstr(str)` (unsafe; allocates a NUL-terminated `Ptr` freed with `.free()`).
+- **`sys` (OS & POSIX layer):**
+  - Environment & process info: `env(name, default?)`, `has_env(name)`, `set_env(name, val)`, `unset_env(name)`, `env_all()`, `cwd()`, `chdir(path)`, `pid()`, `ppid()`, `uid()`, `gid()`, `platform()`, `arch()`, `hostname()`, `clock_ns()`, `wall_ns()`, `sleep_ns(ns)`.
+  - Filesystem & descriptors: `stat(path)`, `lstat(path)`, `chmod(path, mode)`, `symlink(target, link)`, `readlink(path)`, `realpath(path)`, `umask(mask)`, `isatty(fd)`. `open_fd(path, flags, mode?)`, `fd_from_raw(n, owned?)` (unsafe), `pipe()` (`[read_fd, write_fd]`), `poll(fds, timeout_ms?)`, and `Fd` properties/methods `fd.num`, `fd.is_open`, `read(n)`, `write(data)`, `seek(off, whence?)`, `sync()`, `truncate(size)`, `dup()`, `close()`.
+  - Subprocesses: `run(argv, options?)` (returns `{status, stdout, stderr}` with optional `cwd`, `env`, `stdin`) and `spawn(argv, options?)` returning a `Process` (`p.pid`, `write(data)`, `close_stdin()`, `read(n?)`, `read_err(n?)`, `wait()`, `poll()`, `kill(sig?)`).
+  - Memory maps & signals: `mmap(size)` (anonymous), `mmap_file(path, mode?)` (`Mmap` is shareable across isolates; `len(m)`, `m[i]`, `m[i] = v`, `read_bytes(off, n)`, `write_bytes(off, data)`, `get_u32`/`set_u32`, `get_i64`/`set_i64`, `sync()`, `close()`, `ptr()` in `unsafe`); `signal_trap(sig)`, `signal_poll(sig)` (async-signal-safe atomic flag polling), `kill(pid, sig?)`, and constants `STDIN`, `STDOUT`, `STDERR`, `O_*`, `SEEK_*`, `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGUSR1`, `SIGUSR2`, `SIGKILL`.
+- **`sync` (shared-memory concurrency across isolates):**
+  - Every `sync` type is shareable across `spawn()` isolates and `Channel`s without copying underlying state, and is backed by atomic operations and OS primitives (`pthread` / Win32):
+  - `AtomicInt(init?)` (`load`, `store`, `add`, `sub`, `swap`, `cas`, `band`, `bor`, `bxor`, `min`, `max`), `AtomicBool(init?)` (`load`, `store`, `swap`, `cas`), `Mutex()` (`lock`, `try_lock`, `unlock`, `with(fn)`), `RwLock()` (`read_lock`, `read_unlock`, `write_lock`, `write_unlock`, `with_read(fn)`, `with_write(fn)`), `CondVar()` (`wait(mutex)`, `notify_one()`, `notify_all()`), `WaitGroup(count?)` (`add(n)`, `done()`, `wait()`), `Barrier(n)` (`wait()`), `SharedBuf(size)` (`len(b)`, `b[i]`, `b[i] = v`, `read_bytes`, `write_bytes`, `atomic_load_i64`, `atomic_store_i64`, `atomic_add_i64`, `atomic_cas_i64`, `atomic_load_u32`, `atomic_store_u32`, `atomic_add_u32`, `ptr()` in `unsafe`), `fence()`, and `yield()`.
 
 ### Writing a plugin
 
@@ -1205,7 +1276,8 @@ print(maths.twice(21))   // 42
 - Version 2 of the API added what Arrays and Tensors needed. `lube->op(type, "+", fn)` gives a type an operator: `+ - * / % ** @`, the comparisons, `"neg"`, `"[]"` and `"[]="` (indexing, with several indexes as several arguments), `"len"` (and with `"[]"`, `for x in t`), `"copy"` (which makes `x[i] = v` copy a shared object first, as lists do), and `+= -= *= /= %=` in place when nothing else holds the object. `lube->property(type, "shape", fn)` makes `x.shape` work, `lube->constant(plugin, "pi", 3.14...)` gives the package a Number, and `lube->range(v, ...)` reads a range. `lube->call(vm, f, argc, argv)` and `lube->call_method(vm, obj, "forward", ...)` call back into Lube (`lube->failed(r)` says whether that raised an error), and `lube->object_keys(vm, obj)` lists an object's keys.
 - One plugin can use another's: `lube->provide(plugin, &table)` gives other plugins a table of the plugin's own, and `lube->require(plugin, "array")` loads that plugin and returns its table (`src/plugins/array.h` is array's: `nn` makes and reads Arrays through it). A program built with `lube --build` takes along the plugins its plugins require.
 - Version 3 added `lube->take_error(vm, buf, size)`: it catches the error a `call` failed with, as text (`file:line: message`), so a plugin can carry on (the web plugin answers 500 and goes on serving). `call_method` reaches a component's handlers, `view` and `leave` too.
-- `src/lube_plugin.h` describes every function, and Lube's own plugins (`src/plugins/fs.c`, `net.c`, `audio.c`, `gfx.c` and the rest) are complete examples; `tests/plugins/vec.c` uses every part of version 2.
+- Version 4 added `lube->in_unsafe(vm)` (whether the VM is inside an `unsafe { ... }` block), exact 64-bit integer helpers (`int64`, `uint64`, `int_kind`, `sized_int`), and `lube->shareable(type, share, retain_h, unshare, attach)` so plugin handles (`Mmap`, `AtomicInt`, `Mutex`, `SharedBuf`...) can be shared across isolates.
+- `src/lube_plugin.h` describes every function, and Lube's own plugins (`src/plugins/fs.c`, `net.c`, `audio.c`, `gfx.c`, `mem.c`, `ffi.c`, `sys.c`, `sync.c` and the rest) are complete examples; `tests/plugins/vec.c` uses every part of version 2.
 
 ### Errors
 
@@ -1272,13 +1344,13 @@ import lube.text.*                   // every public name of a package
 import lube.geometry                 // the package itself: geometry.Point, geometry.area(p)
 import lube.geometry as geo          // ...under another name
 
-let p = Point(3, 4)
+imut p = Point(3, 4)
 print(size(p), geometry.area(p), p is geo.Point)
 ```
 
 - Packages are found from the main program's folder, then from the folders listed in `LUBE_PATH` (separated by `:`, or `;` on Windows). Importing anything from a package loads its whole folder, once.
 - Inside a package, a name means: an imported name, else one of the package's own, else a built-in. So a package can define its own `len` without affecting anyone else.
-- A file's own top-level names come before those of `import x.*`: with `import web.*`, a file's own `header` or `var b` is its own, and `web.header` is still there by name. Importing one name the file declares too (`import web.div` next to `fn div()`) is an error.
+- A file's own top-level names come before those of `import x.*`: with `import web.*`, a file's own `header` or `mut b` is its own, and `web.header` is still there by name. Importing one name the file declares too (`import web.div` next to `fn div()`) is an error.
 - `import "file"` still works as before: a file without a package line shares the importer's names. A file that has one keeps its names to itself, however it is imported.
 - Package imports go at the top level of a file. A missing package or name, a private name, or a file in a package's folder whose package line disagrees, is an error before the program runs.
 - Isolates, hot reload and `lube --build` all handle packages: a built executable carries the package files it uses.
@@ -1295,7 +1367,7 @@ lube: reloaded game.lube
 
 - **Functions** are replaced: the next call runs the new code.
 - **Classes** get their new methods, constructor and fields, and existing instances use the new methods right away. (An existing instance keeps the fields it was made with; new instances get the new ones.)
-- **Variables keep their values.** A `var` or `let` that already exists isn't run again, so the program's state survives. New globals are created, and new imports run.
+- **Variables keep their values.** A `mut` or `imut` that already exists isn't run again, so the program's state survives. New globals are created, and new imports run.
 - **Nothing else runs again:** top-level statements like a main loop keep running with the new functions.
 - A call that is running when its file changes finishes with the old code.
 - An edit with an error is reported, and the program goes on with the code it had. When you fix the file, the fix is applied.
@@ -1314,14 +1386,14 @@ For example, with this program in `shop.lube`:
 
 ```lube
 fn total(items) {
-  var sum = 0
+  mut sum = 0
   for item in items {
     sum += item.price * item.qty
   }
   return sum
 }
 
-let cart = [{name: "pen", price: 2, qty: 3}, {name: "book", price: 12, qty: 1}]
+imut cart = [{name: "pen", price: 2, qty: 3}, {name: "book", price: 12, qty: 1}]
 print("total:", total(cart))
 ```
 
@@ -1382,6 +1454,7 @@ All of these are globals, and all of them can be called in method style; the row
 | output and input | `print(...)`, `write(...)` (no newline), `input(prompt?)` (an error at end of input), `read_file(path)`, `write_file(path, text)`, `append_file(path, text)`, `exit(code?)` |
 | types | `str(x)`, `String(x)`, `Number(x, fallback?)`, `Bool(x)`, `Object(x)`, `Map(x)`, `List(x)`, `Function(f)`, `Range(...)`, plus the sized integers; `type(x)` gives the type's name; the lowercase `num`, `int`, `bool` and `list` still work; `repr(x)` |
 | sized integers | `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`; each takes an optional value and defaults to 0 |
+| bitwise & wrapping | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `rotl`, `rotr`, `clz`, `ctz`, `popcount`, `bswap`, `wrapping_add`, `wrapping_sub`, `wrapping_mul`, `wrapping_neg`, `saturating_add`, `saturating_sub`, `saturating_mul`, `bit_cast_f32`, `bit_cast_u32`, `bit_cast_f64`, `bit_cast_u64` |
 | lists | `len`, `slice(x, start, end?)`, `reverse`, `sort(xs, compare_or_key?)`, `contains`, `index_of`, `join(xs, sep?)`, `list(x)`, `zip(a, b)` |
 | objects | `keys`, `values`, `items`, `has(obj, key)`, `get(obj, key, default?)` (a missing key without a default is an error) |
 | functional | `map`, `filter`, `each`, `reduce(xs, f, start?)`, `find(xs, f, default?)`, `find_index` (-1 if none), `any(xs, f?)`, `all(xs, f?)`, `sum`, `min`, `max`, `range(end)` / `range(start, end, step?)` |
@@ -1403,6 +1476,10 @@ All of these are globals, and all of them can be called in method style; the row
 | `audio` (plugin) | `Sound(path or bytes)`, `Sound(samples, rate?, channels?)`, `stop_all()`, `set_volume(x)`, `device()`; methods `s.play(volume?, pan?)`, `s.loop(volume?, pan?)`, `s.duration()`, `s.rate()`, `s.channels()`, `s.samples()`, `s.to_wav()`; `v.stop()`, `v.is_playing()`, `v.set_volume(x)`, `v.set_pan(x)`, `v.set_speed(x)` (see Sound) |
 | `net` (plugin) | `tcp_listen(port, host?)`, `tcp_connect(host, port, seconds?)`, `udp_open(port?, host?)`, `poll(sockets, seconds?)`; methods `s.accept(seconds?)`, `s.receive(seconds?)`, `s.send(data)`, `s.packets(seconds?)`, `s.send_to(host, port, data)`, `s.is_open()`, `s.port()`, `s.peer()`, `s.close()` (see Sockets) |
 | `fs` (plugin) | `open(path, mode?)`; methods `f.read(n?)`, `f.read_line()`, `f.write(x)`, `f.seek(pos, from?)`, `f.tell()`, `f.size()`, `f.eof()`, `f.flush()`, `f.close()`; `read_bytes`, `write_bytes`, `exists`, `is_dir`, `list_dir`, `make_dir`, `remove_file`, `rename_file`, `file_size` |
+| `mem` (plugin) | `Buffer`, `Slice`, `Arena`, `Struct`, `StructView`, `Ptr`; `ptr_size`, `page_size`, `endian`, `null`, `alloc`, `calloc`, `realloc`, `from_addr`, `copy`, `move`, `set`, `zero`, `cmp` (see Systems programming) |
+| `ffi` (plugin) | `open(path?)`, `Lib` (`sym`, `fn`, `close`), `CFn` (`call`), `errno`, `strerror`, `sizeof`, `alignof`, `cstr` (see Systems programming) |
+| `sys` (plugin) | `env`, `has_env`, `set_env`, `unset_env`, `env_all`, `cwd`, `chdir`, `pid`, `ppid`, `uid`, `gid`, `platform`, `arch`, `hostname`, `clock_ns`, `wall_ns`, `sleep_ns`, `stat`, `lstat`, `chmod`, `symlink`, `readlink`, `realpath`, `umask`, `isatty`, `open_fd`, `fd_from_raw`, `pipe`, `poll`, `run`, `spawn`, `mmap`, `mmap_file`, `signal_trap`, `signal_poll`, `kill` (see Systems programming) |
+| `sync` (plugin) | `AtomicInt`, `AtomicBool`, `Mutex`, `RwLock`, `CondVar`, `WaitGroup`, `Barrier`, `SharedBuf`, `fence`, `yield` (see Systems programming) |
 | misc | `assert(cond, message?)`, `clock()` (CPU seconds), `time()` (Unix time), `now()` (a steady clock, for timing), `sleep(seconds)`, `hot_reload()` (see Hot reload), `args` |
 
 Everything outside the first row returns a new value and leaves its arguments alone; `sort` and `reverse` return new lists. `map`, `filter` and `each` also pass the index when the function takes two parameters: `xs.map(fn(x, i) => ...)`. A `sort` comparator can return a number (negative means `a` goes first) or a bool (`true` means `a` goes first). A function of one item is a key instead, as Python's `key=` is: `people.sort(fn(p) => p.age)` calls it once for each item, then orders the items by their keys (equal ones keep their order). That is much faster than a comparator, which is called for each pair the sort compares.
@@ -1513,13 +1590,13 @@ lube_gfx_post(&pad);
 source ──► lexer ──► tokens ──► parser ──► AST ──► resolver ──► compiler ──► bytecode ──► VM
 ```
 
-Programs are compiled to bytecode every time they run, in memory: there is no build step. The VM runs a call to a Lube function in the same loop as its caller, with a frame of its own, so recursion doesn't use the C stack at all: a program can recurse 100,000 calls deep on a phone's small thread stack, and runaway recursion is a clean error. The loop has two tiers. The fast one keeps the VM's state in the processor's registers and runs the common instructions in their common cases. Everything else goes the long way, one instruction at a time, through the general code, and so does every instruction while the debugger is on. The fast tier is written once, in `src/interp_ops.h`, and compiled one of three ways: each instruction is a function that tail-calls the next (clang, where it has `musttail` and `preserve_none`), jumps through a table of labels (other GNU C compilers, gcc among them), or uses a plain C99 `switch` (any other compiler). All three give the same results; only their speed differs. Next to the tree-walking interpreter it replaced, it runs function calls about 1.8× faster and loops about 5× faster. The commonest operations have shortcuts that do what the general way does: `xs.push(v)` appends with no call when `v` runs none of the program's code, a store into an object or a map finds its key in one look, `==` on two strs compares them where they are, a package's function is called straight from the VM's loop, and a constructor or a callback with plain parameters starts without the checks it doesn't need. `tests/shortcuts.lube` prints the same with and without them. A str of up to 10 bytes is held in its 16-byte value, with no object behind it (longer ones, and the names a program uses, are objects): both are the same str to a program, equal and with the same hash, and a list that holds only Numbers, Bools and short strs is copied, sliced and freed as one block. `"...{x}..."` is put together from its pieces in place, a whole number's digits two at a time.
+Programs are compiled to bytecode every time they run, in memory: there is no build step. The VM runs a call to a Lube function in the same loop as its caller, with a frame of its own, so recursion doesn't use the C stack at all: a program can recurse 100,000 calls deep on a phone's small thread stack, and runaway recursion is a clean error. The loop has two tiers. The fast one keeps the VM's state in the processor's registers and runs the common instructions in their common cases. Everything else goes the long way, one instruction at a time, through the general code, and so does every instruction while the debugger is on. The fast tier is written once, in `src/interp_ops.h`, and compiled one of three ways: each instruction is a function that tail-calls the next (clang, where it has `musttail` and `preserve_none`), jumps through a table of labels (other GNU C compilers, gcc among them), or uses a plain C99 `switch` (any other compiler). All three give the same results; only their speed differs. Next to the tree-walking interpreter it replaced, it runs function calls about 1.8× faster and loops about 5× faster. The commonest operations have shortcuts that do what the general way does: `xs.push(v)` appends with no call when `v` runs none of the program's code, a store into an object or a map finds its key in one look, `==` on two strs compares them where they are, a package's function is called straight from the VM's loop, and a constructor or a callback with plain parameters starts without the checks it doesn't need. `tests/shortcuts.lube` prints the same with and without them. A global has the shortcuts a function's own variables have: no global is ever removed, so the code that found one remembers where it is, and `total += x`, `xs.push(v)`, `i < n`, `xs[i]`, `p.x` and `p.move()` on globals run in the fast loop, at the top level of a file about as fast as in a function (`tests/globals*.lube` print the same with and without these). A str of up to 10 bytes is held in its 16-byte value, with no object behind it (longer ones, and the names a program uses, are objects): both are the same str to a program, equal and with the same hash, and a list that holds only Numbers, Bools and short strs is copied, sliced and freed as one block. `"...{x}..."` is put together from its pieces in place, a whole number's digits two at a time.
 
 | file | role |
 |---|---|
 | `src/lexer.c` | Turns text into tokens. Emits end-of-statement tokens at line breaks where a statement can end. |
 | `src/parser.c` | Recursive-descent parser that builds the syntax tree in an arena (freed in one step). Desugars `\|` into calls and parses string interpolations. |
-| `src/resolver.c` | Runs before execution. Gives every local a slot in its function's frame and works out what each closure must copy. Enforces `let`/`var` and the closure rules, and catches misplaced `return` or `break`. |
+| `src/resolver.c` | Runs before execution. Gives every local a slot in its function's frame and works out what each closure must copy. Enforces `imut`/`mut` and the closure rules, and catches misplaced `return` or `break`. |
 | `src/compile.c` | Turns the resolved tree into bytecode: 32-bit instruction words, a source line for each, constants, and descriptors for calls, places, classes and `try` blocks. |
 | `src/interp.c` | The VM and the runtime around it. Errors are ordinary return values, so every path releases what it owns. Also handles copy-on-write updates, lending with `&`, `on` blocks, imports and hot reload. |
 | `src/interp_ops.h` | The VM's fast tier: the common instructions, written once and compiled by interp.c as tail calls, computed gotos or a `switch`. Whatever it doesn't handle, it hands to the general code with the VM's state stored back. |

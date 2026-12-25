@@ -2,7 +2,7 @@
 fn t(f) {
   try { print(f()) } catch e { print("error:", e) }
 }
-let o = {a: 1}
+imut o = {a: 1}
 t(fn() => o["zz"])
 t(fn() => o["a long missing key"])
 t(fn() => o.missing)
@@ -44,6 +44,6 @@ t(fn() => find_class("abc"))
 t(fn() => chr(-1))
 t(fn() => "abc".nosuchmethod())
 t(fn() => "a long str receiver".nosuchmethod())
-var x = "str"
+mut x = "str"
 t(fn() => x.push(1))
 throw "short"

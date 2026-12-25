@@ -72,7 +72,8 @@ static LubeValue io_error(LubeVM *vm, const char *what, const char *path) {
 static char *copy_of(const char *s) {
     size_t n = strlen(s) + 1;
     char *c = (char *)malloc(n);
-    if (c) memcpy(c, s, n);
+    if (!c) abort();  /* LCOV_EXCL_LINE: out of memory */
+    memcpy(c, s, n);
     return c;
 }
 
@@ -83,9 +84,10 @@ typedef struct {
 } Buf;
 
 static void buf_add(Buf *b, const void *p, size_t n) {
+    if (n > SIZE_MAX - b->len) abort();  /* LCOV_EXCL_LINE: overflow */
     if (b->len + n > b->cap) {
         size_t cap = b->cap ? b->cap : 256;
-        while (cap < b->len + n) cap *= 2;
+        while (cap < b->len + n) cap = cap > SIZE_MAX / 2 ? b->len + n : cap * 2;
         unsigned char *d = (unsigned char *)realloc(b->data, cap);
         if (!d) abort();  /* LCOV_EXCL_LINE: out of memory */
         b->data = d;
@@ -373,6 +375,7 @@ FN(f_make_dir) {
     NEED_STR(0);
     size_t len;
     const char *given = lube->str(argv[0], &len);
+    if (memchr(given, 0, len)) return lube->error(vm, "make_dir(): path cannot contain a NUL byte");
     char *path = copy_of(given);
     StatBuf st;
     for (size_t i = 1; i <= len; i++) {

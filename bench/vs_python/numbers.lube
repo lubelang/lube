@@ -8,57 +8,57 @@ import random
 
 for n in [1000, 100000] {
   random.seed(7)
-  let xs = map(list(0..n), fn(i) => random.uniform(0.1, 10))
-  let ys = map(list(0..n), fn(i) => random.uniform(0.1, 10))
-  let near1 = map(xs, fn(x) => 1 + (x - 5) / 1e5)
-  let ints = map(list(0..n), fn(i) => random.randint(1, 1000000))
+  imut xs = map(list(0..n), fn(i) => random.uniform(0.1, 10))
+  imut ys = map(list(0..n), fn(i) => random.uniform(0.1, 10))
+  imut near1 = map(xs, fn(x) => 1 + (x - 5) / 1e5)
+  imut ints = map(list(0..n), fn(i) => random.randint(1, 1000000))
 
   // ---------- math: a loop calling one function, summing its results ----------
-  let unary = [["sqrt", math.sqrt], ["exp", math.exp], ["log", math.log], ["log10", math.log10], ["sin", math.sin],
+  imut unary = [["sqrt", math.sqrt], ["exp", math.exp], ["log", math.log], ["log10", math.log10], ["sin", math.sin],
                ["tanh", math.tanh], ["cbrt", math.cbrt], ["lgamma", math.lgamma], ["gamma", math.gamma],
                ["erf", math.erf], ["floor", math.floor], ["degrees", math.degrees]]
   for u in unary {
-    let f = u[1]
+    imut f = u[1]
     bench("math." + u[0], n, fn() {
-      var s = 0
+      mut s = 0
       for x in xs { s += f(x) }
       return s
     })
   }
   bench("math.atan2", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += math.atan2(xs[i], ys[i]) }
     return s
   })
   bench("math.hypot", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += math.hypot(xs[i], ys[i]) }
     return s
   })
   bench("math.pow", n, fn() {
-    var s = 0
+    mut s = 0
     for x in xs { s += math.pow(x, 1.5) }
     return s
   })
   bench("math.fmod", n, fn() {
-    var s = 0
+    mut s = 0
     for x in xs { s += math.fmod(x, 3) }
     return s
   })
   bench("math.isclose", n, fn() {
-    var c = 0
+    mut c = 0
     for i in 0..n {
       if math.isclose(xs[i], ys[i], {rel_tol: 0.1}) { c += 1 }
     }
     return c
   })
   bench("math.gcd", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n - 1 { s += math.gcd(ints[i], ints[i + 1]) }
     return s
   })
   bench("math.isqrt", n, fn() {
-    var s = 0
+    mut s = 0
     for k in ints { s += math.isqrt(k) }
     return s
   })
@@ -69,48 +69,48 @@ for n in [1000, 100000] {
   bench("builtin_sum", n, fn() => sum(xs))
 
   // ---------- cmath ----------
-  let zs = map(list(0..n), fn(i) => cmath.Complex(xs[i] - 5, ys[i] - 5))
-  let cunary = [["exp", fn(z) => cmath.exp(z / 5)], ["log", cmath.log], ["sqrt", cmath.sqrt], ["sin", cmath.sin],
+  imut zs = map(list(0..n), fn(i) => cmath.Complex(xs[i] - 5, ys[i] - 5))
+  imut cunary = [["exp", fn(z) => cmath.exp(z / 5)], ["log", cmath.log], ["sqrt", cmath.sqrt], ["sin", cmath.sin],
                 ["atanh", fn(z) => cmath.atanh(z / 10)]]
   for u in cunary {
-    let f = u[1]
+    imut f = u[1]
     bench("cmath." + u[0], n, fn() {
-      var s = cmath.Complex(0, 0)
+      mut s = cmath.Complex(0, 0)
       for z in zs { s = s + f(z) }
       return s
     })
   }
   bench("cmath.phase", n, fn() {
-    var s = 0
+    mut s = 0
     for z in zs { s += cmath.phase(z) }
     return s
   })
   bench("cmath.abs", n, fn() {
-    var s = 0
+    mut s = 0
     for z in zs { s += cmath.abs(z) }
     return s
   })
   bench("cmath.polar", n, fn() {
-    var s = 0
+    mut s = 0
     for z in zs { s += cmath.polar(z)[1] }
     return s
   })
   bench("complex_arithmetic", n, fn() {
-    var s = cmath.Complex(0, 0)
+    mut s = cmath.Complex(0, 0)
     for i in 0..n - 1 { s = s + zs[i] * zs[i + 1] - zs[i] / (zs[i + 1] + 20) }
     return s
   })
   bench("complex_make", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += cmath.Complex(xs[i], ys[i]).imag }
     return s
   })
 
   // ---------- statistics ----------
   random.seed(8)
-  let data = map(list(0..n), fn(i) => random.gauss(10, 3))
-  let data2 = map(data, fn(x) => x * 2 + random.random())
-  let small_ints = map(ints, fn(k) => k % 50)
+  imut data = map(list(0..n), fn(i) => random.gauss(10, 3))
+  imut data2 = map(data, fn(x) => x * 2 + random.random())
+  imut small_ints = map(ints, fn(k) => k % 50)
   bench("statistics.mean", n, fn() => statistics.mean(data))
   bench("statistics.fmean", n, fn() => statistics.fmean(data))
   bench("statistics.geometric_mean", n, fn() => statistics.geometric_mean(xs))
@@ -127,20 +127,20 @@ for n in [1000, 100000] {
   bench("statistics.correlation_ranked", n, fn() => statistics.correlation(data, data2, {method: "ranked"}))
   bench_chk("statistics.linear_regression", n, fn() => statistics.linear_regression(data, data2), fn(r) => [r.slope, r.intercept])
   bench_chk("NormalDist.from_samples", n, fn() => statistics.from_samples(data), fn(d) => [d.mean, d.stdev])
-  let nd = statistics.NormalDist(10, 3)
+  imut nd = statistics.NormalDist(10, 3)
   bench("NormalDist.cdf", n, fn() {
-    var s = 0
+    mut s = 0
     for x in xs { s += nd.cdf(x) }
     return s
   })
   bench("NormalDist.inv_cdf", n, fn() {
-    var s = 0
+    mut s = 0
     for x in xs { s += nd.inv_cdf(x / 10.5) }
     return s
   })
-  let k = statistics.kde(data, 0.5)
+  imut k = statistics.kde(data, 0.5)
   bench("kde.pdf_10_points", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..10 { s += k.pdf(i * 2) }
     return s
   })
@@ -148,49 +148,49 @@ for n in [1000, 100000] {
   // ---------- random: each case seeded first, so its draws are Python's ----------
   random.seed(9)
   bench("random.random", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += random.random() }
     return s
   })
   random.seed(9)
   bench("random.uniform", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += random.uniform(1, 2) }
     return s
   })
   random.seed(9)
   bench("random.randint", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += random.randint(1, 100) }
     return s
   })
   random.seed(9)
   bench("random.randrange", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += random.randrange(0, 1000, 7) }
     return s
   })
   random.seed(9)
   bench("random.gauss", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += random.gauss(0, 1) }
     return s
   })
   random.seed(9)
   bench("random.expovariate", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += random.expovariate(2) }
     return s
   })
   random.seed(9)
   bench("random.choice", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += random.choice(ints) }
     return s
   })
   random.seed(9)
   bench("random.getrandbits", n, fn() {
-    var s = 0
+    mut s = 0
     for i in 0..n { s += random.getrandbits(32) }
     return s
   })

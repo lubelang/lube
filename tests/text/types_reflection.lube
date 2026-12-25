@@ -1,27 +1,27 @@
 // type(), is, typed vars, typed lists, typed functions and fields with short and long strs
-let s = "abc"
-let l = "abcdefghijkl"
-let made = "ab" + "c"
+imut s = "abc"
+imut l = "abcdefghijkl"
+imut made = "ab" + "c"
 print(type(s), type(l), type(made), type(split("a,b", ",")[0]), type(s.slice(0, 1)), type(chr(65)), type(s[0]), type(str(5)), type(repr(5)), type(type(5)))
 print(s is str, l is str, s is Object, l is Object, s is String, String(s) is String, String(s) is Object, made is str)
 print(repr(s), repr(l), repr(String(s)), str(String(s)), repr(type(s)), type(String(s).value), type(String(l).value))
-var v = "x"
+mut v = "x"
 try { v = 5 } catch e { print("error:", e) }
 try { v = String("x") } catch e { print("error:", e) }
 v = "a much longer str than ten"
 v = "y"
 print(v)
-var S = String("x")
+mut S = String("x")
 try { S = "plain" } catch e { print("error:", e) }
 try { S = "plain-but-long-text" } catch e { print("error:", e) }
-var names = str["ada"]
+mut names = str["ada"]
 names.push("bob")
 names.push("christopher")
 names.push("a" + "b")
 try { names.push(5) } catch e { print("error:", e) }
 try { names.push(String("x")) } catch e { print("error:", e) }
 print(names, type(names), names + ["eve"], type(names + ["eve"]))
-var objs = String[]
+mut objs = String[]
 try { objs.push("plain") } catch e { print("error:", e) }
 objs.push(String("ok"))
 print(objs, type(objs))
@@ -36,11 +36,11 @@ fn ret_bad(): Number => "no"
 print(ret_short())
 try { print(ret_bad()) } catch e { print("error:", e) }
 class Pet {
-  var name = "rex"
-  var tag = "a long default tag"
+  mut name = "rex"
+  mut tag = "a long default tag"
   fn hello() => "I am {this.name}"
 }
-var p = Pet()
+mut p = Pet()
 print(p, p.name, p["name"], p.hello(), fields(p), methods(Pet))
 p.name = "fido"
 p["name"] = "max"

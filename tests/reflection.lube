@@ -1,13 +1,13 @@
 // Reflection: a program looking at its own classes, functions and globals.
 
 class Animal {
-  var name = "animal"
-  var legs = 4
+  mut name = "animal"
+  mut legs = 4
   fn speak(): str => "{this.name} makes a sound"
   fn rename(n: str) { this.name = n }
 }
 class Dog extends Animal {
-  var tricks = str[]
+  mut tricks = str[]
   constructor(name: str = "dog") {
     super()
     this.name = name
@@ -19,12 +19,12 @@ class Puppy extends Dog {
   fn speak(): str => "yip"
 }
 class Plain {
-  var v = 0
+  mut v = 0
 }
 
 // classes are values: class_of, find_class, classes()
-var rex = Dog("rex")
-let C = class_of(rex)
+mut rex = Dog("rex")
+imut C = class_of(rex)
 print(C, C.name, type(C), C is Object)
 print(C == class_of(Dog("other")), C == find_class("Dog"), C == find_class("Animal"))
 print(classes())
@@ -35,15 +35,15 @@ try { print(C.size) } catch e { print(e) }
 
 // a class's own name alone makes an instance; a variable holding a class is the class
 print(Plain, type(Plain))
-let P = find_class("Plain")
+imut P = find_class("Plain")
 print(P, P())
 fn make(cls) => cls()
 print(make(find_class("Plain")), make(P))
-var some_class = C
+mut some_class = C
 some_class = find_class("Animal")
 try { some_class = 5 } catch e { print(e) }
 print(some_class)
-var by_class = Map[Object, Number]
+mut by_class = Map[Object, Number]
 by_class[C] = 1
 by_class[find_class("Animal")] = 2
 print(by_class[find_class("Dog")], len(by_class))
@@ -61,7 +61,7 @@ try { fields(5) } catch e { print(e) }
 try { methods([1]) } catch e { print(e) }
 
 // signatures of functions, methods, constructors and built-ins
-fn scale(by: Number, &shape: Object, var times: int32 = 1): Bool => true
+fn scale(by: Number, &shape: Object, mut times: int32 = 1): Bool => true
 fn untyped(a, b = 2) => a
 print(signature(scale))
 print(signature(untyped))
@@ -79,7 +79,7 @@ try { signature(rex, 5) } catch e { print(e) }
 try { signature(5) } catch e { print(e) }
 
 // fields by name
-let field = "name"
+imut field = "name"
 print(get_field(rex, field), get_field({a: 1}, "a"), get_field(rex, String("legs")))
 try { get_field(rex, "age") } catch e { print(e) }
 try { get_field([1], "a") } catch e { print(e) }
@@ -90,15 +90,15 @@ print(rex.name, rex.legs)
 try { set_field(&rex, "name", 5) } catch e { print(e) }
 try { set_field(&rex, "age", 5) } catch e { print(e) }
 try { set_field(&rex, 1, 5) } catch e { print(e) }
-var config = {debug: false}
+mut config = {debug: false}
 config.set_field("debug", true)
 config.set_field("level", 2)
 print(config)
-var scores = Map[str, Number]
+mut scores = Map[str, Number]
 try { set_field(&scores, "a", 1) } catch e { print(e) }
-var count = 5
+mut count = 5
 try { set_field(&count, "a", 1) } catch e { print(e) }
-var small = Plain()
+mut small = Plain()
 small.set_field("v", 7)
 print(small)
 
@@ -106,7 +106,7 @@ print(small)
 print(call_method(rex, "speak"))
 print(call_method(rex, "type"))
 print(call_method([1, 2, 3], "len"), call_method([3, 1, 2], "sort"), call_method("ab", String("upper")))
-var greeter = {greet: fn(who) => "hi " + who}
+mut greeter = {greet: fn(who) => "hi " + who}
 print(call_method(greeter, "greet", "bob"))
 try { call_method(rex, "rename", "z") } catch e { print(e) }
 try { call_method(rex, "fly") } catch e { print(e) }
