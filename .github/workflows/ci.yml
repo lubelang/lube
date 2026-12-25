@@ -92,8 +92,7 @@ jobs:
         run: ./lube tests/cli/gfx_real_window.lube
       - name: Test with AddressSanitizer and UndefinedBehaviorSanitizer (and the leak check)
         run: make check
-      - name: Coverage report
-        continue-on-error: true
+      - name: Coverage (every line and function must run)
         run: make coverage
       - name: Keep the output of failing tests
         if: failure()

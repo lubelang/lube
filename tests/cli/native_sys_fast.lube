@@ -1,0 +1,25 @@
+// Sized-integer and u32 while-loop fast wrapping mode (`--build --native --fast`).
+fn fast_u32(x: uint32, n: uint32): uint32 {
+  mut acc = x
+  mut i = uint32(0)
+  while i < n {
+    acc = (acc * uint32(1664525) + uint32(1013904223)) ^ (acc >> 3)
+    i += uint32(1)
+  }
+  imut w = (1000000000 * 2) - 5 + 3
+  return acc ^ uint32(int32(w & 127)) ^ rotl(acc, 3) ^ (acc << uint8(1))
+}
+
+fn fast_while(n: Number): Number {
+  mut xs = [1.0] * (n + 1)
+  mut b = 5
+  mut i = 0
+  while i < n {
+    b = ((b << 1) & 15) ^ 3
+    xs[i] = xs[i] + b
+    i += 1
+  }
+  return xs[0] + (~(~b))
+}
+
+print(fast_u32(uint32(1), uint32(4)), fast_while(6))

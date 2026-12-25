@@ -1398,8 +1398,6 @@ static int api_get_ptr(LubeValue v, void **addr_out, size_t *len_out) {
     return 1;
 }
 
-static int api_is_ptr(LubeValue v) { return as_ptr(v) != NULL; }
-
 static int api_get_buf(LubeValue v, unsigned char **data_out, size_t *len_out) {
     return span_of(NULL, v, data_out, len_out, NULL);
 }
@@ -1534,7 +1532,6 @@ LUBE_PLUGIN(mem) {
     MEM_EXPORTS.ptr_type = PtrType;
     MEM_EXPORTS.make_ptr = make_ptr_val;
     MEM_EXPORTS.get_ptr = api_get_ptr;
-    MEM_EXPORTS.is_ptr = api_is_ptr;
     MEM_EXPORTS.get_buf = api_get_buf;
     api->provide(plugin, &MEM_EXPORTS);
     return LUBE_PLUGIN_API;

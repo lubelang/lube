@@ -530,6 +530,52 @@ turn 1
 native_loops.lube:197: error: division by zero
   197 | for i in 0..10 { n += 100 / (5 - i) }  // division by zero: the VM runs it again, from the start, and says so
 [exit 70]
+--- native: systems and sized integers, as a script
+3421780262 126491095 55
+125
+1150
+6133606840
+true 99
+falloff
+badbytes
+badbool
+badint
+badnum
+7 2 3
+ovf1
+1250025000
+218 3050 161 4
+20 1.5 0.5 2.5
+25 5 3 1 2 0 0 1
+bdepth
+[exit 0]
+--- native: systems and sized integers, built
+native: cand_bits, cand_hoist_lists, cand_hoist_recs, cand_resize_no_hoist, pick_frac, half_flag, standalone_half, linear_bounded, bounded_rec, not_bounded_loop, not_bounded_step, not_bounded_other, not_bounded_no_ret, not_bounded_unsafe, not_bounded_nested, sys_nop, crc_step, crc32_bytes, bytes_fwd, sys_rec_sum, sys_all_ints, sys_arith_cmp, sys_builtins, sys_falloff
+not native: cand_bad_bnot (line 376), call_untyped (line 385), rej_bad_lit1 (line 153), rej_bad_lit2 (line 154), rej_bad_lit3 (line 155), rej_bad_lit4 (line 156), rej_bad_lit5 (line 157), rej_bad_lit6 (line 158), rej_bad_lit7 (line 159), rej_bad_lit8 (line 160), rej_obj_expr (line 161), rej_for_slot (line 164), rej_void_expr (line 167), rej_mix_ints (line 168), rej_pow_sys (line 169), rej_pow_signed (line 170), rej_pow_whole (line 171), rej_pow_float (line 172), rej_builtin (line 173), rej_num_bool (line 174), rej_bool_int (line 175), rej_shift_flt (line 176), rej_bool_lt (line 177), rej_flt_shl (line 178), rej_flt_amp (line 179), rej_conv_arity (line 180), rej_bor_flt (line 181), rej_bnot_flt (line 182), rej_rotl_num (line 183), rej_clz_flt (line 184), rej_bswap_num (line 185), rej_wrap_num (line 186), rej_wneg_num (line 187), rej_sat_num (line 188), rej_bcu32_b (line 189), rej_bcu64_b (line 190), rej_str_lit (line 191), rej_global_rd (line 192), rej_bytes_val (line 193), rej_tilde_flt (line 194), rej_not_int (line 195), rej_neg_bool (line 196), rej_and_int1 (line 197), rej_and_int2 (line 198), rej_idx_nonb (line 199), rej_idx_flt (line 200), rej_ufcs_decl (line 201), rej_call_arity (line 202), rej_call_bytes (line 203), rej_caller_of_rej (line 204), rej_unsafe_let (line 205), rej_list_expr (line 206), rej_assign_glob (line 207), rej_assign_bytes (line 208), rej_inner_fn (line 209), rej_if_int (line 210), rej_while_int (line 211), rej_for_bytes (line 212), rej_for_two (line 213), rej_for_flt (line 214), rej_ret_in_void (line 215), rej_try_stmt (line 216), rej_slot_reuse (line 219)
+built TMP/sys_native: 2 files, N bytes
+3421780262 126491095 55
+125
+1150
+6133606840
+true 99
+falloff
+badbytes
+badbool
+badint
+badnum
+7 2 3
+ovf1
+1250025000
+218 3050 161 4
+20 1.5 0.5 2.5
+25 5 3 1 2 0 0 1
+bdepth
+[exit 0]
+--- native: systems --fast, built
+native: fast_while, fast_u32
+built TMP/sys_fast: 1 file, N bytes
+3572462020 11
+[exit 0]
 --- native: nothing can be
 native: none of its functions can be (a plain build)
 built TMP/args_native: 1 file, N bytes
@@ -1321,6 +1367,9 @@ small: 2 of N built-ins, 0 of 0 fns and classes
 built TMP/small/app: 1 file, N bytes
   and its plugin greet: plugins/greet.LIB, next to it
 Socket hello, built
+[exit 0]
+--- ffi: shared library calls, types and errors
+ffi ok
 [exit 0]
 --- embed: in a C program
 -- running code

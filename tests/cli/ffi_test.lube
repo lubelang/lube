@@ -1,0 +1,177 @@
+import ffi
+import mem
+import sys
+
+// Module utilities & validation errors
+assert(ffi.sizeof("bool") == 1 and ffi.sizeof("i8") == 1 and ffi.sizeof("u8") == 1)
+assert(ffi.sizeof("i16") == 2 and ffi.sizeof("u16") == 2)
+assert(ffi.sizeof("i32") == 4 and ffi.sizeof("u32") == 4 and ffi.sizeof("f32") == 4)
+assert(ffi.sizeof("i64") == 8 and ffi.sizeof("u64") == 8 and ffi.sizeof("f64") == 8)
+assert(ffi.sizeof("size") == mem.ptr_size() and ffi.sizeof("ssize") == mem.ptr_size())
+assert(ffi.sizeof("cstr") == mem.ptr_size() and ffi.alignof("u16") == 2)
+assert(ffi.errno() >= int32(0))
+try { ffi.sizeof("bogus"); assert(false) } catch e { assert(contains(e, "unknown type")) }
+try { ffi.sizeof(123); assert(false) } catch e { assert(contains(e, "unknown type")) }
+try { ffi.alignof("bogus"); assert(false) } catch e { assert(contains(e, "unknown type")) }
+try { ffi.strerror("bad"); assert(false) } catch e { assert(contains(e, "integer")) }
+try { ffi.cstr("hi"); assert(false) } catch e { assert(contains(e, "unsafe")) }
+
+imut lib_path = sys.env("LUBE_FFI_TEST")
+mut saved_cfn = []
+mut saved_lib = []
+
+unsafe {
+    try { ffi.cstr(123); assert(false) } catch e { assert(contains(e, "str")) }
+    try { ffi.open(123); assert(false) } catch e { assert(contains(e, "path str")) }
+    try { ffi.open("/no/such/library/ffitest_missing.so"); assert(false) } catch e { assert(contains(e, "ffi.open")) }
+
+    imut lib = ffi.open(lib_path)
+    assert(contains(str(lib), "Lib("))
+
+    // Lib.sym() + raw variable access
+    imut vp = lib.sym("ffitest_var")
+    assert(vp.read_i32(0) == int32(4242))
+    try { lib.sym(123); assert(false) } catch e { assert(contains(e, "symbol name")) }
+    try { lib.sym("no_such_symbol_xyz"); assert(false) } catch e { assert(contains(e, "not found")) }
+
+    // Lib.fn() validation errors
+    try { lib.fn(123, "void", []); assert(false) } catch e { assert(contains(e, "expects")) }
+    try { lib.fn("gp0", "void", 123); assert(false) } catch e { assert(contains(e, "list")) }
+    try { lib.fn("gp0", "bogus", []); assert(false) } catch e { assert(contains(e, "unknown return")) }
+    try { lib.fn("gp0", "void", ["u64"] * 9); assert(false) } catch e { assert(contains(e, "at most")) }
+    try { lib.fn("gp0", "void", ["void"]); assert(false) } catch e { assert(contains(e, "unknown argument")) }
+    try { lib.fn("gp0", "void", [123]); assert(false) } catch e { assert(contains(e, "unknown argument")) }
+    try { lib.fn("no_such_fn_xyz", "void", []); assert(false) } catch e { assert(contains(e, "not found")) }
+
+    // Pure GP arities 0..8 (void + u64 + f64 + f32 returns)
+    for n in 0..=8 {
+        imut args_t = ["u64"] * n
+        imut fv = lib.fn("gpv{n}", "void", args_t)
+        imut fg = lib.fn("gp{n}", "u64", args_t)
+        if n == 0 {
+            fv.call()
+            assert(fg.call() == uint64(110))
+            saved_cfn += [fg]
+            assert(contains(str(fg), "CFn(gp0/0)"))
+        } else if n == 1 { fv.call(1); assert(fg.call(5) == uint64(6)) }
+        else if n == 2 { fv.call(1, 2); assert(fg.call(1, 2) == uint64(3)) }
+        else if n == 3 { fv.call(1, 2, 3); assert(fg.call(1, 2, 3) == uint64(6)) }
+        else if n == 4 { fv.call(1, 2, 3, 4); assert(fg.call(1, 2, 3, 4) == uint64(10)) }
+        else if n == 5 { fv.call(1, 2, 3, 4, 5); assert(fg.call(1, 2, 3, 4, 5) == uint64(15)) }
+        else if n == 6 { fv.call(1, 2, 3, 4, 5, 6); assert(fg.call(1, 2, 3, 4, 5, 6) == uint64(21)) }
+        else if n == 7 { fv.call(1, 2, 3, 4, 5, 6, 7); assert(fg.call(1, 2, 3, 4, 5, 6, 7) == uint64(28)) }
+        else { fv.call(1, 2, 3, 4, 5, 6, 7, 8); assert(fg.call(1, 2, 3, 4, 5, 6, 7, 8) == uint64(36)) }
+    }
+    assert(lib.fn("gpd0", "f64", []).call() == 2.5)
+    assert(lib.fn("gpf0", "f32", []).call() == 1.25)
+
+    // All return types & argument marshaling variants
+    imut rb = lib.fn("ret_bool", "bool", ["bool"])
+    assert(rb.call(true) == true and rb.call(false) == false)
+    assert(lib.fn("ret_i8", "i8", []).call() == int8(-12))
+    assert(lib.fn("ret_u8", "u8", []).call() == uint8(250))
+    assert(lib.fn("ret_i16", "i16", []).call() == int16(-1234))
+    assert(lib.fn("ret_u16", "u16", []).call() == uint16(60000))
+    assert(lib.fn("ret_u32", "u32", []).call() == uint32(0xdeadbeef))
+    assert(lib.fn("ret_i64", "i64", []).call() == int64(-9999999))
+    imut rcstr = lib.fn("ret_cstr", "cstr", ["i32"])
+    assert(rcstr.call(1) == "hello-ffi" and rcstr.call(0) == "")
+
+    imut rptr = lib.fn("ret_ptr", "ptr", ["ptr"])
+    imut rfb = lib.fn("read_first_byte", "u64", ["ptr"])
+    imut clen = lib.fn("cstr_len_or_zero", "u64", ["cstr"])
+    mut cs = ffi.cstr("abcde")
+    imut mbuf = mem.Buffer("Z!")
+    assert(rptr.call(cs) == cs)
+    assert(rfb.call(cs) == uint64(97))
+    assert(rfb.call(mbuf) == uint64(90))
+    assert(rfb.call(mbuf.slice(1, 2)) == uint64(33))
+    assert(rfb.call(Bytes([77])) == uint64(77))
+    assert(rfb.call("Q") == uint64(81))
+    assert(rfb.call(0) == uint64(999))
+    assert(clen.call("hello") == uint64(5))
+    assert(clen.call(cs) == uint64(5))
+    assert(clen.call(0) == uint64(0))
+    cs.free()
+
+    // Argument type & count errors
+    try { rb.call(); assert(false) } catch e { assert(contains(e, "expects 1")) }
+    try { rcstr.call("bad"); assert(false) } catch e { assert(contains(e, "signed integer")) }
+    try { lib.fn("gp1", "u64", ["u64"]).call(-1); assert(false) } catch e { assert(contains(e, "unsigned integer")) }
+    try { rfb.call(123); assert(false) } catch e { assert(contains(e, "Ptr, Buffer")) }
+    try { clen.call(123); assert(false) } catch e { assert(contains(e, "str, Ptr or 0")) }
+
+    // Pure f64 (1..6 + void 1..4 + GP/f32 return + unsupported arities)
+    assert(lib.fn("d1", "f64", ["f64"]).call(3.0) == 6.0)
+    assert(lib.fn("d2", "f64", ["f64", "f64"]).call(1.0, 2.0) == 3.0)
+    assert(lib.fn("d3", "f64", ["f64"] * 3).call(1.0, 2.0, 3.0) == 6.0)
+    assert(lib.fn("d4", "f64", ["f64"] * 4).call(1.0, 2.0, 3.0, 4.0) == 10.0)
+    assert(lib.fn("d5", "f64", ["f64"] * 5).call(1.0, 2.0, 3.0, 4.0, 5.0) == 15.0)
+    assert(lib.fn("d6", "f64", ["f64"] * 6).call(1.0, 2.0, 3.0, 4.0, 5.0, 6.0) == 21.0)
+    lib.fn("dv1", "void", ["f64"]).call(1.0)
+    lib.fn("dv2", "void", ["f64"] * 2).call(1.0, 2.0)
+    lib.fn("dv3", "void", ["f64"] * 3).call(1.0, 2.0, 3.0)
+    lib.fn("dv4", "void", ["f64"] * 4).call(1.0, 2.0, 3.0, 4.0)
+    assert(lib.fn("dgp1", "u64", ["f64"]).call(9.0) == uint64(9))
+    assert(lib.fn("df1", "f32", ["f64"]).call(2.5) == 2.5)
+    try { lib.fn("d1", "f64", ["f64"]).call("bad"); assert(false) } catch e { assert(contains(e, "Number")) }
+    try { lib.fn("d6", "f64", ["f64"] * 7).call(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0); assert(false) } catch e { assert(contains(e, "unsupported")) }
+    try { lib.fn("dv4", "void", ["f64"] * 5).call(1.0, 2.0, 3.0, 4.0, 5.0); assert(false) } catch e { assert(contains(e, "unsupported")) }
+
+    // Pure f32 (1..4 + void 1..2 + f64/GP return + unsupported arities)
+    assert(lib.fn("f1", "f32", ["f32"]).call(3.0) == 6.0)
+    assert(lib.fn("f2", "f32", ["f32"] * 2).call(1.0, 2.0) == 3.0)
+    assert(lib.fn("f3", "f32", ["f32"] * 3).call(1.0, 2.0, 3.0) == 6.0)
+    assert(lib.fn("f4", "f32", ["f32"] * 4).call(1.0, 2.0, 3.0, 4.0) == 10.0)
+    lib.fn("fv1", "void", ["f32"]).call(1.0)
+    lib.fn("fv2", "void", ["f32"] * 2).call(1.0, 2.0)
+    assert(lib.fn("fd1", "f64", ["f32"]).call(2.5) == 2.5)
+    assert(lib.fn("fgp1", "u64", ["f32"]).call(7.0) == uint64(7))
+    try { lib.fn("f1", "f32", ["f32"]).call("bad"); assert(false) } catch e { assert(contains(e, "Number")) }
+    try { lib.fn("f4", "f32", ["f32"] * 5).call(1.0, 2.0, 3.0, 4.0, 5.0); assert(false) } catch e { assert(contains(e, "unsupported")) }
+    try { lib.fn("fv2", "void", ["f32"] * 3).call(1.0, 2.0, 3.0); assert(false) } catch e { assert(contains(e, "unsupported")) }
+
+    // Mixed GP/f64 (n=2 masks 1..2, n=3 masks 1..6 across f64, u64, void + unsupported shapes)
+    assert(lib.fn("m2_1d", "f64", ["f64", "u64"]).call(1.5, 2) == 3.5)
+    assert(lib.fn("m2_2d", "f64", ["u64", "f64"]).call(2, 1.5) == 3.5)
+    assert(lib.fn("m2_1g", "u64", ["f64", "u64"]).call(3.0, 4) == uint64(7))
+    assert(lib.fn("m2_2g", "u64", ["u64", "f64"]).call(4, 3.0) == uint64(7))
+    lib.fn("m2_1v", "void", ["f64", "u64"]).call(1.5, 2)
+    lib.fn("m2_2v", "void", ["u64", "f64"]).call(2, 1.5)
+
+    imut m3_sigs = [
+        ["1", ["f64", "u64", "u64"], [1.0, 2, 3]],
+        ["2", ["u64", "f64", "u64"], [1, 2.0, 3]],
+        ["3", ["f64", "f64", "u64"], [1.0, 2.0, 3]],
+        ["4", ["u64", "u64", "f64"], [1, 2, 3.0]],
+        ["5", ["f64", "u64", "f64"], [1.0, 2, 3.0]],
+        ["6", ["u64", "f64", "f64"], [1, 2.0, 3.0]]
+    ]
+    for s in m3_sigs {
+        imut tag = s[0]; imut ts = s[1]; imut av = s[2]
+        assert(lib.fn("m3_{tag}d", "f64", ts).call(av[0], av[1], av[2]) == 6.0)
+        assert(lib.fn("m3_{tag}g", "u64", ts).call(av[0], av[1], av[2]) == uint64(6))
+        lib.fn("m3_{tag}v", "void", ts).call(av[0], av[1], av[2])
+    }
+    try { lib.fn("m2_1d", "f32", ["f64", "u64"]).call(1.5, 2); assert(false) } catch e { assert(contains(e, "unsupported")) }
+    try { lib.fn("m3_1d", "f32", ["f64", "u64", "u64"]).call(1.0, 2, 3); assert(false) } catch e { assert(contains(e, "unsupported")) }
+    try { lib.fn("m3_1d", "f64", ["f64", "u64", "u64", "u64"]).call(1.0, 2, 3, 4); assert(false) } catch e { assert(contains(e, "unsupported")) }
+    try { lib.fn("m2_1d", "f32", ["f32", "u64"]).call(1.0, 2); assert(false) } catch e { assert(contains(e, "unsupported")) }
+
+    // Closing library & verifying post-close guards
+    lib.close()
+    assert(contains(str(lib), "closed"))
+    try { lib.sym("ffitest_var"); assert(false) } catch e { assert(contains(e, "closed")) }
+    try { lib.fn("gp0", "u64", []); assert(false) } catch e { assert(contains(e, "closed")) }
+
+    // A second open handle left unclosed exercises lib_release -> dlclose on exit
+    imut lib2 = ffi.open(lib_path)
+    assert(not lib2.sym("gp0").is_null())
+    saved_lib += [lib2]
+}
+
+// Calling outside unsafe raises error
+try { saved_cfn[0].call(); assert(false) } catch e { assert(contains(e, "unsafe")) }
+try { saved_lib[0].sym("gp0"); assert(false) } catch e { assert(contains(e, "unsafe")) }
+try { saved_lib[0].fn("gp0", "void", []); assert(false) } catch e { assert(contains(e, "unsafe")) }
+print("ffi ok")

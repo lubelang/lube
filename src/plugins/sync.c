@@ -68,7 +68,19 @@ static LubeType *SharedBufType;
 #define A_OR(p, v)       __atomic_fetch_or((p), (v), __ATOMIC_SEQ_CST)
 #define A_XOR(p, v)      __atomic_fetch_xor((p), (v), __ATOMIC_SEQ_CST)
 #define A_CAS(p, e, d)   __atomic_compare_exchange_n((p), (e), (d), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+#if defined(__SANITIZE_THREAD__)
+#define LUBE_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define LUBE_TSAN 1
+#endif
+#endif
+#ifdef LUBE_TSAN
+static int tsan_fence_var;
+#define A_FENCE()        ((void)__atomic_fetch_add(&tsan_fence_var, 0, __ATOMIC_SEQ_CST))
+#else
 #define A_FENCE()        __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#endif
 #else
 static size_t A_INC(size_t *p) { return ++(*p); }
 static size_t A_DEC(size_t *p) { return --(*p); }

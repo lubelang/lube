@@ -260,6 +260,11 @@ FN(odd_copy) {
     return lube->error(vm, "an Odd cannot be copied");
 }
 
+FN(v_int_kind) {
+    (void)vm; (void)argc;
+    return lube->number_value((double)lube->int_kind(argv[0]));
+}
+
 LUBE_PLUGIN(vec) {
     lube = api;
     if (api->version < 2) return -1;
@@ -272,6 +277,7 @@ LUBE_PLUGIN(vec) {
     api->function(plugin, "required", required, 0, 0);
     api->function(plugin, "apply", apply, 1, -1);
     api->function(plugin, "ask", ask, 2, -1);
+    api->function(plugin, "int_kind", v_int_kind, 1, 1);
     api->constant(plugin, "golden", 1.618);
     api->constant(plugin, "dims", 8);
     Vec = api->type(plugin, "Vec", sizeof(V), NULL, describe);

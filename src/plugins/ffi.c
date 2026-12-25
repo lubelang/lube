@@ -64,6 +64,7 @@ typedef struct {
     void *handle;
     char *name;
     int owned;
+    int closed;
 } LibObj;
 
 typedef struct {
@@ -104,7 +105,7 @@ static size_t ffi_type_size(int t) {
     case FFI_I32: case FFI_U32: case FFI_F32: return 4;
     case FFI_I64: case FFI_U64: case FFI_F64: return 8;
     case FFI_PTR: case FFI_CSTR: return sizeof(void *);
-    default: return 0;
+    default: return 0;  /* LCOV_EXCL_LINE */
     }
 }
 
@@ -113,7 +114,7 @@ static int arg_class(int t) { return t == FFI_F64 ? RC_F64 : t == FFI_F32 ? RC_F
 static char *dup_s(const char *s) {
     size_t n = strlen(s) + 1;
     char *r = (char *)malloc(n);
-    if (!r) abort();
+    if (!r) abort();  /* LCOV_EXCL_LINE */
     memcpy(r, s, n);
     return r;
 }
@@ -132,6 +133,7 @@ static void lib_close_raw(LibObj *lo) {
     }
     lo->handle = NULL;
     lo->owned = 0;
+    lo->closed = 1;
 }
 
 static void lib_release(void *data) {
@@ -142,7 +144,7 @@ static void lib_release(void *data) {
 
 static int lib_describe(const void *data, char *buf, size_t size) {
     const LibObj *lo = (const LibObj *)data;
-    return snprintf(buf, size, "Lib(%s%s)", lo->name ? lo->name : "<process>", lo->handle ? "" : ", closed");
+    return snprintf(buf, size, "Lib(%s%s)", lo->name ? lo->name : "<process>", lo->closed ? ", closed" : "");
 }
 
 static void cfn_release(void *data) {
@@ -222,7 +224,7 @@ FN(m_lib_sym) {
     (void)argc;
     NEED_UNSAFE("Lib.sym()");
     LibObj *lo = (LibObj *)lube->foreign(argv[0], LibType);
-    if (!lo->handle && lo->owned) return lube->error(vm, "Lib.sym(): library is closed");
+    if (lo->closed) return lube->error(vm, "Lib.sym(): library is closed");
     const char *name = lube->str(argv[1], NULL);
     if (!name) return lube->error(vm, "Lib.sym() expects a symbol name str");
     void *sym = lookup_sym(lo, name);
@@ -234,7 +236,7 @@ FN(m_lib_fn) {
     (void)argc;
     NEED_UNSAFE("Lib.fn()");
     LibObj *lo = (LibObj *)lube->foreign(argv[0], LibType);
-    if (!lo->handle && lo->owned) return lube->error(vm, "Lib.fn(): library is closed");
+    if (lo->closed) return lube->error(vm, "Lib.fn(): library is closed");
     const char *name = lube->str(argv[1], NULL);
     const char *ret_s = lube->str(argv[2], NULL);
     if (!name || !ret_s) return lube->error(vm, "Lib.fn() expects (name: str, ret: str, args: List)");
@@ -288,7 +290,7 @@ FFI_NOSAN static int invoke_gp(void *sym, int ret_cls, int n, const uintptr_t *g
         case 6: { RT (*f)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); out->field = f(g[0], g[1], g[2], g[3], g[4], g[5]); return 1; } \
         case 7: { RT (*f)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); out->field = f(g[0], g[1], g[2], g[3], g[4], g[5], g[6]); return 1; } \
         case 8: { RT (*f)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); out->field = f(g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]); return 1; } \
-        default: return 0;                                                                                 \
+        default: return 0;  /* LCOV_EXCL_LINE */                                                           \
         }                                                                                                  \
     } while (0)
 
@@ -303,13 +305,13 @@ FFI_NOSAN static int invoke_gp(void *sym, int ret_cls, int n, const uintptr_t *g
         case 6: { void (*f)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); f(g[0], g[1], g[2], g[3], g[4], g[5]); return 1; }
         case 7: { void (*f)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); f(g[0], g[1], g[2], g[3], g[4], g[5], g[6]); return 1; }
         case 8: { void (*f)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); f(g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]); return 1; }
-        default: return 0;
+        default: return 0;  /* LCOV_EXCL_LINE */
         }
     }
     if (ret_cls == RC_GP) CALL_GP_R(uintptr_t, gp);
     if (ret_cls == RC_F64) CALL_GP_R(double, f64);
     if (ret_cls == RC_F32) CALL_GP_R(float, f32);
-    return 0;
+    return 0;  /* LCOV_EXCL_LINE */
 #undef CALL_GP_R
 }
 
@@ -340,7 +342,7 @@ FFI_NOSAN static int invoke_f64(void *sym, int ret_cls, int n, const double *d, 
     if (ret_cls == RC_F64) CALL_D_R(double, f64);
     if (ret_cls == RC_GP) CALL_D_R(uintptr_t, gp);
     if (ret_cls == RC_F32) CALL_D_R(float, f32);
-    return 0;
+    return 0;  /* LCOV_EXCL_LINE */
 #undef CALL_D_R
 }
 
@@ -367,44 +369,40 @@ FFI_NOSAN static int invoke_f32(void *sym, int ret_cls, int n, const float *fl, 
     if (ret_cls == RC_F32) CALL_F_R(float, f32);
     if (ret_cls == RC_F64) CALL_F_R(double, f64);
     if (ret_cls == RC_GP) CALL_F_R(uintptr_t, gp);
-    return 0;
+    return 0;  /* LCOV_EXCL_LINE */
 #undef CALL_F_R
 }
 
-/* Invoke mixed GP/f64 C function (2..4 args; bit i of mask = 1 if arg i is f64, else GP). */
+/* Invoke mixed GP/f64 C function (2..3 args; bit i of mask = 1 if arg i is f64, else GP). */
 FFI_NOSAN static int invoke_mixed(void *sym, int ret_cls, int n, int mask, const uintptr_t *g, const double *d, FfiVal *out) {
 #define CALL_M2(RT, fld)                                                                                   \
-    do {                                                                                                   \
-        if (mask == 1) { RT (*f)(double, uintptr_t); memcpy(&f, &sym, sizeof f); out->fld = f(d[0], g[1]); return 1; } \
-        if (mask == 2) { RT (*f)(uintptr_t, double); memcpy(&f, &sym, sizeof f); out->fld = f(g[0], d[1]); return 1; } \
-    } while (0)
+    if (mask == 1) { RT (*f)(double, uintptr_t); memcpy(&f, &sym, sizeof f); out->fld = f(d[0], g[1]); return 1; } \
+    else { RT (*f)(uintptr_t, double); memcpy(&f, &sym, sizeof f); out->fld = f(g[0], d[1]); return 1; }
 #define CALL_M3(RT, fld)                                                                                   \
-    do {                                                                                                   \
-        if (mask == 1) { RT (*f)(double, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); out->fld = f(d[0], g[1], g[2]); return 1; } \
-        if (mask == 2) { RT (*f)(uintptr_t, double, uintptr_t); memcpy(&f, &sym, sizeof f); out->fld = f(g[0], d[1], g[2]); return 1; } \
-        if (mask == 3) { RT (*f)(double, double, uintptr_t); memcpy(&f, &sym, sizeof f); out->fld = f(d[0], d[1], g[2]); return 1; } \
-        if (mask == 4) { RT (*f)(uintptr_t, uintptr_t, double); memcpy(&f, &sym, sizeof f); out->fld = f(g[0], g[1], d[2]); return 1; } \
-        if (mask == 5) { RT (*f)(double, uintptr_t, double); memcpy(&f, &sym, sizeof f); out->fld = f(d[0], g[1], d[2]); return 1; } \
-        if (mask == 6) { RT (*f)(uintptr_t, double, double); memcpy(&f, &sym, sizeof f); out->fld = f(g[0], d[1], d[2]); return 1; } \
-    } while (0)
+    if (mask == 1) { RT (*f)(double, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); out->fld = f(d[0], g[1], g[2]); return 1; } \
+    else if (mask == 2) { RT (*f)(uintptr_t, double, uintptr_t); memcpy(&f, &sym, sizeof f); out->fld = f(g[0], d[1], g[2]); return 1; } \
+    else if (mask == 3) { RT (*f)(double, double, uintptr_t); memcpy(&f, &sym, sizeof f); out->fld = f(d[0], d[1], g[2]); return 1; } \
+    else if (mask == 4) { RT (*f)(uintptr_t, uintptr_t, double); memcpy(&f, &sym, sizeof f); out->fld = f(g[0], g[1], d[2]); return 1; } \
+    else if (mask == 5) { RT (*f)(double, uintptr_t, double); memcpy(&f, &sym, sizeof f); out->fld = f(d[0], g[1], d[2]); return 1; } \
+    else { RT (*f)(uintptr_t, double, double); memcpy(&f, &sym, sizeof f); out->fld = f(g[0], d[1], d[2]); return 1; }
 
     if (n == 2) {
-        if (ret_cls == RC_F64) CALL_M2(double, f64);
-        else if (ret_cls == RC_GP) CALL_M2(uintptr_t, gp);
+        if (ret_cls == RC_F64) { CALL_M2(double, f64); }
+        else if (ret_cls == RC_GP) { CALL_M2(uintptr_t, gp); }
         else if (ret_cls == -1) {
             if (mask == 1) { void (*f)(double, uintptr_t); memcpy(&f, &sym, sizeof f); f(d[0], g[1]); return 1; }
-            if (mask == 2) { void (*f)(uintptr_t, double); memcpy(&f, &sym, sizeof f); f(g[0], d[1]); return 1; }
+            else { void (*f)(uintptr_t, double); memcpy(&f, &sym, sizeof f); f(g[0], d[1]); return 1; }
         }
     } else if (n == 3) {
-        if (ret_cls == RC_F64) CALL_M3(double, f64);
-        else if (ret_cls == RC_GP) CALL_M3(uintptr_t, gp);
+        if (ret_cls == RC_F64) { CALL_M3(double, f64); }
+        else if (ret_cls == RC_GP) { CALL_M3(uintptr_t, gp); }
         else if (ret_cls == -1) {
             if (mask == 1) { void (*f)(double, uintptr_t, uintptr_t); memcpy(&f, &sym, sizeof f); f(d[0], g[1], g[2]); return 1; }
-            if (mask == 2) { void (*f)(uintptr_t, double, uintptr_t); memcpy(&f, &sym, sizeof f); f(g[0], d[1], g[2]); return 1; }
-            if (mask == 3) { void (*f)(double, double, uintptr_t); memcpy(&f, &sym, sizeof f); f(d[0], d[1], g[2]); return 1; }
-            if (mask == 4) { void (*f)(uintptr_t, uintptr_t, double); memcpy(&f, &sym, sizeof f); f(g[0], g[1], d[2]); return 1; }
-            if (mask == 5) { void (*f)(double, uintptr_t, double); memcpy(&f, &sym, sizeof f); f(d[0], g[1], d[2]); return 1; }
-            if (mask == 6) { void (*f)(uintptr_t, double, double); memcpy(&f, &sym, sizeof f); f(g[0], d[1], d[2]); return 1; }
+            else if (mask == 2) { void (*f)(uintptr_t, double, uintptr_t); memcpy(&f, &sym, sizeof f); f(g[0], d[1], g[2]); return 1; }
+            else if (mask == 3) { void (*f)(double, double, uintptr_t); memcpy(&f, &sym, sizeof f); f(d[0], d[1], g[2]); return 1; }
+            else if (mask == 4) { void (*f)(uintptr_t, uintptr_t, double); memcpy(&f, &sym, sizeof f); f(g[0], g[1], d[2]); return 1; }
+            else if (mask == 5) { void (*f)(double, uintptr_t, double); memcpy(&f, &sym, sizeof f); f(d[0], g[1], d[2]); return 1; }
+            else { void (*f)(uintptr_t, double, double); memcpy(&f, &sym, sizeof f); f(g[0], d[1], d[2]); return 1; }
         }
     }
     return 0;
@@ -432,7 +430,7 @@ static LubeValue unmarshal_ret(LubeVM *vm, int ret, FfiVal r) {
         if (!s) return lube->new_str(vm, "", 0);
         return lube->new_str(vm, s, strlen(s));
     }
-    default: return lube->nothing();
+    default: return lube->nothing();  /* LCOV_EXCL_LINE */
     }
 }
 
@@ -509,7 +507,7 @@ FN(m_cfn_call) {
             else return lube->error(vm, "CFn '%s' arg %d expects str, Ptr or 0, got %s", c->name, i + 1, lube->type_name(v));
             break;
         }
-        default: break;
+        default: break;  /* LCOV_EXCL_LINE */
         }
     }
 
@@ -563,7 +561,7 @@ FN(f_cstr) {
     const char *s = lube->str(argv[0], &len);
     if (!s) return lube->error(vm, "ffi.cstr() expects a str");
     char *copy = (char *)malloc(len + 1);
-    if (!copy) return lube->error(vm, "ffi.cstr(): out of memory");
+    if (!copy) return lube->error(vm, "ffi.cstr(): out of memory");  /* LCOV_EXCL_LINE */
     memcpy(copy, s, len);
     copy[len] = '\0';
     return mem_api->make_ptr(vm, copy, len + 1, 1);
@@ -572,7 +570,7 @@ FN(f_cstr) {
 LUBE_PLUGIN(ffi) {
     lube = api;
     mem_api = (const LubeMemAPI *)api->require(plugin, "mem");
-    if (!mem_api) return -1;
+    if (!mem_api) return -1;  /* LCOV_EXCL_LINE */
 
     LibType = api->type(plugin, "Lib", sizeof(LibObj), lib_release, lib_describe);
     CFnType = api->type(plugin, "CFn", sizeof(CFnObj), cfn_release, cfn_describe);

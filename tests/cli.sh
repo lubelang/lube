@@ -175,6 +175,9 @@ run "small: an output folder that does not exist" env LUBE_SRC="$SRC" "$LUBE" --
 run "native: --fast (wrapping whole numbers), built" sh -c 'LUBE_SRC="$3" "$1" --build --native --fast tests/cli/native_fast.lube -o "$2/fast_app" && "$2/fast_app"' sh "$ABS" "$TMP" "$SRC"
 run "native: top-level loops, as a script" "$LUBE" tests/cli/native_loops.lube
 run "native: top-level loops, built" sh -c 'LUBE_SRC="$3" "$1" --build --native tests/cli/native_loops.lube -o "$2/loops_app" && "$2/loops_app"' sh "$ABS" "$TMP" "$SRC"
+run "native: systems and sized integers, as a script" "$LUBE" tests/cli/native_systems.lube
+run "native: systems and sized integers, built" sh -c 'LUBE_SRC="$3" "$1" --build --native tests/cli/native_systems.lube -o "$2/sys_native" && "$2/sys_native"' sh "$ABS" "$TMP" "$SRC"
+run "native: systems --fast, built" sh -c 'LUBE_SRC="$3" "$1" --build --native --fast tests/cli/native_sys_fast.lube -o "$2/sys_fast" && "$2/sys_fast"' sh "$ABS" "$TMP" "$SRC"
 run "native: nothing can be" env LUBE_SRC="$SRC" "$LUBE" --build --native tests/cli/args.lube -o "$TMP/args_native"
 run "native: without Lube's sources" env LUBE_SRC=/no/such/dir "$LUBE" --build --native tests/cli/native.lube -o "$TMP/x"
 mkdir -p "$TMP/bin" && cp "$ABS" "$TMP/bin/lube"
@@ -348,7 +351,7 @@ esac
 PCC=${CC:-cc}
 command -v "$PCC" >/dev/null 2>&1 || PCC=gcc
 mkdir -p "$TMP/plugins" "$TMP/inst/bin" "$TMP/inst/lib/lube/plugins" "$TMP/built" "$TMP/small"
-for p in greet old broken vec texts; do "$PCC" -std=c99 $PFLAGS -o "$TMP/plugins/$p$PEXT" "tests/plugins/$p.c"; done
+for p in greet old broken vec texts ffitest; do "$PCC" -std=c99 $PFLAGS -o "$TMP/plugins/$p$PEXT" "tests/plugins/$p.c"; done
 "$PCC" -std=c99 $PFLAGS -o "$TMP/plugins/noinit$PEXT" tests/plugins/other.c
 printf 'not a library' >"$TMP/plugins/junk$PEXT"
 cp "$ABS" "$TMP/inst/bin/" && cp "$TMP/plugins/greet$PEXT" "$TMP/inst/lib/lube/plugins/"
@@ -370,6 +373,7 @@ run "plugin: its names are known before it runs" env LUBE_PLUGINS="$TMP/plugins"
 run "plugin: built with a program (copied next to it)" sh -c 'LUBE_PLUGINS="$1" "$2" --build tests/cli/uses_greet.lube -o "$3/app" && cd / && env -u LUBE_PLUGINS "$3/app"' sh "$TMP/plugins" "$ABS" "$TMP/built"
 run "plugin: built with a program, with the plugin it uses" sh -c 'LUBE_PLUGINS="$1" "$2" --build tests/cli/uses_vec.lube -o "$3/app2" && cd / && env -u LUBE_PLUGINS "$3/app2"' sh "$TMP/plugins" "$ABS" "$TMP/built"
 run "plugin: --small (Lube's inside it, others next to it)" sh -c 'LUBE_SRC="$4" LUBE_PLUGINS="$1" "$2" --build --small tests/cli/uses_plugins.lube -o "$3/app" && cd / && env -u LUBE_PLUGINS "$3/app"' sh "$TMP/plugins" "$ABS" "$TMP/small" "$SRC"
+run "ffi: shared library calls, types and errors" env LUBE_FFI_TEST="$TMP/plugins/ffitest$PEXT" "$LUBE" tests/cli/ffi_test.lube
 
 # ---- embedding: Lube inside a C program and a C++ one (tests/embed/), built from Lube's sources ----
 # (LUBE_EMBED_CFLAGS: the checking builds and coverage compile Lube their way here too)

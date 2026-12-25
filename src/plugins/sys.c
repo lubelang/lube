@@ -170,14 +170,30 @@ FN(f_unset_env) {
 FN(f_env_all) {
     (void)argc; (void)argv;
     LubeValue obj = lube->new_object(vm);
-#ifndef _WIN32
+#ifdef _WIN32
+    LPCH env = GetEnvironmentStringsA();
+    if (env) {
+        for (const char *e = env; *e; e += strlen(e) + 1) {
+            const char *eq = strchr(e, '=');
+            if (!eq || eq == e) continue;
+            size_t klen = (size_t)(eq - e);
+            char *k = (char *)malloc(klen + 1);
+            if (!k) abort();  /* LCOV_EXCL_LINE: out of memory */
+            memcpy(k, e, klen);
+            k[klen] = '\0';
+            lube->object_set(vm, obj, k, lube->new_str(vm, eq + 1, strlen(eq + 1)));
+            free(k);
+        }
+        FreeEnvironmentStringsA(env);
+    }
+#else
     if (environ) {
         for (char **e = environ; *e; e++) {
             const char *eq = strchr(*e, '=');
             if (!eq || eq == *e) continue;
             size_t klen = (size_t)(eq - *e);
             char *k = (char *)malloc(klen + 1);
-            if (!k) abort();
+            if (!k) abort();  /* LCOV_EXCL_LINE: out of memory */
             memcpy(k, *e, klen);
             k[klen] = '\0';
             lube->object_set(vm, obj, k, lube->new_str(vm, eq + 1, strlen(eq + 1)));
@@ -540,7 +556,7 @@ FN(f_open_fd) {
         mode = (int)m;
     }
 #ifdef _WIN32
-    int fd = _open(path, flags, mode);
+    int fd = _open(path, flags | _O_BINARY, mode);
 #else
     int fd = open(path, flags, (mode_t)mode);
 #endif
@@ -728,10 +744,10 @@ FN(f_poll) {
     }
     int r;
     do { r = poll(pfds, (nfds_t)n, timeout_ms); } while (r < 0 && errno == EINTR);
-    if (r < 0) {
+    if (r < 0) {  /* LCOV_EXCL_START: OS poll failure */
         free(pfds);
         return sys_err(vm, "sys.poll()", NULL);
-    }
+    }  /* LCOV_EXCL_STOP */
     LubeValue out = lube->new_list(vm);
     for (size_t i = 0; i < n; i++) {
         if (pfds[i].revents == 0) continue;
@@ -786,7 +802,7 @@ static int proc_describe(const void *data, char *buf, size_t size) {
 static int decode_status(int st) {
     if (WIFEXITED(st)) return WEXITSTATUS(st);
     if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
-    return -1;
+    return -1;  /* LCOV_EXCL_LINE: blocking waitpid without WUNTRACED */
 }
 
 static int spawn_child(LubeVM *vm, LubeValue cmd_list, int has_opts, LubeValue opts,
@@ -839,7 +855,7 @@ static int spawn_child(LubeVM *vm, LubeValue cmd_list, int has_opts, LubeValue o
     }
 
     int pin[2] = {-1, -1}, pout[2] = {-1, -1}, perr[2] = {-1, -1};
-    if (pipe(pin) != 0 || pipe(pout) != 0 || pipe(perr) != 0) {
+    if (pipe(pin) != 0 || pipe(pout) != 0 || pipe(perr) != 0) {  /* LCOV_EXCL_START: OS pipe exhaustion */
         if (pin[0] >= 0) { close(pin[0]); close(pin[1]); }
         if (pout[0] >= 0) { close(pout[0]); close(pout[1]); }
         if (perr[0] >= 0) { close(perr[0]); close(perr[1]); }
@@ -849,10 +865,10 @@ static int spawn_child(LubeVM *vm, LubeValue cmd_list, int has_opts, LubeValue o
         free(env_pairs);
         *err_out = sys_err(vm, "pipe()", NULL);
         return 0;
-    }
+    }  /* LCOV_EXCL_STOP */
 
     pid_t pid = fork();
-    if (pid < 0) {
+    if (pid < 0) {  /* LCOV_EXCL_START: OS fork failure */
         close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); close(perr[0]); close(perr[1]);
         for (size_t i = 0; i < n; i++) free(cargv[i]);
         free(cargv);
@@ -860,8 +876,8 @@ static int spawn_child(LubeVM *vm, LubeValue cmd_list, int has_opts, LubeValue o
         free(env_pairs);
         *err_out = sys_err(vm, "fork()", NULL);
         return 0;
-    }
-    if (pid == 0) {
+    }  /* LCOV_EXCL_STOP */
+    if (pid == 0) {  /* LCOV_EXCL_START: child process runs after fork() and execvp()s */
         dup2(pin[0], STDIN_FILENO);
         dup2(pout[1], STDOUT_FILENO);
         dup2(perr[1], STDERR_FILENO);
@@ -872,7 +888,7 @@ static int spawn_child(LubeVM *vm, LubeValue cmd_list, int has_opts, LubeValue o
         for (size_t i = 0; i < nenv; i++) putenv(env_pairs[i]);
         execvp(cargv[0], cargv);
         _exit(127);
-    }
+    }  /* LCOV_EXCL_STOP */
     close(pin[0]);
     close(pout[1]);
     close(perr[1]);
@@ -923,10 +939,10 @@ FN(f_run) {
         if (outfd >= 0) { pfds[cnt].fd = outfd; pfds[cnt].events = POLLIN; map[cnt++] = 1; }
         if (errfd >= 0) { pfds[cnt].fd = errfd; pfds[cnt].events = POLLIN; map[cnt++] = 2; }
         int pr = poll(pfds, (nfds_t)cnt, -1);
-        if (pr < 0) {
+        if (pr < 0) {  /* LCOV_EXCL_START: OS poll failure / signal race */
             if (errno == EINTR) continue;
             break;
-        }
+        }  /* LCOV_EXCL_STOP */
         for (int i = 0; i < cnt; i++) {
             if (pfds[i].revents == 0) continue;
             if (map[i] == 0) {
@@ -997,7 +1013,7 @@ FN(m_proc_write) {
     while (pos < len) {
         ssize_t w = write(p->stdin_fd, d + pos, len - pos);
         if (w < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR) continue;  /* LCOV_EXCL_LINE: signal race */
             return sys_err(vm, "Process.write()", NULL);
         }
         pos += (size_t)w;
@@ -1031,7 +1047,7 @@ static LubeValue proc_read_fd(LubeVM *vm, int *fdp, int argc, const LubeValue *a
         ssize_t r = read(*fdp, tmp, sizeof tmp);
         if (r > 0) bb_add(&bb, tmp, (size_t)r);
         else if (r == 0) break;
-        else if (errno != EINTR) { free(bb.data); return sys_err(vm, what, NULL); }
+        else if (errno != EINTR) { free(bb.data); return sys_err(vm, what, NULL); }  /* LCOV_EXCL_LINE: OS pipe read error */
     }
     LubeValue s = lube->new_str(vm, bb.data ? (const char *)bb.data : "", bb.len);
     free(bb.data);
@@ -1104,6 +1120,9 @@ typedef struct {
     size_t len;
     int writable;
     int closed;
+#ifdef _WIN32
+    int is_view;
+#endif
     size_t refs;
 } MmapShared;
 
@@ -1116,7 +1135,8 @@ static void mmap_unmap_raw(MmapShared *m) {
 #ifndef _WIN32
         munmap(m->addr, m->len);
 #else
-        free(m->addr);
+        if (m->is_view) UnmapViewOfFile(m->addr);
+        else free(m->addr);
 #endif
         m->addr = NULL;
         m->closed = 1;
@@ -1164,8 +1184,8 @@ static LubeValue wrap_mmap(LubeVM *vm, void *addr, size_t len, int writable) {
 FN(f_mmap) {
     (void)argc;
     size_t len = 0; LubeValue err;
-    if (!get_size(vm, argv[0], "sys.mmap()", &len, &err) || len == 0)
-        return len == 0 ? lube->error(vm, "sys.mmap(): size must be > 0") : err;
+    if (!get_size(vm, argv[0], "sys.mmap()", &len, &err)) return err;
+    if (len == 0) return lube->error(vm, "sys.mmap(): size must be > 0");
 #ifdef _WIN32
     void *p = calloc(1, len);
     if (!p) return lube->error(vm, "sys.mmap(): out of memory");
@@ -1173,16 +1193,12 @@ FN(f_mmap) {
 #else
     int flags = MAP_PRIVATE | MAP_ANON;
     void *p = mmap(NULL, len, PROT_READ | PROT_WRITE, flags, -1, 0);
-    if (p == MAP_FAILED) return sys_err(vm, "sys.mmap()", NULL);
+    if (p == MAP_FAILED) return sys_err(vm, "sys.mmap()", NULL);  /* LCOV_EXCL_LINE: OS mmap failure */
     return wrap_mmap(vm, p, len, 1);
 #endif
 }
 
 FN(f_mmap_file) {
-#ifdef _WIN32
-    (void)argc; (void)argv;
-    return lube->error(vm, "sys.mmap_file() is not supported on Windows");
-#else
     const char *path = lube->str(argv[0], NULL);
     if (!path) return lube->error(vm, "sys.mmap_file() expects a path str");
     int writable = 0, shared = 0;
@@ -1198,10 +1214,34 @@ FN(f_mmap_file) {
             has_len = 1;
         }
     }
+#ifdef _WIN32
+    DWORD access = writable ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ;
+    HANDLE fh = CreateFileA(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (fh == INVALID_HANDLE_VALUE) return lube->error(vm, "sys.mmap_file(%s): cannot open file", path);
+    LARGE_INTEGER li;
+    if (!GetFileSizeEx(fh, &li)) { CloseHandle(fh); return lube->error(vm, "sys.mmap_file(%s): cannot stat file", path); }
+    size_t fsize = (size_t)li.QuadPart;
+    if (!has_len) {
+        if (offset >= fsize) { CloseHandle(fh); return lube->error(vm, "sys.mmap_file(): file is empty or offset past end"); }
+        length = fsize - offset;
+    }
+    if (length == 0) { CloseHandle(fh); return lube->error(vm, "sys.mmap_file(): cannot map 0 bytes"); }
+    DWORD flprot = writable ? (shared ? PAGE_READWRITE : PAGE_WRITECOPY) : PAGE_READONLY;
+    DWORD view_acc = writable ? (shared ? FILE_MAP_WRITE : FILE_MAP_COPY) : FILE_MAP_READ;
+    HANDLE mh = CreateFileMappingA(fh, NULL, flprot, 0, 0, NULL);
+    CloseHandle(fh);
+    if (!mh) return lube->error(vm, "sys.mmap_file(%s): CreateFileMapping failed", path);
+    void *p = MapViewOfFile(mh, view_acc, (DWORD)((uint64_t)offset >> 32), (DWORD)(offset & 0xffffffffULL), length);
+    CloseHandle(mh);
+    if (!p) return lube->error(vm, "sys.mmap_file(%s): MapViewOfFile failed", path);
+    LubeValue mv = wrap_mmap(vm, p, length, writable);
+    ((MmapObj *)lube->foreign(mv, MmapType))->m->is_view = 1;
+    return mv;
+#else
     int fd = open(path, writable ? O_RDWR : O_RDONLY);
     if (fd < 0) return sys_err(vm, "sys.mmap_file()", path);
     struct stat st;
-    if (fstat(fd, &st) != 0) { close(fd); return sys_err(vm, "sys.mmap_file()", path); }
+    if (fstat(fd, &st) != 0) { close(fd); return sys_err(vm, "sys.mmap_file()", path); }  /* LCOV_EXCL_LINE: OS fstat failure */
     size_t fsize = (size_t)st.st_size;
     if (!has_len) {
         if (offset >= fsize) { close(fd); return lube->error(vm, "sys.mmap_file(): file is empty or offset past end"); }
@@ -1212,7 +1252,7 @@ FN(f_mmap_file) {
     int flags = shared ? MAP_SHARED : MAP_PRIVATE;
     void *p = mmap(NULL, length, prot, flags, fd, (off_t)offset);
     close(fd);
-    if (p == MAP_FAILED) return sys_err(vm, "sys.mmap_file()", path);
+    if (p == MAP_FAILED) return sys_err(vm, "sys.mmap_file()", path);  /* LCOV_EXCL_LINE: OS mmap failure */
     return wrap_mmap(vm, p, length, writable);
 #endif
 }
@@ -1335,8 +1375,10 @@ FN(m_mmap_sync) {
     (void)argc; LubeValue err;
     MmapShared *m = mmap_live(vm, argv[0], 0, &err);
     if (!m) return err;
-#ifndef _WIN32
-    if (msync(m->addr, m->len, MS_SYNC) != 0) return sys_err(vm, "Mmap.sync()", NULL);
+#ifdef _WIN32
+    if (m->is_view && !FlushViewOfFile(m->addr, m->len)) return lube->error(vm, "Mmap.sync(): FlushViewOfFile failed");
+#else
+    if (msync(m->addr, m->len, MS_SYNC) != 0) return sys_err(vm, "Mmap.sync()", NULL);  /* LCOV_EXCL_LINE: OS msync failure */
 #endif
     return lube->nothing();
 }
@@ -1505,6 +1547,9 @@ LUBE_PLUGIN(sys) {
     api->function(plugin, "signal_poll", f_signal_poll, 1, 1);
 
     /* Constants */
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);
+#endif
     api->constant(plugin, "STDIN", 0);
     api->constant(plugin, "STDOUT", 1);
     api->constant(plugin, "STDERR", 2);

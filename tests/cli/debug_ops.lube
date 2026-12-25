@@ -123,5 +123,6 @@ watched = total
 watched += i * 2
 obj.a = watched
 imut was = (watched = 20)
+unsafe { imut _u = ~uint8(1) }
 print("a value", was, watched = 20, watched += 1)
 print("done")

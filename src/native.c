@@ -1382,42 +1382,6 @@ static int is_local_slot(Node *n, int s) {
     return n && n->kind == N_VAR && n->as.var.kind == VAR_LOCAL && n->as.var.index == s;
 }
 
-static int has_call_or_loop(Node *n, int forbid_ctrl) {
-    if (!n) return 0;
-    switch (n->kind) {
-    case N_LITERAL: case N_VAR: return 0;
-    case N_BREAK: case N_CONTINUE: return forbid_ctrl;
-    case N_RETURN: return forbid_ctrl || has_call_or_loop(n->as.expr, forbid_ctrl);
-    case N_CALL: case N_METHOD: case N_WHILE: case N_FOR: return 1;
-    case N_UNARY: return has_call_or_loop(n->as.unary.operand, forbid_ctrl);
-    case N_REF: case N_EXPR: return has_call_or_loop(n->as.expr, forbid_ctrl);
-    case N_BINARY: case N_AND: case N_OR:
-        return has_call_or_loop(n->as.binary.left, forbid_ctrl) || has_call_or_loop(n->as.binary.right, forbid_ctrl);
-    case N_ASSIGN:
-        return has_call_or_loop(n->as.assign.target, forbid_ctrl) || has_call_or_loop(n->as.assign.value, forbid_ctrl);
-    case N_LET: return n->as.let.is_fn || has_call_or_loop(n->as.let.value, forbid_ctrl);
-    case N_BLOCK:
-        for (int i = 0; i < n->as.block.stmts.count; i++)
-            if (has_call_or_loop(n->as.block.stmts.items[i], forbid_ctrl)) return 1;
-        return 0;
-    case N_IF:
-        return has_call_or_loop(n->as.if_s.cond, forbid_ctrl) || has_call_or_loop(n->as.if_s.then_branch, forbid_ctrl) ||
-               has_call_or_loop(n->as.if_s.else_branch, forbid_ctrl);
-    case N_INDEX: return has_call_or_loop(n->as.index.object, forbid_ctrl) || has_call_or_loop(n->as.index.index, forbid_ctrl);
-    case N_FIELD: return has_call_or_loop(n->as.field.object, forbid_ctrl);
-    case N_RANGE: return has_call_or_loop(n->as.range.start, forbid_ctrl) || has_call_or_loop(n->as.range.end, forbid_ctrl);
-    case N_LIST:
-        for (int i = 0; i < n->as.items.count; i++)
-            if (has_call_or_loop(n->as.items.items[i], forbid_ctrl)) return 1;
-        return 0;
-    case N_TYPED_LIST:
-        for (int i = 0; i < n->as.tlist.items.count; i++)
-            if (has_call_or_loop(n->as.tlist.items.items[i], forbid_ctrl)) return 1;
-        return 0;
-    default: return 1;
-    }
-}
-
 /* Is stmt `i += 1` or `i = i + 1` on local slot s? */
 static int is_inc1_stmt(Node *stmt, int s) {
     if (!stmt || stmt->kind != N_EXPR || stmt->as.expr->kind != N_ASSIGN) return 0;
@@ -1429,11 +1393,12 @@ static int is_inc1_stmt(Node *stmt, int s) {
 }
 
 /* Pure math builtins (sqrt, abs, ...) have no side effects and cannot resize lists or mutate locals. */
-static int has_call_or_loop_u32(Gen *g, Node *n) {
+static int has_call_or_loop_u32(Gen *g, Node *n, int forbid_ret) {
     if (!n) return 0;
     switch (n->kind) {
     case N_LITERAL: case N_VAR: return 0;
-    case N_BREAK: case N_CONTINUE: case N_RETURN: case N_METHOD: case N_WHILE: case N_FOR: return 1;
+    case N_BREAK: case N_CONTINUE: case N_METHOD: case N_WHILE: case N_FOR: return 1;
+    case N_RETURN: return forbid_ret || has_call_or_loop_u32(g, n->as.expr, forbid_ret);
     case N_CALL: {
         Node *callee = n->as.call.callee;
         NodeList *args = &n->as.call.args;
@@ -1441,62 +1406,42 @@ static int has_call_or_loop_u32(Gen *g, Node *n) {
             map_get(g->declared, OBJ_VAL(callee->as.var.name), NULL) || !builtin(callee->as.var.name, args->count))
             return 1;
         for (int i = 0; i < args->count; i++)
-            if (has_call_or_loop_u32(g, args->items[i])) return 1;
+            if (has_call_or_loop_u32(g, args->items[i], forbid_ret)) return 1;
         return 0;
     }
-    case N_UNARY: return has_call_or_loop_u32(g, n->as.unary.operand);
-    case N_REF: case N_EXPR: return has_call_or_loop_u32(g, n->as.expr);
+    case N_UNARY: return has_call_or_loop_u32(g, n->as.unary.operand, forbid_ret);
+    case N_REF: case N_EXPR: return has_call_or_loop_u32(g, n->as.expr, forbid_ret);
     case N_BINARY: case N_AND: case N_OR:
-        return has_call_or_loop_u32(g, n->as.binary.left) || has_call_or_loop_u32(g, n->as.binary.right);
+        return has_call_or_loop_u32(g, n->as.binary.left, forbid_ret) || has_call_or_loop_u32(g, n->as.binary.right, forbid_ret);
     case N_ASSIGN:
-        return has_call_or_loop_u32(g, n->as.assign.target) || has_call_or_loop_u32(g, n->as.assign.value);
-    case N_LET: return n->as.let.is_fn || has_call_or_loop_u32(g, n->as.let.value);
+        return has_call_or_loop_u32(g, n->as.assign.target, forbid_ret) || has_call_or_loop_u32(g, n->as.assign.value, forbid_ret);
+    case N_LET: return n->as.let.is_fn || has_call_or_loop_u32(g, n->as.let.value, forbid_ret);
     case N_BLOCK:
         for (int i = 0; i < n->as.block.stmts.count; i++)
-            if (has_call_or_loop_u32(g, n->as.block.stmts.items[i])) return 1;
+            if (has_call_or_loop_u32(g, n->as.block.stmts.items[i], forbid_ret)) return 1;
         return 0;
     case N_IF:
-        return has_call_or_loop_u32(g, n->as.if_s.cond) || has_call_or_loop_u32(g, n->as.if_s.then_branch) ||
-               has_call_or_loop_u32(g, n->as.if_s.else_branch);
-    case N_INDEX: return has_call_or_loop_u32(g, n->as.index.object) || has_call_or_loop_u32(g, n->as.index.index);
-    case N_FIELD: return has_call_or_loop_u32(g, n->as.field.object);
+        return has_call_or_loop_u32(g, n->as.if_s.cond, forbid_ret) || has_call_or_loop_u32(g, n->as.if_s.then_branch, forbid_ret) ||
+               has_call_or_loop_u32(g, n->as.if_s.else_branch, forbid_ret);
+    case N_INDEX: return has_call_or_loop_u32(g, n->as.index.object, forbid_ret) || has_call_or_loop_u32(g, n->as.index.index, forbid_ret);
+    case N_FIELD: return has_call_or_loop_u32(g, n->as.field.object, forbid_ret);
     default: return 1;
     }
 }
 
-/* Might n reassign or resize list slot s (element writes s[i] = v do not resize)? */
+/* Might n (already verified by has_call_or_loop_u32) reassign list slot s? (Element writes s[i] = v do not resize.) */
 static int resizes_slot(Node *n, int s) {
     if (!n) return 0;
     switch (n->kind) {
-    case N_LITERAL: case N_VAR: case N_BREAK: case N_CONTINUE: return 0;
-    case N_ASSIGN:
-        if (is_local_slot(n->as.assign.target, s)) return 1;
-        return resizes_slot(n->as.assign.target, s) || resizes_slot(n->as.assign.value, s);
-    case N_METHOD:
-        if (is_local_slot(n->as.method.object, s)) return 1;
-        for (int i = 0; i < n->as.method.args.count; i++)
-            if (resizes_slot(n->as.method.args.items[i], s)) return 1;
-        return resizes_slot(n->as.method.object, s);
-    case N_REF: return is_local_slot(n->as.expr, s) || resizes_slot(n->as.expr, s);
-    case N_EXPR: case N_RETURN: return resizes_slot(n->as.expr, s);
-    case N_UNARY: return resizes_slot(n->as.unary.operand, s);
-    case N_BINARY: case N_AND: case N_OR:
-        return resizes_slot(n->as.binary.left, s) || resizes_slot(n->as.binary.right, s);
-    case N_LET: return n->as.let.is_fn || resizes_slot(n->as.let.value, s);
+    case N_EXPR: return resizes_slot(n->as.expr, s);
+    case N_ASSIGN: return is_local_slot(n->as.assign.target, s);
     case N_BLOCK:
         for (int i = 0; i < n->as.block.stmts.count; i++)
             if (resizes_slot(n->as.block.stmts.items[i], s)) return 1;
         return 0;
     case N_IF:
-        return resizes_slot(n->as.if_s.cond, s) || resizes_slot(n->as.if_s.then_branch, s) ||
-               resizes_slot(n->as.if_s.else_branch, s);
-    case N_INDEX: return resizes_slot(n->as.index.object, s) || resizes_slot(n->as.index.index, s);
-    case N_FIELD: return resizes_slot(n->as.field.object, s);
-    case N_CALL:
-        for (int i = 0; i < n->as.call.args.count; i++)
-            if (resizes_slot(n->as.call.args.items[i], s)) return 1;
-        return resizes_slot(n->as.call.callee, s);
-    default: return 1;
+        return resizes_slot(n->as.if_s.then_branch, s) || resizes_slot(n->as.if_s.else_branch, s);
+    default: return 0;
     }
 }
 
@@ -1589,8 +1534,7 @@ static void collect_hoists(Gen *g, Node *n, Node *body, int ws, HoistCheck *list
         }
         collect_hoists(g, n->as.index.object, body, ws, list, nh);
         collect_hoists(g, n->as.index.index, body, ws, list, nh);
-        break;
-    }
+    } break;
     case N_FIELD: collect_hoists(g, n->as.field.object, body, ws, list, nh); break;
     case N_UNARY: collect_hoists(g, n->as.unary.operand, body, ws, list, nh); break;
     case N_EXPR: case N_REF: case N_RETURN: collect_hoists(g, n->as.expr, body, ws, list, nh); break;
@@ -1633,7 +1577,7 @@ static int u32_while_parts(Gen *g, Node *n, int *slot, Node **lim_node, int *inc
     else return 0;
     if (!idx || idx->kind != N_VAR || idx->as.var.kind != VAR_LOCAL) return 0;
     int s = idx->as.var.index;
-    if (type_of(g, s) != NT_INT || has_call_or_loop_u32(g, body)) return 0;
+    if (type_of(g, s) != NT_INT || has_call_or_loop_u32(g, body, 1)) return 0;
     if (lim->kind == N_LITERAL) {
         if (int_lit(lim, 0, (int64_t)UINT32_MAX - *inc) <= 0) return 0;
     } else if (lim->kind == N_VAR && lim->as.var.kind == VAR_LOCAL) {
@@ -1734,10 +1678,7 @@ static void gen_stmt(Gen *g, Node *n) {
         Node *lim = NULL;
         if ((g->fast || acc < 0) && u32_while_parts(g, n, &ws, &lim, &inc, &inc_last)) {
             char lx[64];
-            if (gen_expr(g, lim, lx) != NT_INT) {
-                fail(g);
-                break;
-            }
+            (void)gen_expr(g, lim, lx);
             HoistCheck hoists[NATIVE_MAX_HOIST];
             int nh = 0;
             if (inc_last) collect_hoists(g, n->as.while_s.body, n->as.while_s.body, ws, hoists, &nh);
@@ -1788,10 +1729,7 @@ static void gen_stmt(Gen *g, Node *n) {
             g->nhoist = 0;
             g->u32_slot = prev;
             sb_puts(g->out, "for (;;) {\n");
-            if (bool_expr(g, n->as.while_s.cond, v) != NT_BOOL) {
-                fail(g);
-                break;
-            }
+            (void)bool_expr(g, n->as.while_s.cond, v);
             sb_printf(g->out, "if (!%s) break;\n", v);
             gen_stmt(g, n->as.while_s.body);
             sb_puts(g->out, "}\n}\n");
@@ -2114,7 +2052,7 @@ enum {
     ST_NONE = 0,
     ST_I8 = 1, ST_I16 = 2, ST_I32 = 3, ST_I64 = 4,
     ST_U8 = 5, ST_U16 = 6, ST_U32 = 7, ST_U64 = 8,
-    ST_BOOL = 9, ST_NUM = 10, ST_WHOLE = 11, ST_BYTES = 12
+    ST_BOOL = 9, ST_NUM = 10, ST_WHOLE = 11, ST_BYTES = 12, ST_VOID = 13
 };
 #define ST_IS_INT(t) ((t) >= ST_I8 && (t) <= ST_U64)
 #define ST_IS_SIGNED(t) ((t) >= ST_I8 && (t) <= ST_I64)
@@ -2234,12 +2172,8 @@ static int sys_cast_to(SysGen *sg, int from, const char *e, int to, int trunc, c
         cfmt(res, 64, "st%d", k);
         return ST_NUM;
     }
-    if (to == ST_BOOL) {
-        if (from != ST_BOOL) return sys_fail(sg);
-        cfmt(res, 64, "%s", e);
-        return ST_BOOL;
-    }
-    if (!ST_IS_INT(to)) return sys_fail(sg);
+    if (to == ST_BOOL) return sys_fail(sg);
+    if (!ST_IS_INT(to)) return sys_fail(sg);  /* LCOV_EXCL_LINE */
     const char *ct = SYS_CTYPE[to];
     if (from == ST_BOOL) {
         sb_printf(sg->out, "%s st%d = (%s)(%s != 0);\n", ct, k, ct, e);
@@ -2870,7 +2804,7 @@ static int sys_expr(SysGen *sg, Node *n, char *res) {
             for (int i = 0; i < args->count; i++) sb_printf(sg->out, "%s, ", ca[i]);
             if (sc->ret != ST_NONE) sb_printf(sg->out, "&st%d, left - 1)) return 1;\n", k);
             else sb_puts(sg->out, "left - 1)) return 1;\n");
-            if (sc->ret == ST_NONE) { cfmt(res, 64, "0"); return ST_NONE; }
+            if (sc->ret == ST_NONE) { cfmt(res, 64, "0"); return ST_VOID; }
             cfmt(res, 64, "st%d", k);
             return sc->ret;
         }
@@ -2931,7 +2865,7 @@ static void sys_stmt(SysGen *sg, Node *n) {
         if (n->as.let.is_fn || n->as.let.var.kind != VAR_LOCAL) { sys_fail(sg); break; }
         int s = n->as.let.var.index;
         int t = sys_expr(sg, n->as.let.value, v);
-        if (!t || t == ST_BYTES) { sys_fail(sg); break; }
+        if (!t || t == ST_BYTES || t == ST_VOID) { sys_fail(sg); break; }
         if (sg->slot_type[s] == 0) {
             sg->slot_type[s] = t;
         } else if (sg->slot_type[s] != t) {
@@ -2996,7 +2930,6 @@ static void sys_stmt(SysGen *sg, Node *n) {
             sb_puts(sg->out, "return 0;\n");
             break;
         }
-        if (!n->as.expr) { sb_puts(sg->out, "return 1;\n"); break; }
         int t = sys_expr(sg, n->as.expr, v);
         if (!t) break;
         char fin[64];
@@ -4080,8 +4013,6 @@ static int has_only_p0_dec_calls(Gen *g, Cand *k, Node *n) {
     case N_IF:
         return has_only_p0_dec_calls(g, k, n->as.if_s.cond) && has_only_p0_dec_calls(g, k, n->as.if_s.then_branch) &&
                has_only_p0_dec_calls(g, k, n->as.if_s.else_branch);
-    case N_INDEX: return has_only_p0_dec_calls(g, k, n->as.index.object) && has_only_p0_dec_calls(g, k, n->as.index.index);
-    case N_FIELD: return has_only_p0_dec_calls(g, k, n->as.field.object);
     default: return 0;
     }
 }
@@ -4095,7 +4026,7 @@ static int depth_bounded_by_p0(Gen *g, Cand *k) {
     if (stmts->count < 1 || stmts->items[0]->kind != N_IF) return 0;
     Node *first = stmts->items[0];
     if (!is_p0_le_bound(first->as.if_s.cond) || !stmt_returns(first->as.if_s.then_branch) ||
-        has_call_or_loop(first->as.if_s.then_branch, 0))
+        has_call_or_loop_u32(g, first->as.if_s.then_branch, 0))
         return 0;
     if (first->as.if_s.else_branch && !has_only_p0_dec_calls(g, k, first->as.if_s.else_branch)) return 0;
     for (int i = 1; i < stmts->count; i++)
@@ -4606,11 +4537,14 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
             if (run_compiler(c1.data) != 0) status = 70;
             sb_free(&c1);
         }
+#ifndef LUBE_STATIC_PLUGINS
         if (archive) {
             if (plugin_src.len) sb_puts(&cmd, plugin_src.data);
             sb_printf(&cmd, " \"%s\" \"%s\" -I\"%s\" -o \"%s\" -lm", separate_obj ? obj.data : gen.data, archive, srcdir, exe_out);
             free(archive);
-        } else {
+        } else
+#endif
+        {
             int n;
             char **files = os_files(srcdir, ".c", &n);
             for (int i = 0; i < n; i++) {  /* (--small: no compiler, its files go compiled) */
@@ -4661,6 +4595,10 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
         int typed = k->ret != NT_NONE;  /* (a fn with no types at all is not expected to be native) */
         for (int p = 0; p < k->d->nparams; p++) typed |= k->d->types && k->d->types[p].set;
         if (!k->ok && typed) sb_printf(&not, "%s%s (line %d)", not.len ? ", " : "", lube_shown(k->key), k->why);
+    }
+    for (int i = 0; i < g.nscands && status <= 0; i++) {
+        SysCand *sc = &g.scands[i];
+        if (!sc->ok && sc->why) sb_printf(&not, "%s%s (line %d)", not.len ? ", " : "", lube_shown(sc->key), sc->why);
     }
     if (not.len) printf("not native: %s\n", not.data);
     sb_free(&not);

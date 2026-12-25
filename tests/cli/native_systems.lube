@@ -1,0 +1,400 @@
+// Systems & sized-integer native compilation (`--build --native`), plus
+// counted-while hoisting, bitwise Number candidates, and fallback checks.
+
+class Rec {
+  mut x = 0
+  mut y = 1
+}
+
+// --- 1. Sized-integer & Bytes native functions (SysCand) ---
+fn sys_nop(x: uint8) {
+  if x == uint8(0) { return }
+  mut t = x
+  t += uint8(1)
+}
+
+fn crc_step(crc: uint32, b: uint8): uint32 {
+  mut c = crc ^ uint32(b)
+  for _ in 0..8 {
+    if (c & uint32(1)) != uint32(0) {
+      c = (c >> 1) ^ uint32(0xedb88320)
+    } else {
+      c >>= 1
+    }
+  }
+  return c
+}
+
+fn crc32_bytes(data: Bytes): uint32 {
+  mut c = uint32(0xffffffff)
+  mut i = uint32(0)
+  imut n = uint32(len(data))
+  while i < n {
+    c = crc_step(c, uint8(data[i]))
+    i += 1
+  }
+  if len(data) > 0 {
+    imut first = data[0]
+    imut last = data[-1]
+    if first == last { c ^= uint32(0) }
+  }
+  return ~c
+}
+
+fn bytes_fwd(data: Bytes): uint32 => crc32_bytes(data)
+
+fn sys_rec_sum(n: uint32): uint32 {
+  if n == uint32(0) { return uint32() }
+  return n + sys_rec_sum(n - uint32(1))
+}
+
+fn sys_all_ints(a: int8, b: int16, c: int32, d: int64, e: uint8, f: uint16, g: uint32, h: uint64): int64 {
+  sys_nop(e)
+  imut s1 = int64("  -42  ") + int64("42") + int64("-0") + int64(int8()) + int64(int16()) + int64(int32()) + int64()
+  imut u1 = uint64(" +0xFF_aa_01 ") + uint64("0X10") + uint64("-0") + uint64(uint8()) + uint64(uint16()) + uint64(uint32()) + uint64()
+  imut mn = int64("-9223372036854775808")
+  imut c1 = int64(a) + int64(b) + int64(c) + d
+  imut c2 = int64(int16(e)) + int64(uint32(e)) + int64(uint8(g & uint32(7))) + int64(int8(c & int32(7)))
+  mut pos_c = c
+  if pos_c <= int32(0) { pos_c = int32(1) }
+  imut c3 = int64(int8(uint16(e) & uint16(7))) + int64(uint64(pos_c)) + int64(f)
+  imut bf = int64(uint32(true)) + int64(int32(false))
+  imut fc = int64(int32(3.7)) + int64(-3.7) + int64(uint32(3.7)) + int64(uint64(3.7))
+  mut un = int64(0)
+  if num(c) + 1.5 > 0.0 { un = int64(1) }
+  if mn < int64(0) and u1 > uint64(0) {
+    return s1 + c1 + c2 + c3 + bf + fc + un + int64(h & uint64(0xff))
+  }
+  return int64(0)
+}
+
+fn sys_arith_cmp(x: int32, u: uint32, flag: Bool, fv: Number): Number {
+  // Comparisons across same, signed/signed, unsigned/unsigned, unsigned/signed, signed/unsigned, float, bool
+  mut ok = 0
+  if (flag == true) and (flag != false) or false { ok += 1 }
+  if x < int32(100) and x <= int64(100) and uint8(1) < u { ok += 1 }
+  if (u < -1) or (u <= -1) or (u > -1) and (u >= -1) and not (u == -1) and (u != -1) { ok += 1 }
+  if (-1 < u) and (-1 <= u) and not (-1 > u) and not (-1 >= u) and not (-1 == u) and (-1 != u) { ok += 1 }
+  if u < 999.5 { ok += 1 }
+
+  // Shifts, bitwise, arithmetic on signed, unsigned, ST_WHOLE, ST_NUM
+  mut si = (x + 2) - 1
+  si = (si * 3) / 2
+  si = si % 7
+  si = ((si << 2) >> 1) & int32(0xff) ^ int32(3)
+  si = -si
+  si += 1; si -= 1; si *= 2; si /= 2; si %= 5; si &= 15; si ^= 1; si <<= 1; si >>= 1
+
+  mut ui = ((fv - 0.5) + u) + (u + (fv - 0.5)) - 3
+  ui = (ui * 3) / 2
+  ui = ui % 7
+  ui = ((ui << uint8(2)) >> uint8(1)) & uint32(0xff) ^ uint32(3)
+  imut uz = -uint32(0)
+
+  mut wh = ((10 + 3) - 2) * 4
+  wh = wh % 9
+  wh = ((wh << 2) >> 1) & 31 ^ 5
+  wh = ~(~(-wh))
+  imut wd = wh / 2
+
+  mut fl = (1 + fv) + (fv + 1)
+  fl = (fl * 2.0 - 1.0) / 2.0
+  fl = fl % 3.5
+  fl = -fl
+
+  // Loops + break/continue + explicit block + unsafe stmt & unsafe expr
+  {
+    imut blk_tmp = uint32(1)
+    ui += blk_tmp
+  }
+  mut ue = unsafe {
+    ui += uint32(1)
+    ui ^ uint32(2)
+  }
+  for k in 0..=4 {
+    if k == 1 { continue }
+    if k == 4 { break }
+    unsafe { ue += uint32(k) }
+  }
+  return num(si) + num(ue) + num(uz) + wd + fl + ok
+}
+
+fn sys_builtins(u8: uint8, u16: uint16, u32: uint32, u64: uint64, i8: int8, i64: int64): uint64 {
+  imut a = bor(u32, 3) ^ band(u32, 15) ^ bxor(u32, 5) ^ bnot(u32)
+  imut b = shl(u32, 1) ^ shr(u32, 1) ^ u32.bor(7)
+  imut r8 = uint64(rotl(u8, 3) ^ rotr(u8, uint8(2)))
+  imut r16 = uint64(rotl(u16, 5) ^ rotr(u16, uint16(3)))
+  imut r32 = uint64(rotl(u32, 7) ^ rotr(u32, uint32(4)))
+  imut r64 = rotl(u64, 9) ^ rotr(u64, uint64(5))
+  imut sw = uint64(bswap(u8)) + uint64(bswap(u16)) + uint64(bswap(u32)) + bswap(u64)
+  imut bc = uint64(clz(u32) + ctz(u32) + popcount(u32) + clz(12) + ctz(12) + popcount(12))
+  imut wr = uint64(u8.wrapping_add(250)) + uint64(u8.wrapping_sub(250)) + uint64(u8.wrapping_mul(17)) + uint64(u8.wrapping_neg())
+  imut su = uint64(u8.saturating_add(250)) + uint64(u8.saturating_sub(250)) + uint64(u8.saturating_mul(50)) +
+            u64.saturating_add(10) - u64.saturating_sub(5) + (u64 & uint64(7)).saturating_mul(2)
+  mut ss = int64(i8.saturating_add(120)) + int64(i8.saturating_sub(120)) + int64(i8.saturating_mul(20)) +
+           (i64.saturating_add(5) - i64.saturating_sub(5)) + int64(int8(-50).saturating_mul(10))
+  if ss < int64(0) { ss = -ss }
+  imut f1 = bit_cast_f32(bit_cast_u32(1.5))
+  imut f2 = bit_cast_f64(bit_cast_u64(2.25))
+  return uint64(a ^ b) + r8 + r16 + r32 + (r64 & uint64(0xffff)) + (sw & uint64(0xffff)) + bc + wr + (su & uint64(0xffff)) + uint64(ss) + uint64(int32(f1 + f2))
+}
+
+fn sys_falloff(x: uint32): Bool {
+  if x > uint32(0) { return true }
+}
+
+fn dup_sys(x: uint8): uint8 => x
+import "native_sys_dup"
+
+// --- 2. Rejected SysCand functions (exercising clean fallback to VM) ---
+mut g_sys_var = 0
+fn rej_str_param(x: uint8, s: str): uint8 => x
+fn rej_bytes_ret(b: Bytes): Bytes => b
+fn rej_bad_lit1(x: uint8): uint8 => x + uint8("999")
+fn rej_bad_lit2(x: uint64): uint64 => x + uint64("-1")
+fn rej_bad_lit3(x: int64): int64 => x + int64("-9223372036854775809")
+fn rej_bad_lit4(x: int64): int64 => x + int64("0x")
+fn rej_bad_lit5(x: int64): int64 => x + int64("12z")
+fn rej_bad_lit6(x: int8): int8 => x + int8("-200")
+fn rej_bad_lit7(x: uint64): uint64 => x + uint64("999999999999999999999")
+fn rej_bad_lit8(x: int8): int8 => x + int8("200")
+fn rej_obj_expr(x: uint8): uint8 => {}
+fn rej_for_slot(a: uint32): uint32 {
+  if a > uint32(0) { imut t = uint32(1); if t == uint32(0) { return t } }
+  for i in 0..2 { if i > 9 { return a } }
+  return a
+}
+fn rej_void_expr(x: uint8): int32 => int32(sys_nop(x))
+fn rej_mix_ints(a: int32, b: int64): int32 => a + b
+fn rej_pow_sys(a: uint32): uint32 => a ** uint32(2)
+fn rej_pow_signed(a: int32): int32 => a ** int32(2)
+fn rej_pow_whole(a: uint32): Number => 2 ** 3
+fn rej_pow_float(a: uint32): Number => 1.5 ** 2.0
+fn rej_builtin(a: uint32): Number => sin(num(a))
+fn rej_num_bool(b: Bool, x: uint8): Number => num(b)
+fn rej_bool_int(x: int32): Bool => x
+fn rej_shift_flt(x: uint32): uint32 => x << 1.5
+fn rej_bool_lt(a: Bool, x: uint8): Bool => a < a
+fn rej_flt_shl(x: uint8): Number => 1.5 << 1
+fn rej_flt_amp(x: uint8): Number => 1.5 & 1.5
+fn rej_conv_arity(x: uint8): uint32 => uint32(1, 2)
+fn rej_bor_flt(x: uint8): Number => bor(1.5, 1.5)
+fn rej_bnot_flt(x: uint8): Number => bnot(1.5)
+fn rej_rotl_num(x: uint8): Number => rotl(5, 1)
+fn rej_clz_flt(x: uint8): Number => clz(1.5)
+fn rej_bswap_num(x: uint8): Number => bswap(5)
+fn rej_wrap_num(x: uint8): Number => wrapping_add(1, 2)
+fn rej_wneg_num(x: uint8): Number => wrapping_neg(1)
+fn rej_sat_num(x: uint8): Number => saturating_add(1, 2)
+fn rej_bcu32_b(b: Bool, x: uint8): uint32 => bit_cast_u32(b)
+fn rej_bcu64_b(b: Bool, x: uint8): uint64 => bit_cast_u64(b)
+fn rej_str_lit(x: uint8): uint8 => "hi"
+fn rej_global_rd(x: uint8): Number => g_sys_var
+fn rej_bytes_val(b: Bytes): uint8 => b
+fn rej_tilde_flt(x: uint8): Number => ~1.5
+fn rej_not_int(x: uint8): Bool => not 1
+fn rej_neg_bool(b: Bool, x: uint8): Bool => -b
+fn rej_and_int1(x: uint8): Bool => 1 and true
+fn rej_and_int2(x: uint8): Bool => true and 1
+fn rej_idx_nonb(x: uint32): Number => x[0]
+fn rej_idx_flt(b: Bytes): Number => b[1.5]
+fn rej_ufcs_decl(x: uint8): uint8 => x.sys_nop()
+fn rej_call_arity(x: uint8): uint8 { sys_nop(); return x }
+fn rej_call_bytes(x: uint8): uint32 => crc32_bytes(Bytes("a"))
+fn rej_caller_of_rej(x: uint8): uint8 => rej_bad_lit1(x)
+fn rej_unsafe_let(x: uint8): uint8 => unsafe { imut q = x }
+fn rej_list_expr(x: uint8): uint8 => [x][0]
+fn rej_assign_glob(x: uint8): uint8 { g_sys_var = 1; return x }
+fn rej_assign_bytes(mut b: Bytes): uint8 { b = b; return uint8(0) }
+fn rej_inner_fn(x: uint8): uint8 { fn f() => 1; return x }
+fn rej_if_int(x: uint8): uint8 { if 1 { return x }; return x }
+fn rej_while_int(x: uint8): uint8 { while 1 { break }; return x }
+fn rej_for_bytes(b: Bytes): uint8 { for c in b { return uint8(c) }; return uint8(0) }
+fn rej_for_two(x: uint8): uint8 { for i, v in 0..2 { return x }; return x }
+fn rej_for_flt(x: uint8): uint8 { for v in 0.5..2.5 { return x }; return x }
+fn rej_ret_in_void(x: uint8) { return x }
+fn rej_try_stmt(x: uint8): uint8 { try { return x } catch e { return x } }
+fn rej_slot_reuse(a: uint32): uint32 {
+  if a > uint32(0) { imut t = uint32(1); if t == uint32(0) { return t } }
+  if a > uint32(1) { imut t = true; if t { return a } }
+  return a
+}
+
+// --- 3. Regular Cand: bitwise Numbers, unsafe, u32 hoisted while loops, depth_bounded, mixed ---
+fn cand_bits(n: Number): Number {
+  mut x = 42
+  for i in 0..n {
+    unsafe {
+      x = ((x + i) & 255) ^ 15
+      x = (x << 3) >> 1
+      imut neg = (-16) >> 2
+      x += neg
+      x &= 127; x ^= 5; x <<= 2; x >>= 1
+      x = ~(~x)
+    }
+  }
+  return x
+}
+
+fn cand_hoist_lists(n: Number): Number {
+  mut xs = [1.0] * (n + 4)
+  mut bs = [false] * (n + 4)
+  imut fixed = 1
+  imut base = 2
+  imut m = 3
+  mut mut_idx = 0
+  mut acc_non = 1.0
+  mut i = 0
+  while i < n {
+    imut idx_mod = ((i % 7) % 5) + (i % m)
+    mut_idx = (mut_idx + 1) % 2
+    imut v = sqrt(xs[i]) + -xs[fixed] + xs[base + i] + xs[i + base] + xs[mut_idx] - xs[0]
+    if bs[i] { acc_non = acc_non * 1.1 + v } else { bs[i] = true; acc_non = acc_non + v + idx_mod }
+    xs[i] += 1.0
+    xs[i] = xs[i] + 0.5
+    i += 1
+  }
+  // Reverse comparison & `i = i + 1`
+  mut j = 0
+  while n > j {
+    xs[j] += 0.25
+    j = j + 1
+  }
+  // Non-last increments (`inc_last == 0`) with `+=` and `= + 1`
+  mut k = 0
+  while k < n {
+    k += 1
+    acc_non = acc_non + 0.5
+  }
+  mut k2 = 0
+  while k2 <= n {
+    k2 = k2 + 1
+    acc_non = acc_non + 0.25
+  }
+  mut k3 = 0
+  while k3 < n - 1 {
+    k3 += 1
+    acc_non = acc_non + 0.0
+  }
+  // Builtin wrapping a user call rejects u32 loop cleanly
+  mut wc = 0
+  while wc < n {
+    acc_non += abs(half_flag(false))
+    wc += 1
+  }
+  // 2-variable float range
+  for idx, fv in 0.5..3 {
+    acc_non += idx + fv
+  }
+  return acc_non + xs[0]
+}
+
+fn cand_hoist_recs(&rs, n: Number): Number {
+  mut prod = 1
+  mut i = 0
+  while i < n {
+    rs[i].x += 2
+    prod = (prod * 3 + rs[i].x) % 1000
+    i += 1
+  }
+  return prod
+}
+
+fn cand_resize_no_hoist(n: Number): Number {
+  mut xs = [1.0] * (n + 1)
+  mut p = 1.0
+  mut i = 0
+  while i < n {
+    if i == 999 { xs = [2.0] * (n + 1) }
+    p = p + xs[i]
+    i += 1
+  }
+  mut q = 0
+  while q == -1 { q += 1 }
+  return p + q
+}
+
+fn pick_frac(xs, i: Number): Number => xs[i / 2]
+fn half_flag(b: Bool): Number {
+  if b { return 1.5 }
+  return 0.5
+}
+fn standalone_half(b: Bool): Number {
+  if b { return 2.5 }
+  return 1.5
+}
+
+fn linear_bounded(n: Number): Number {
+  if n <= 0 { return 0 }
+  return 1 + linear_bounded(n - 1)
+}
+
+fn bounded_rec(n: Number): Number {
+  if n <= 1 {
+    if n <= 0 { return 0 } else { return 1 }
+  }
+  imut a = -bounded_rec(n - 1)
+  mut b = bounded_rec(n - 2)
+  if n > 2 { b = b + abs(1) }
+  return -a + b
+}
+
+fn not_bounded_loop(n: Number): Number {
+  if n < 1 { return 0 }
+  mut s = 0
+  for i in 0..2 { s += i }
+  return s + not_bounded_loop(n - 1)
+}
+
+fn not_bounded_step(n: Number): Number {
+  if n < 1 { return 0 }
+  if n > 5000 { return not_bounded_step(n - 2000) }
+  return 1
+}
+
+fn not_bounded_other(n: Number): Number {
+  if n < 1 { return 0 }
+  return bounded_rec(1) + not_bounded_other(n - 1)
+}
+
+fn not_bounded_no_ret(n: Number): Number {
+  if n < 1 { imut _ = 1 }
+  return 0
+}
+
+fn not_bounded_unsafe(n: Number): Number {
+  if n < 1 { return 0 }
+  unsafe { imut _ = 1 }
+  return not_bounded_unsafe(n - 1)
+}
+
+fn not_bounded_nested(n: Number): Number {
+  if n < 1 { return 0 }
+  return abs(not_bounded_step(n - 1))
+}
+
+fn cand_bad_bnot(x: Number): Number => ~(x / 2)
+
+// --- Run & verify everything ---
+print(crc32_bytes(Bytes("123456789")), bytes_fwd(Bytes("aa")), sys_rec_sum(uint32(10)))
+print(sys_all_ints(int8(-3), int16(10), int32(20), int64(30), uint8(5), uint16(6), uint32(7), uint64(8)))
+print(round(sys_arith_cmp(int32(12), uint32(15), true, 2.5) * 100))
+print(sys_builtins(uint8(0x5a), uint16(0x1234), uint32(0x12345678), uint64("0x1122334455667788"), int8(20), int64(100)))
+print(sys_falloff(uint32(1)), dup_sys)
+try { print(sys_falloff(uint32(0))) } catch e { print("falloff") }
+fn call_untyped(f, v) => f(v)
+try { print(call_untyped(crc32_bytes, 123)) } catch e { print("badbytes") }
+try { print(sys_arith_cmp(int32(1), uint32(1), 123, 1.0)) } catch e { print("badbool") }
+try { print(call_untyped(sys_rec_sum, "bad")) } catch e { print("badint") }
+try { print(sys_arith_cmp(int32(1), uint32(1), true, "bad")) } catch e { print("badnum") }
+print(rej_str_param(uint8(7), "a"), len(rej_bytes_ret(Bytes("hi"))), rej_slot_reuse(uint32(3)))
+
+// Overflow & error fallbacks from native wrappers back to VM
+try { print(crc_step(uint32(0), uint8(999))) } catch e { print("ovf1") }
+try { print(sys_rec_sum(uint32(50000))) } catch e { print("depth") }
+
+mut recs = [Rec(), Rec(), Rec(), Rec()]
+print(cand_bits(3), round(cand_hoist_lists(4) * 100), cand_hoist_recs(&recs, 4), cand_resize_no_hoist(3))
+print(pick_frac([10, 20, 30], 2), half_flag(true), half_flag(false), standalone_half(true))
+print(bounded_rec(7), linear_bounded(5), not_bounded_loop(3), not_bounded_step(2), not_bounded_other(2), not_bounded_no_ret(0), not_bounded_unsafe(2), not_bounded_nested(2))
+try { print(linear_bounded(200000)) } catch e { print("bdepth") }
