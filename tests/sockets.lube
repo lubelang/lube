@@ -90,7 +90,8 @@ print(len(clients), sort(said), players[0].receive(5).decode(), players[1].recei
 imut a = udp_open(0, "127.0.0.1")
 imut b = udp_open(0, "127.0.0.1")
 print(a.send_to("127.0.0.1", b.port(), Bytes("ping")), a.send_to("127.0.0.1", b.port(), ""))
-imut ps = b.packets(5)
+mut ps = []
+while len(ps) < 2 { ps += b.packets(5) }
 print(len(ps), ps[0].data, ps[1].data, ps[0].host, ps[0].port == a.port())
 b.send_to(ps[0].host, ps[0].port, "pong")
 print(a.receive(5).decode(), a.receive(), b.packets(), b.packets(0.01))

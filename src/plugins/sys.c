@@ -102,6 +102,7 @@ static int get_i64(LubeVM *vm, LubeValue v, const char *what, int64_t *out, Lube
     return 1;
 }
 
+#ifndef _WIN32
 typedef struct {
     unsigned char *data;
     size_t len, cap;
@@ -120,6 +121,7 @@ static void bb_add(ByteBuf *b, const void *p, size_t n) {
     memcpy(b->data + b->len, p, n);
     b->len += n;
 }
+#endif
 
 /* ======================================================================
  * Environment, Process Info & High-Resolution Clocks

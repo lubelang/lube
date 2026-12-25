@@ -330,20 +330,38 @@ static int raw_store(LubeVM *vm, unsigned char *p, int kind, LubeValue v, int be
         uint32_t x = (uint32_t)u; if (swap) x = bswap32(x); memcpy(p, &x, 4); return 1;
     }
     case K_I64: {
-        int64_t s; if (!get_i64(vm, v, what, &s, err)) return 0;
-        uint64_t u; memcpy(&u, &s, 8); if (swap) u = bswap64(u); memcpy(p, &u, 8); return 1;
+        int64_t s;
+        if (!get_i64(vm, v, what, &s, err)) return 0;
+        uint64_t u;
+        memcpy(&u, &s, 8);
+        if (swap) u = bswap64(u);
+        memcpy(p, &u, 8);
+        return 1;
     }
     case K_U64: {
-        uint64_t u; if (!get_u64(vm, v, what, &u, err)) return 0;
-        if (swap) u = bswap64(u); memcpy(p, &u, 8); return 1;
+        uint64_t u;
+        if (!get_u64(vm, v, what, &u, err)) return 0;
+        if (swap) u = bswap64(u);
+        memcpy(p, &u, 8);
+        return 1;
     }
     case 8: {
         if (lube->kind(v) != LUBE_NUMBER) { *err = lube->error(vm, "%s expects a Number", what); return 0; }
-        float f = (float)lube->number(v); uint32_t u; memcpy(&u, &f, 4); if (swap) u = bswap32(u); memcpy(p, &u, 4); return 1;
+        float f = (float)lube->number(v);
+        uint32_t u;
+        memcpy(&u, &f, 4);
+        if (swap) u = bswap32(u);
+        memcpy(p, &u, 4);
+        return 1;
     }
     case 9: {
         if (lube->kind(v) != LUBE_NUMBER) { *err = lube->error(vm, "%s expects a Number", what); return 0; }
-        double d = lube->number(v); uint64_t u; memcpy(&u, &d, 8); if (swap) u = bswap64(u); memcpy(p, &u, 8); return 1;
+        double d = lube->number(v);
+        uint64_t u;
+        memcpy(&u, &d, 8);
+        if (swap) u = bswap64(u);
+        memcpy(p, &u, 8);
+        return 1;
     }
     default: {
         PtrObj *q = as_ptr(v);

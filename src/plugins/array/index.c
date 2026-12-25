@@ -513,7 +513,7 @@ static LubeValue index_set(LubeVM *vm, int argc, const LubeValue *argv) {
         return lube->nothing();
     }
     if (!operand_of(vm, argv[argc - 1], &o, &err)) return err;
-    Array *val;
+    Array *val = NULL;
     LubeValue kv = o.a ? lube->retain(lube->nothing()) : scalar_array(vm, o.num, a->dtype, &val);
     if (o.a) val = o.a;
     Index ix;

@@ -757,8 +757,8 @@ static LubeValue joined(LubeVM *vm, const char *fname, LubeValue list, int axis_
     if (lube->kind(list) != LUBE_LIST || !lube->list_len(list))
         return lube->error(vm, "%s() expects a list of Arrays, at least one", fname);
     size_t n = lube->list_len(list);
-    LubeValue *keep = (LubeValue *)malloc(sizeof(LubeValue) * n);
-    Array **parts = (Array **)malloc(sizeof(Array *) * n);
+    LubeValue *keep = (LubeValue *)calloc(n, sizeof(LubeValue));
+    Array **parts = (Array **)calloc(n, sizeof(Array *));
     if (!keep || !parts) abort();  /* LCOV_EXCL_LINE: out of memory */
     LubeValue r = lube->nothing();
     size_t made = 0;
@@ -2365,7 +2365,7 @@ enum { R_UNIFORM, R_NORMAL, R_EXPONENTIAL };
 
 /* An Array of the given shape (nd -1: a Number) of draws: lo + (hi - lo) u, loc + scale z, or scale * e. */
 static LubeValue draws(LubeVM *vm, int kind, int nd, const int64_t *shape, double a, double b) {
-    Array *r;
+    Array *r = NULL;
     LubeValue v = nd < 0 ? scalar_array(vm, 0, ARR_F64, &r) : arr_new(vm, ARR_F64, nd, shape, &r, 0);
     if (!r) return v;
     double *d = (double *)r->data;
@@ -2461,7 +2461,7 @@ FN(f_randint) {
     int64_t shape[ARR_MAXDIM];
     int nd = size_arg(vm, FNAME, argc, argv, nums, shape, &err);
     if (nd < -1) return err;
-    Array *r;
+    Array *r = NULL;
     LubeValue rv = nd < 0 ? scalar_array(vm, 0, ARR_I64, &r) : arr_new(vm, ARR_I64, nd, shape, &r, 0);
     if (!r) return rv;
     uint64_t base = (uint64_t)(int64_t)lo;

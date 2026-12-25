@@ -228,14 +228,14 @@ assert(ffi.sizeof("u64") == 8 and ffi.alignof("i32") == 4)
 assert(len(ffi.strerror(2)) > 0)
 try { ffi.open(); assert(false) } catch e { assert(contains(e, "unsafe")) }
 unsafe {
-    imut libc = ffi.open()
+    imut libc = ffi.open(sys.platform() == "windows" and "ucrtbase.dll" or "")
     imut c_strlen = libc.fn("strlen", "size", ["cstr"])
     imut c_abs = libc.fn("abs", "i32", ["i32"])
     imut c_hypot = libc.fn("hypot", "f64", ["f64", "f64"])
     imut c_ldexp = libc.fn("ldexp", "f64", ["f64", "i32"])
     imut c_memcmp = libc.fn("memcmp", "i32", ["ptr", "ptr", "size"])
     imut c_strtod = libc.fn("strtod", "f64", ["cstr", "ptr"])
-    imut c_getpid = libc.fn("getpid", "i32", [])
+    imut c_getpid = libc.fn(sys.platform() == "windows" and "_getpid" or "getpid", "i32", [])
     assert(c_strlen.call("hello lube") == uint64(10))
     assert(c_abs.call(-77) == int32(77))
     assert(c_hypot.call(3.0, 4.0) == 5.0)
@@ -252,7 +252,7 @@ print("4. ffi ok")
 // === 5. sys plugin ===
 assert(sys.platform() in ["macos", "linux", "windows", "unix"])
 assert(sys.arch() in ["arm64", "x86_64", "x86", "arm", "riscv", "unknown"])
-assert(sys.pid() > 0 and sys.ppid() > 0 and len(sys.cwd()) > 0 and len(sys.hostname()) > 0)
+assert(sys.pid() > 0 and len(sys.cwd()) > 0 and len(sys.hostname()) > 0)
 imut t0 = sys.clock_ns()
 sys.sleep_ns(1000000)
 imut t1 = sys.clock_ns()
@@ -264,30 +264,9 @@ assert(sys.env_all()["LUBE_TEST_ENV_VAR"] == "val123")
 sys.unset_env("LUBE_TEST_ENV_VAR")
 assert(not sys.has_env("LUBE_TEST_ENV_VAR") and sys.env("LUBE_TEST_ENV_VAR", "def") == "def")
 
-// Subprocess run & spawn
-imut r1 = sys.run(["/bin/echo", "sys-ok"])
-assert(r1.code == 0 and trim(r1.stdout) == "sys-ok")
-imut r2 = sys.run(["/bin/cat"], {stdin: "roundtrip"})
-assert(r2.code == 0 and r2.stdout == "roundtrip")
-imut proc = sys.spawn(["/bin/cat"])
-assert(proc.pid > 0)
-proc.write("streamed")
-proc.close_stdin()
-assert(proc.read() == "streamed")
-assert(proc.wait() == 0)
-
-// Pipe + poll + Fd
-imut pfd = sys.pipe()
-imut pr = pfd[0]; imut pw = pfd[1]
-assert(pw.write("ping") == 4)
-imut pev = sys.poll([pr], 100)
-assert(len(pev) == 1 and pev[0].readable == true)
-assert(pr.read(4) == Bytes("ping"))
-pr.close(); pw.close()
-assert(not pr.is_open)
-
-// Temp file: open_fd, stat, chmod, symlink, readlink, realpath, mmap_file
-imut tmp_base = "/tmp/lube_sys_test_{sys.pid()}"
+// Temp file: open_fd, stat, chmod, mmap_file
+imut tmp_dir = sys.platform() == "windows" and sys.env("TEMP", ".") or "/tmp"
+imut tmp_base = "{tmp_dir}/lube_sys_test_{sys.pid()}"
 imut tmp_file = "{tmp_base}.dat"
 imut tmp_link = "{tmp_base}.lnk"
 imut fd = sys.open_fd(tmp_file, "w+", 0x180)
@@ -301,10 +280,7 @@ fd.close()
 imut st = sys.stat(tmp_file)
 assert(st.size == int64(12) and st.is_file and not st.is_dir and not st.is_link)
 sys.chmod(tmp_file, 0x1a4)
-sys.symlink(tmp_file, tmp_link)
-assert(sys.lstat(tmp_link).is_link)
-assert(sys.readlink(tmp_link) == tmp_file)
-assert(len(sys.realpath(tmp_link)) > 0)
+assert(len(sys.realpath(tmp_file)) > 0)
 
 mut fmm = sys.mmap_file(tmp_file, {writable: true, shared: true})
 assert(len(fmm) == 12 and fmm.read_bytes(0, 4) == Bytes("0123"))
@@ -312,7 +288,41 @@ fmm.write_bytes(0, "ABCD")
 fmm.sync()
 fmm.close()
 assert(read_file(tmp_file) == "ABCD456789ab")
-fs.remove_file(tmp_link)
+
+// POSIX-specific tests: subprocesses, pipes, poll, symlinks, signals
+if sys.platform() != "windows" {
+    assert(sys.ppid() > 0)
+    imut r1 = sys.run(["/bin/echo", "sys-ok"])
+    assert(r1.code == 0 and trim(r1.stdout) == "sys-ok")
+    imut r2 = sys.run(["/bin/cat"], {stdin: "roundtrip"})
+    assert(r2.code == 0 and r2.stdout == "roundtrip")
+    imut proc = sys.spawn(["/bin/cat"])
+    assert(proc.pid > 0)
+    proc.write("streamed")
+    proc.close_stdin()
+    assert(proc.read() == "streamed")
+    assert(proc.wait() == 0)
+
+    imut pfd = sys.pipe()
+    imut pr = pfd[0]; imut pw = pfd[1]
+    assert(pw.write("ping") == 4)
+    imut pev = sys.poll([pr], 100)
+    assert(len(pev) == 1 and pev[0].readable == true)
+    assert(pr.read(4) == Bytes("ping"))
+    pr.close(); pw.close()
+    assert(not pr.is_open)
+
+    sys.symlink(tmp_file, tmp_link)
+    assert(sys.lstat(tmp_link).is_link)
+    assert(sys.readlink(tmp_link) == tmp_file)
+    assert(len(sys.realpath(tmp_link)) > 0)
+    fs.remove_file(tmp_link)
+
+    sys.signal_trap(sys.SIGUSR1)
+    sys.kill(sys.pid(), sys.SIGUSR1)
+    assert(sys.signal_poll(sys.SIGUSR1) == 1)
+    assert(sys.signal_poll(sys.SIGUSR1) == 0)
+}
 fs.remove_file(tmp_file)
 
 // Anonymous mmap + unsafe ptr + cross-isolate share
@@ -325,12 +335,6 @@ assert(spawn(mmap_worker, amm).join() == uint32(0x12345678))
 assert(amm.get_u32(0) == uint32(0x12345678))
 unsafe { assert(amm.ptr().read_u32(0) == uint32(0x12345678)) }
 amm.close()
-
-// Signals
-sys.signal_trap(sys.SIGUSR1)
-sys.kill(sys.pid(), sys.SIGUSR1)
-assert(sys.signal_poll(sys.SIGUSR1) == 1)
-assert(sys.signal_poll(sys.SIGUSR1) == 0)
 print("5. sys ok")
 
 // === 6. sync plugin (multi-threaded shared memory across isolates) ===
