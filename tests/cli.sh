@@ -391,9 +391,12 @@ case "$(uname -s)" in
 esac
 mkdir -p "$TMP/embed"
 (
+    j=0
     for f in src/*.c src/plugins/*.c; do
         [ "$f" = src/main.c ] && continue
         "$PCC" -std=c99 $ECFLAGS -DLUBE_STATIC_PLUGINS -DLUBE_SILENT -c -o "$TMP/embed/$(basename "$f" .c).o" "$f" &
+        j=$((j + 1))
+        [ "$j" -ge 4 ] && { wait; j=0; }
     done
     wait
 ) >"$TMP/embed/build.log" 2>&1
