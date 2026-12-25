@@ -21,6 +21,7 @@
   <img src="https://img.shields.io/badge/Android-15803D?style=flat&logo=android&logoColor=white" alt="Android" />&nbsp;
   <img src="https://img.shields.io/badge/iOS-334155?style=flat&logo=ios&logoColor=white" alt="iOS" />&nbsp;
   <img src="https://img.shields.io/badge/Sanitizers-ASan%20%2B%20UBSan%20%2B%20TSan-047857?style=flat&labelColor=1E293B" alt="Sanitizers Clean" />&nbsp;
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-4338CA?style=flat&labelColor=1E293B" alt="MIT License" /></a>&nbsp;
   <a href="https://github.com/lubelang/lube-editors"><img src="https://img.shields.io/badge/VS%20Code-lube--editors-1D4ED8?style=flat&labelColor=1E293B&logo=visualstudiocode&logoColor=white" alt="VS Code Extension" /></a>
 </p>
 
@@ -216,3 +217,9 @@ Official VS Code support lives in **[lubelang/lube-editors](https://github.com/l
 - TextMate syntax highlighting for `.lube` files and Markdown ` ```lube ` blocks
 - Live diagnostics via `lube --check` as you type (never executes your code)
 - Hover docs, autocomplete, signature help, Go to Definition, outline, snippets, tasks, REPL, and `lube --debug` breakpoint integration for all 147 built-ins and all 17 plugins
+
+---
+
+## License
+
+Lube is open-source software licensed under the [MIT License](LICENSE).
