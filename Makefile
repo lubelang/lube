@@ -105,10 +105,10 @@ build/%.o: src/%.c src/lube.h src/lube_plugin.h src/lube_embed.h src/interp_ops.
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 build/rt:
-	mkdir -p build/rt
+	mkdir -p build/rt build/rt/plugins
 
 build:
-	mkdir -p build build/rt build/plugins
+	mkdir -p build build/rt build/rt/plugins build/plugins
 
 # A plugin: a shared library that needs nothing of lube's (lube_plugin.h).
 plugins/%$(PLUGIN_EXT): src/plugins/%.c src/lube_plugin.h | plugins
