@@ -28,6 +28,7 @@
 #endif
 #include "../lube_plugin.h"
 #include "../lube_gfx.h"
+#include "gfx_api.h"
 
 #include <errno.h>
 #include <math.h>
@@ -532,6 +533,26 @@ static Canvas *canvas_of(LubeValue v) {
     WinObj *o = (WinObj *)lube->foreign(v, WindowType);
     return o ? &o->w->c : NULL;
 }
+
+static int gfx_get_canvas(LubeValue v, uint32_t **px_out, int *w_out, int *h_out) {
+    Canvas *c = canvas_of(v);
+    if (!c) return 0;
+    *px_out = c->px;
+    *w_out = c->w;
+    *h_out = c->h;
+    return 1;
+}
+
+static int gfx_get_image(LubeValue v, const uint32_t **px_out, int *w_out, int *h_out) {
+    const Canvas *c = (const Canvas *)lube->foreign(v, ImageType);
+    if (!c) return 0;
+    *px_out = c->px;
+    *w_out = c->w;
+    *h_out = c->h;
+    return 1;
+}
+
+static const LubeGfxAPI GFX_EXPORTS = {gfx_get_canvas, gfx_get_image};
 
 static Win *window_of(LubeValue v) { return ((WinObj *)lube->foreign(v, WindowType))->w; }
 
@@ -1286,5 +1307,6 @@ LUBE_PLUGIN(gfx) {
     api->method(WindowType, "show_cursor", m_show_cursor, 2, 2);
     api->method(WindowType, "pads", m_pads, 1, 1);
     api->method(WindowType, "pad", m_pad, 2, 2);
+    api->provide(plugin, &GFX_EXPORTS);
     return LUBE_PLUGIN_API;
 }

@@ -12,7 +12,7 @@ CFLAGS  += -std=c99 -Wall -Wextra -Wno-unused-parameter -pedantic
 LDLIBS  += -lm -lpthread
 UNAME   := $(shell uname -s 2>/dev/null)
 EXE     :=
-PLUGINS := fs net audio gfx array math cmath random statistics nn learn llm web mem ffi sys sync
+PLUGINS := fs net audio gfx gfx3d array math cmath random statistics nn learn llm web mem ffi sys sync
 
 # Give the interpreter a 64 MB stack on macOS and Windows so deep recursion
 # works. (On Linux the main thread's stack is set by `ulimit -s`, usually
@@ -102,7 +102,8 @@ build:
 plugins/%$(PLUGIN_EXT): src/plugins/%.c src/lube_plugin.h | plugins
 	$(CC) $(CFLAGS) $(PLUGIN_FLAGS) -o $@ $< -lm $(PLUGIN_LIBS_$*)
 
-plugins/gfx$(PLUGIN_EXT): $(wildcard src/plugins/gfx/*.c) src/lube_gfx.h  # (its parts)
+plugins/gfx$(PLUGIN_EXT): $(wildcard src/plugins/gfx/*.c) src/lube_gfx.h src/plugins/gfx_api.h  # (its parts)
+plugins/gfx3d$(PLUGIN_EXT): src/plugins/gfx_api.h
 plugins/array$(PLUGIN_EXT): $(wildcard src/plugins/array/*.c) src/plugins/array.h src/plugins/vecmath.h
 plugins/nn$(PLUGIN_EXT): $(wildcard src/plugins/nn/*.c) src/plugins/array.h src/plugins/vecmath.h
 plugins/learn$(PLUGIN_EXT): $(wildcard src/plugins/learn/*.c) src/plugins/array.h

@@ -1,0 +1,651 @@
+// Comprehensive test suite for built-in 3D rendering plugin (gfx3d)
+import gfx
+import gfx3d
+import fs
+import sys
+import math
+
+fn approx(a, b, eps = 1e-5) {
+    return abs(a - b) <= eps
+}
+
+fn must_fail(f, substr) {
+    mut threw = false
+    try {
+        f()
+    } catch e {
+        threw = true
+        if !contains(str(e), substr) {
+            print("UNEXPECTED ERROR:", e, "expected:", substr)
+            assert(false)
+        }
+    }
+    assert(threw)
+}
+
+// ======================================================================
+// 1. Vec3
+// ======================================================================
+imut v0 = gfx3d.Vec3()
+assert(v0.x == 0 and v0.y == 0 and v0.z == 0)
+imut v_splat = gfx3d.Vec3(5)
+assert(v_splat == gfx3d.vec3(5, 5, 5))
+imut v_from_list = gfx3d.Vec3([1, 2, 3])
+imut v_copy = gfx3d.Vec3(v_from_list)
+assert(v_from_list == v_copy)
+assert(contains(str(v_from_list), "Vec3(1, 2, 3)"))
+assert(len(v_from_list) == 3)
+assert(v_from_list[0] == 1 and v_from_list[1] == 2 and v_from_list[2] == 3)
+mut sum_comp = 0
+for c in v_from_list { sum_comp += c }
+assert(sum_comp == 6)
+
+imut va = gfx3d.Vec3(1, 2, 3)
+imut vb = gfx3d.Vec3(4, -5, 6)
+assert(va + vb == gfx3d.Vec3(5, -3, 9))
+assert(va + [4, -5, 6] == gfx3d.Vec3(5, -3, 9))
+assert(vb - va == gfx3d.Vec3(3, -7, 3))
+assert(-va == gfx3d.Vec3(-1, -2, -3))
+assert(va * 2 == gfx3d.Vec3(2, 4, 6))
+assert(3 * va == gfx3d.Vec3(3, 6, 9))
+assert(va * vb == gfx3d.Vec3(4, -10, 18))
+assert((va * 2) / 2 == va)
+assert(va != vb)
+assert(!(va != gfx3d.Vec3(1, 2, 3)))
+assert(!(va == "not a vec"))
+assert(va != "not a vec")
+assert(va.dot(vb) == 12)
+assert(gfx3d.Vec3(1, 0, 0).cross([0, 1, 0]) == gfx3d.Vec3(0, 0, 1))
+assert(gfx3d.Vec3(3, 4, 0).length() == 5)
+assert(gfx3d.Vec3(3, 4, 0).length_sq() == 25)
+assert(gfx3d.Vec3(0, 0, 0).normalize() == gfx3d.Vec3(0, 0, 0))
+imut vn = gfx3d.Vec3(0, 3, 4).normalize()
+assert(approx(vn.length(), 1.0))
+assert(gfx3d.Vec3(1, 2, 3).distance([4, 6, 3]) == 5)
+assert(gfx3d.Vec3(0, 0, 0).lerp([10, 20, 30], 0.25) == gfx3d.Vec3(2.5, 5, 7.5))
+assert(gfx3d.Vec3(1, -1, 0).reflect([0, 1, 0]) == gfx3d.Vec3(1, 1, 0))
+assert(va.to_list() == [1, 2, 3])
+
+must_fail(fn() { gfx3d.Vec3(1, 2) }, "0, 1, or 3")
+must_fail(fn() { gfx3d.Vec3("bad") }, "Vec3")
+must_fail(fn() { gfx3d.Vec3(["a", 2, 3]) }, "Number")
+must_fail(fn() { gfx3d.Vec3([1, "b", 3]) }, "Number")
+must_fail(fn() { gfx3d.Vec3([1, 2, "c"]) }, "Number")
+must_fail(fn() { gfx3d.Vec3("a", 2, 3) }, "Number")
+must_fail(fn() { gfx3d.Vec3(1, "b", 3) }, "Number")
+must_fail(fn() { gfx3d.Vec3(1, 2, "c") }, "Number")
+must_fail(fn() { imut _ = va["x"] }, "Vec3 index")
+must_fail(fn() { imut _ = va[0, 1] }, "Vec3 index")
+must_fail(fn() { imut _ = va[-1] }, "out of range")
+must_fail(fn() { imut _ = va[3] }, "out of range")
+must_fail(fn() { imut _ = va + "bad" }, "Vec3")
+must_fail(fn() { imut _ = "bad" + va }, "Vec3")
+must_fail(fn() { imut _ = va - "bad" }, "Vec3")
+must_fail(fn() { imut _ = "bad" - va }, "Vec3")
+must_fail(fn() { imut _ = va * "bad" }, "Number or Vec3")
+must_fail(fn() { imut _ = "bad" * va }, "Number or Vec3")
+must_fail(fn() { imut _ = va / 0 }, "division by zero")
+must_fail(fn() { imut _ = va / "bad" }, "Vec3 / Number")
+must_fail(fn() { imut _ = 2 / va }, "Vec3 / Number")
+must_fail(fn() { va.dot("bad") }, "Vec3")
+must_fail(fn() { va.cross("bad") }, "Vec3")
+must_fail(fn() { va.distance("bad") }, "Vec3")
+must_fail(fn() { va.lerp("bad", 0.5) }, "Vec3")
+must_fail(fn() { va.lerp(vb, "bad") }, "Number")
+must_fail(fn() { va.reflect("bad") }, "Vec3")
+print("1. vec3 ok")
+
+// ======================================================================
+// 2. Mat4 & Transform Builders
+// ======================================================================
+imut id = gfx3d.Mat4()
+assert(id == gfx3d.identity() and id == gfx3d.mat4() and id == gfx3d.Mat4(id))
+assert(contains(str(id), "Mat4("))
+imut custom_m = gfx3d.Mat4([
+    1, 2, 3, 4,
+    5, 6, 7, 8,
+    9, 10, 11, 12,
+    13, 14, 15, 16
+])
+assert(custom_m[0, 3] == 4 and custom_m.at(2, 1) == 10)
+assert(custom_m.to_list()[3] == 4 and custom_m.transpose()[3, 0] == 4)
+assert(id != custom_m and !(id != gfx3d.identity()))
+assert(!(id == "bad") and (id != "bad"))
+
+imut mt = gfx3d.translate(3, 4, 5)
+assert(mt == gfx3d.translate([3, 4, 5]))
+assert(mt * gfx3d.Vec3(1, 2, 3) == gfx3d.Vec3(4, 6, 8))
+assert(mt.transform_dir([1, 2, 3]) == gfx3d.Vec3(1, 2, 3))
+
+imut ms = gfx3d.scale(2)
+assert(ms == gfx3d.scale(2, 2, 2) and ms == gfx3d.scale([2, 2, 2]))
+assert(ms.transform_point([3, 4, 5]) == gfx3d.Vec3(6, 8, 10))
+
+imut rx = gfx3d.rotate_x(math.pi / 2)
+assert(approx((rx * gfx3d.Vec3(0, 1, 0)).z, 1.0))
+imut ry = gfx3d.rotate_y(math.pi / 2)
+assert(approx((ry * gfx3d.Vec3(0, 0, 1)).x, 1.0))
+imut rz = gfx3d.rotate_z(math.pi / 2)
+assert(approx((rz * gfx3d.Vec3(1, 0, 0)).y, 1.0))
+imut raxis = gfx3d.rotate_axis([0, 2, 0], math.pi / 2)
+assert(approx((raxis * gfx3d.Vec3(0, 0, 1)).x, 1.0))
+
+imut m_trs1 = gfx3d.trs([1, 2, 3], [0.1, 0.2, 0.3], 2.0)
+imut m_trs2 = gfx3d.trs([1, 2, 3], [0.1, 0.2, 0.3], [2.0, 2.0, 2.0])
+assert(m_trs1 == m_trs2)
+imut m_inv = m_trs1.inverse()
+imut prod = m_trs1 * m_inv
+assert(approx(prod[0, 0], 1.0) and approx(prod[1, 1], 1.0) and approx(prod[2, 2], 1.0) and approx(prod[0, 3], 0.0))
+
+// look_at normal + degenerate branches (eye==target, f parallel to Y-up, f parallel to X-up)
+imut la1 = gfx3d.look_at([0, 0, 5], [0, 0, 0])
+imut la2 = gfx3d.look_at([0, 0, 5], [0, 0, 0], [0, 1, 0])
+assert(la1 == la2)
+imut la_same = gfx3d.look_at([1, 1, 1], [1, 1, 1])
+assert(approx(la_same[2, 2], 1.0))
+imut la_yup = gfx3d.look_at([0, 5, 0], [0, 0, 0], [0, 1, 0])
+assert(approx(la_yup.inverse()[1, 3], 5.0))
+imut la_xup = gfx3d.look_at([5, 0, 0], [0, 0, 0], [1, 0, 0])
+assert(approx(la_xup.inverse()[0, 3], 5.0))
+
+// perspective & ortho + perspective divide (w != 1) in transform_point
+imut mp = gfx3d.perspective(math.pi / 3, 1.5, 0.1, 100.0)
+imut p_ndc = mp.transform_point([0, 0, -0.1])
+assert(approx(p_ndc.z, -1.0))
+imut mo = gfx3d.ortho(-2, 2, -1, 1, 0.1, 10.0)
+assert(approx((mo * gfx3d.Vec3(2, 1, -0.1)).x, 1.0))
+
+must_fail(fn() { gfx3d.Mat4("bad") }, "16 Numbers")
+must_fail(fn() { gfx3d.Mat4([1, 2]) }, "16 Numbers")
+must_fail(fn() { gfx3d.Mat4([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,"x"]) }, "Number")
+must_fail(fn() { gfx3d.translate(1, 2) }, "1 (Vec3) or 3")
+must_fail(fn() { gfx3d.translate("bad") }, "Vec3")
+must_fail(fn() { gfx3d.translate("a", 2, 3) }, "Number")
+must_fail(fn() { gfx3d.translate(1, "b", 3) }, "Number")
+must_fail(fn() { gfx3d.translate(1, 2, "c") }, "Number")
+must_fail(fn() { gfx3d.scale(1, 2) }, "1 (Number or Vec3) or 3")
+must_fail(fn() { gfx3d.scale("bad") }, "Vec3")
+must_fail(fn() { gfx3d.scale("a", 2, 3) }, "Number")
+must_fail(fn() { gfx3d.scale(1, "b", 3) }, "Number")
+must_fail(fn() { gfx3d.scale(1, 2, "c") }, "Number")
+must_fail(fn() { gfx3d.rotate_x("bad") }, "Number")
+must_fail(fn() { gfx3d.rotate_y("bad") }, "Number")
+must_fail(fn() { gfx3d.rotate_z("bad") }, "Number")
+must_fail(fn() { gfx3d.rotate_axis("bad", 1) }, "Vec3")
+must_fail(fn() { gfx3d.rotate_axis([1, 0, 0], "bad") }, "Number")
+must_fail(fn() { gfx3d.rotate_axis([0, 0, 0], 1) }, "non-zero")
+must_fail(fn() { gfx3d.trs("bad", [0,0,0], 1) }, "Vec3")
+must_fail(fn() { gfx3d.trs([0,0,0], "bad", 1) }, "Vec3")
+must_fail(fn() { gfx3d.trs([0,0,0], [0,0,0], "bad") }, "Vec3")
+must_fail(fn() { gfx3d.look_at("bad", [0,0,0]) }, "Vec3")
+must_fail(fn() { gfx3d.look_at([0,0,1], "bad") }, "Vec3")
+must_fail(fn() { gfx3d.look_at([0,0,1], [0,0,0], "bad") }, "Vec3")
+must_fail(fn() { gfx3d.perspective("bad", 1, 0.1, 10) }, "Number")
+must_fail(fn() { gfx3d.perspective(1, "bad", 0.1, 10) }, "Number")
+must_fail(fn() { gfx3d.perspective(1, 1, "bad", 10) }, "Number")
+must_fail(fn() { gfx3d.perspective(1, 1, 0.1, "bad") }, "Number")
+must_fail(fn() { gfx3d.perspective(0, 1, 0.1, 10) }, "fov")
+must_fail(fn() { gfx3d.perspective(1, 0, 0.1, 10) }, "aspect")
+must_fail(fn() { gfx3d.perspective(1, 1, 0, 10) }, "near < far")
+must_fail(fn() { gfx3d.perspective(1, 1, 10, 5) }, "near < far")
+must_fail(fn() { gfx3d.ortho("a", 1, -1, 1, 0.1, 10) }, "Number")
+must_fail(fn() { gfx3d.ortho(-1, "a", -1, 1, 0.1, 10) }, "Number")
+must_fail(fn() { gfx3d.ortho(-1, 1, "a", 1, 0.1, 10) }, "Number")
+must_fail(fn() { gfx3d.ortho(-1, 1, -1, "a", 0.1, 10) }, "Number")
+must_fail(fn() { gfx3d.ortho(-1, 1, -1, 1, "a", 10) }, "Number")
+must_fail(fn() { gfx3d.ortho(-1, 1, -1, 1, 0.1, "a") }, "Number")
+must_fail(fn() { gfx3d.ortho(1, 1, -1, 1, 0.1, 10) }, "left!=right")
+must_fail(fn() { imut _ = id * "bad" }, "Mat4 *")
+must_fail(fn() { imut _ = "bad" * id }, "Mat4 *")
+must_fail(fn() { imut _ = id[0] }, "[row, col]")
+must_fail(fn() { imut _ = id["a", 0] }, "Number")
+must_fail(fn() { imut _ = id[0, "b"] }, "Number")
+must_fail(fn() { imut _ = id[4, 0] }, "0..3")
+must_fail(fn() { gfx3d.Mat4([0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0]).inverse() }, "singular")
+must_fail(fn() { id.transform_point("bad") }, "Vec3")
+must_fail(fn() { id.transform_dir("bad") }, "Vec3")
+print("2. mat4 ok")
+
+// ======================================================================
+// 3. Camera
+// ======================================================================
+mut cam = gfx3d.Camera()
+assert(!cam.ortho and cam.pos == gfx3d.Vec3(0, 0, 3) and cam.target == gfx3d.Vec3(0, 0, 0))
+assert(cam.up == gfx3d.Vec3(0, 1, 0) and approx(cam.fov, math.pi / 3) and cam.near == 0.1 and cam.far == 100 and cam.size == 2)
+assert(contains(str(cam), "perspective"))
+
+mut ocam = gfx3d.camera({ortho: true, size: 5, near: -20, far: 20, pos: [0, 0, 4], target: [0, 0, 0], up: [0, 1, 0], fov: 1.0})
+assert(ocam.ortho and ocam.size == 5 and ocam.near == -20 and ocam.far == 20)
+assert(contains(str(ocam), "ortho"))
+assert(ocam.proj_matrix(2.0)[0, 0] > 0)
+
+cam.look_at([0, 2, 5], [0, 0, 0], [0, 1, 0])
+cam.look_at([0, 0, 4], [0, 0, 0])
+cam.set_pos([0, 0, 5]).set_target([0, 0, 0])
+assert(cam.pos == gfx3d.Vec3(0, 0, 5) and cam.forward() == gfx3d.Vec3(0, 0, -1) and cam.right() == gfx3d.Vec3(1, 0, 0))
+
+// degenerate forward/right branches on Camera
+mut dcam = gfx3d.Camera({pos: [1, 1, 1], target: [1, 1, 1]})
+assert(dcam.forward() == gfx3d.Vec3(0, 0, -1))
+dcam.rotate_fps(0.1, 0.1)
+dcam.look_at([0, 5, 0], [0, 0, 0], [0, 1, 0])
+assert(approx(dcam.right().length(), 1.0))
+dcam.look_at([5, 0, 0], [0, 0, 0], [1, 0, 0])
+assert(approx(dcam.right().length(), 1.0))
+
+cam.set_ortho(3.0, -50.0, 50.0)
+assert(cam.ortho and cam.size == 3.0)
+cam.set_ortho(4.0)
+cam.set_perspective(1.0, 0.2, 80.0)
+cam.set_perspective(math.pi / 3)
+assert(!cam.ortho and cam.near == 0.1 and cam.far == 100.0)
+
+cam.orbit(0.0, 10.0, 5.0, [0, 0, 0])
+cam.orbit(0.0, -10.0, 5.0)
+cam.orbit(0.0, 0.0, 5.0, [0, 0, 0])
+assert(approx(cam.pos.z, 5.0))
+
+cam.move_fps(1.0, 0.0)
+assert(approx(cam.pos.z, 4.0))
+cam.move_fps(-1.0, 0.5, 0.25)
+cam.rotate_fps(0.2, 10.0)
+cam.rotate_fps(-0.2, -20.0)
+assert(cam.view_matrix()[3, 3] == 1)
+assert(cam.proj_matrix(1.0)[3, 2] == -1)
+
+cam.look_at([0, 0, 5], [0, 0, 0], [0, 1, 0])
+imut pr = cam.project([0.5, -0.25, 0.0], 200, 100)
+assert(pr.visible)
+imut unp = cam.unproject(pr.x, pr.y, pr.depth, 200, 100)
+assert(approx(unp.x, 0.5, 1e-4) and approx(unp.y, -0.25, 1e-4) and approx(unp.z, 0.0, 1e-4))
+imut behind = cam.project([0, 0, 10], 200, 100)
+assert(!behind.visible)
+
+must_fail(fn() { gfx3d.Camera("bad") }, "Object")
+must_fail(fn() { gfx3d.Camera({pos: "bad"}) }, "Vec3")
+must_fail(fn() { gfx3d.Camera({target: "bad"}) }, "Vec3")
+must_fail(fn() { gfx3d.Camera({up: "bad"}) }, "Vec3")
+must_fail(fn() { gfx3d.Camera({ortho: 1}) }, "Bool")
+must_fail(fn() { gfx3d.Camera({fov: "bad"}) }, "Number")
+must_fail(fn() { gfx3d.Camera({fov: 0}) }, "fov")
+must_fail(fn() { gfx3d.Camera({near: "bad"}) }, "Number")
+must_fail(fn() { gfx3d.Camera({far: "bad"}) }, "Number")
+must_fail(fn() { gfx3d.Camera({size: "bad"}) }, "Number")
+must_fail(fn() { gfx3d.Camera({size: 0}) }, "size")
+must_fail(fn() { gfx3d.Camera({near: -1}) }, "near must be > 0")
+must_fail(fn() { gfx3d.Camera({near: 10, far: 5}) }, "far must be > near")
+must_fail(fn() { cam.look_at("bad", [0,0,0]) }, "Vec3")
+must_fail(fn() { cam.look_at([0,0,1], "bad") }, "Vec3")
+must_fail(fn() { cam.look_at([0,0,1], [0,0,0], "bad") }, "Vec3")
+must_fail(fn() { cam.set_pos("bad") }, "Vec3")
+must_fail(fn() { cam.set_target("bad") }, "Vec3")
+must_fail(fn() { cam.set_perspective("bad") }, "Number")
+must_fail(fn() { cam.set_perspective(1, "bad") }, "Number")
+must_fail(fn() { cam.set_perspective(1, 0.1, "bad") }, "Number")
+must_fail(fn() { cam.set_perspective(0) }, "fov")
+must_fail(fn() { cam.set_perspective(1, 0, 10) }, "0 < near < far")
+must_fail(fn() { cam.set_ortho("bad") }, "Number")
+must_fail(fn() { cam.set_ortho(1, "bad") }, "Number")
+must_fail(fn() { cam.set_ortho(1, -1, "bad") }, "Number")
+must_fail(fn() { cam.set_ortho(0) }, "size > 0")
+must_fail(fn() { cam.orbit("bad", 0, 5) }, "Number")
+must_fail(fn() { cam.orbit(0, "bad", 5) }, "Number")
+must_fail(fn() { cam.orbit(0, 0, "bad") }, "Number")
+must_fail(fn() { cam.orbit(0, 0, 0) }, "distance must be > 0")
+must_fail(fn() { cam.orbit(0, 0, 5, "bad") }, "Vec3")
+must_fail(fn() { cam.move_fps("bad", 0) }, "Number")
+must_fail(fn() { cam.move_fps(0, "bad") }, "Number")
+must_fail(fn() { cam.move_fps(0, 0, "bad") }, "Number")
+must_fail(fn() { cam.rotate_fps("bad", 0) }, "Number")
+must_fail(fn() { cam.rotate_fps(0, "bad") }, "Number")
+must_fail(fn() { cam.proj_matrix("bad") }, "Number")
+must_fail(fn() { cam.proj_matrix(0) }, "aspect must be > 0")
+must_fail(fn() { cam.project("bad", 10, 10) }, "Vec3")
+must_fail(fn() { cam.project([0,0,0], "bad", 10) }, "Number")
+must_fail(fn() { cam.project([0,0,0], 10, "bad") }, "Number")
+must_fail(fn() { cam.project([0,0,0], 0, 10) }, "width and height")
+must_fail(fn() { cam.unproject("bad", 0, 0, 10, 10) }, "Number")
+must_fail(fn() { cam.unproject(0, "bad", 0, 10, 10) }, "Number")
+must_fail(fn() { cam.unproject(0, 0, "bad", 10, 10) }, "Number")
+must_fail(fn() { cam.unproject(0, 0, 0, "bad", 10) }, "Number")
+must_fail(fn() { cam.unproject(0, 0, 0, 10, "bad") }, "Number")
+must_fail(fn() { cam.unproject(0, 0, 0, 0, 10) }, "width and height")
+print("3. camera ok")
+
+// ======================================================================
+// 4. Mesh, Primitives, and Wavefront OBJ
+// ======================================================================
+imut cb = gfx3d.cube(2.0)
+assert(cb.vertex_count == 24 and cb.triangle_count == 12)
+assert(contains(str(cb), "Mesh(24 vertices, 12 triangles)"))
+imut bnd = cb.bounds()
+assert(bnd.min == gfx3d.Vec3(-1, -1, -1) and bnd.max == gfx3d.Vec3(1, 1, 1) and bnd.size == gfx3d.Vec3(2, 2, 2))
+
+imut pl = gfx3d.plane(4.0, 2.0, 2, 2)
+assert(pl.vertex_count == 9 and pl.triangle_count == 8)
+imut sph = gfx3d.sphere(1.0, 8, 6)
+assert(sph.triangle_count == 96)
+imut cyl1 = gfx3d.cylinder(0.5, 2.0, 8, true)
+imut cyl2 = gfx3d.cylinder(0.5, 2.0, 8, false)
+assert(cyl1.triangle_count == 32 and cyl2.triangle_count == 16)
+
+// Custom Mesh formats (3, 5, 6, 8, 9-element lists + Object vertices; omitted, flat, and nested indices)
+imut m_auto = gfx3d.Mesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]])
+assert(m_auto.triangle_count == 1)
+imut m_uv = gfx3d.mesh([[0, 0, 0, 0, 0], [1, 0, 0, 1, 0], [0, 1, 0, 0, 1]], [0, 1, 2])
+assert(m_uv.vertex_count == 3)
+imut m_full = gfx3d.Mesh([
+    [0, 0, 0, 0, 0, 1],
+    [1, 0, 0, 0, 0, 1, 1, 0],
+    [0, 1, 0, 0, 0, 1, 0, 1, gfx.rgb(255, 0, 0)],
+    {pos: [1, 1, 0], normal: [0, 0, 1], uv: [1, 1], color: gfx.rgba(0, 255, 0, 255)}
+], [[0, 1, 2], [1, 3, 2]])
+assert(m_full.triangle_count == 2)
+m_full.compute_normals()
+
+imut m_xf = m_auto.transform(gfx3d.translate(10, 0, 0))
+assert(m_xf.bounds().min.x == 10)
+// Singular transform exercises normal_matrix_of fallback
+imut m_sing = m_auto.transform(gfx3d.scale(0, 1, 1))
+assert(m_sing.bounds().max.x == 0)
+imut m_merged = m_auto.merge(m_xf)
+assert(m_merged.vertex_count == 6 and m_merged.triangle_count == 2)
+
+// Wavefront OBJ parser (all face formats, negative indices, comments, >4KB file load_obj)
+imut obj_src = "
+# comment line
+o TestMesh
+v -1 -1 0
+v  1 -1 0
+v  1  1 0
+v -1  1 0
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
+vn 0 0 1
+f 1 2 3 # plain pos-only face (auto-normal)
+f 1/1 2/2 3/3
+f 1//1 2//1 3//1
+f 1/1/1 2/2/1 3/3/1 4/4/1
+f -4/-4/-1 -3/-3/-1 -2/-2/-1
+"
+imut om1 = gfx3d.parse_obj(obj_src)
+imut om2 = gfx3d.parse_obj(obj_src, false)
+assert(om1.triangle_count == 6 and om2.triangle_count == 6)
+
+imut tmp_dir = sys.platform() == "windows" and sys.env("TEMP", ".") or "/tmp"
+imut tmp_obj = "{tmp_dir}/lube_gfx3d_test_{sys.pid()}.obj"
+mut big_obj = "# padded OBJ > 4KB to test chunked fread realloc\n"
+for i in 0..120 {
+    big_obj += "# padding comment line 0123456789abcdefghijklmnopqrstuvwxyz\n"
+}
+big_obj += obj_src
+write_file(tmp_obj, big_obj)
+imut loaded_m = gfx3d.load_obj(tmp_obj, true)
+assert(loaded_m.triangle_count == 6)
+fs.remove_file(tmp_obj)
+
+must_fail(fn() { gfx3d.Mesh("bad") }, "List")
+must_fail(fn() { gfx3d.Mesh([[0,0,0], [1,0,0]]) }, "at least 3")
+must_fail(fn() { gfx3d.Mesh([[0,0,0,1], [1,0,0,1], [0,1,0,1]]) }, "3 (pos), 5")
+must_fail(fn() { gfx3d.Mesh([["a",0,0], [1,0,0], [0,1,0]]) }, "Number")
+must_fail(fn() { gfx3d.Mesh([[0,0,0,0,0,1,0,0,"bad"], [1,0,0], [0,1,0]]) }, "color")
+must_fail(fn() { gfx3d.Mesh([{}, [1,0,0], [0,1,0]]) }, "pos")
+must_fail(fn() { gfx3d.Mesh([{pos: "bad"}, [1,0,0], [0,1,0]]) }, "Vec3")
+must_fail(fn() { gfx3d.Mesh([{pos: [0,0,0], normal: "bad"}, [1,0,0], [0,1,0]]) }, "Vec3")
+must_fail(fn() { gfx3d.Mesh([{pos: [0,0,0], uv: [1]}, [1,0,0], [0,1,0]]) }, "[u, v]")
+must_fail(fn() { gfx3d.Mesh([{pos: [0,0,0], uv: ["a", 0]}, [1,0,0], [0,1,0]]) }, "Number")
+must_fail(fn() { gfx3d.Mesh([{pos: [0,0,0], uv: [0, "b"]}, [1,0,0], [0,1,0]]) }, "Number")
+must_fail(fn() { gfx3d.Mesh([{pos: [0,0,0], color: "bad"}, [1,0,0], [0,1,0]]) }, "color")
+must_fail(fn() { gfx3d.Mesh([123, [1,0,0], [0,1,0]]) }, "List or Object")
+must_fail(fn() { gfx3d.Mesh([[0,0,0], [1,0,0], [0,1,0], [1,1,0]]) }, "multiple of 3")
+must_fail(fn() { gfx3d.Mesh([[0,0,0], [1,0,0], [0,1,0]], []) }, "non-empty List")
+must_fail(fn() { gfx3d.Mesh([[0,0,0], [1,0,0], [0,1,0]], [[0, 1]]) }, "3-element List")
+must_fail(fn() { gfx3d.Mesh([[0,0,0], [1,0,0], [0,1,0]], [[0, 1, 9]]) }, "out of range")
+must_fail(fn() { gfx3d.Mesh([[0,0,0], [1,0,0], [0,1,0]], [0, 1]) }, "multiple of 3")
+must_fail(fn() { gfx3d.Mesh([[0,0,0], [1,0,0], [0,1,0]], [0, 1, "bad"]) }, "Number")
+must_fail(fn() { gfx3d.Mesh([[0,0,0], [1,0,0], [0,1,0]], [0, 1, 5]) }, "out of range")
+must_fail(fn() { gfx3d.cube("bad") }, "Number")
+must_fail(fn() { gfx3d.cube(0) }, "size must be > 0")
+must_fail(fn() { gfx3d.plane("bad") }, "Number")
+must_fail(fn() { gfx3d.plane(1, "bad") }, "Number")
+must_fail(fn() { gfx3d.plane(1, 1, "bad") }, "Number")
+must_fail(fn() { gfx3d.plane(1, 1, 1, "bad") }, "Number")
+must_fail(fn() { gfx3d.plane(0, 1, 1, 1) }, "subdivisions")
+must_fail(fn() { gfx3d.sphere("bad") }, "Number")
+must_fail(fn() { gfx3d.sphere(1, "bad") }, "Number")
+must_fail(fn() { gfx3d.sphere(1, 8, "bad") }, "Number")
+must_fail(fn() { gfx3d.sphere(1, 2, 2) }, "segments in 3..1024")
+must_fail(fn() { gfx3d.cylinder("bad") }, "Number")
+must_fail(fn() { gfx3d.cylinder(1, "bad") }, "Number")
+must_fail(fn() { gfx3d.cylinder(1, 1, "bad") }, "Number")
+must_fail(fn() { gfx3d.cylinder(1, 1, 8, "bad") }, "Bool")
+must_fail(fn() { gfx3d.cylinder(0, 1, 8) }, "radius > 0")
+must_fail(fn() { m_auto.transform("bad") }, "Mat4")
+must_fail(fn() { m_auto.merge("bad") }, "Mesh")
+must_fail(fn() { gfx3d.parse_obj(123) }, "str")
+must_fail(fn() { gfx3d.parse_obj("v 0 0 0", 123) }, "Bool")
+must_fail(fn() { gfx3d.parse_obj("v 1 2\n") }, "invalid OBJ vertex")
+must_fail(fn() { gfx3d.parse_obj("vt 1\n") }, "invalid OBJ texcoord")
+must_fail(fn() { gfx3d.parse_obj("vn 1 2\n") }, "invalid OBJ normal")
+must_fail(fn() { gfx3d.parse_obj("v 0 0 0\nf 9 1 1\n") }, "vertex index out of range")
+must_fail(fn() { gfx3d.parse_obj("v 0 0 0\nf 1/5 1/5 1/5\n") }, "texcoord index out of range")
+must_fail(fn() { gfx3d.parse_obj("v 0 0 0\nf 1//5 1//5 1//5\n") }, "normal index out of range")
+must_fail(fn() { gfx3d.parse_obj("v 0 0 0\nf 1xyz 1 1\n") }, "malformed OBJ face")
+must_fail(fn() { gfx3d.parse_obj("v 0 0 0\nv 1 0 0\nf 1 2\n") }, "at least 3 vertices")
+must_fail(fn() { gfx3d.parse_obj("# only comments\n") }, "no faces")
+must_fail(fn() { gfx3d.load_obj(123) }, "str")
+must_fail(fn() { gfx3d.load_obj("x.obj", 123) }, "Bool")
+must_fail(fn() { gfx3d.load_obj("/nonexistent/path/for/lube_gfx3d.obj") }, "cannot open")
+print("4. mesh & obj ok")
+
+// ======================================================================
+// 5. Renderer: Z-buffer, Lighting, Textures, Clipping, Modes, Window
+// ======================================================================
+mut ren = gfx3d.Renderer(32, 32)
+assert(ren.width == 32 and ren.height == 32 and ren.light_count == 1)
+assert(contains(str(ren), "Renderer(32 x 32"))
+
+mut img = gfx.image(64, 64)
+ren.clear(img, gfx.rgb(0, 0, 0))
+assert(ren.width == 64 and ren.height == 64 and ren.depth_at(32, 32) == 1.0)
+ren.clear_depth()
+ren.clear_depth(64, 64)
+
+// Lighting & Fog setup
+ren.set_ambient(-0.5)
+ren.set_ambient(0.2)
+ren.set_ambient(-1, -1, -1)
+ren.set_ambient(0.15, 0.15, 0.15)
+ren.clear_lights()
+assert(ren.light_count == 0)
+ren.set_light([1, 2, 3], -1.0)
+ren.set_light([1, 2, 3], 0.9, gfx.rgb(255, 255, 255))
+ren.add_dir_light([-1, 0.5, 1], 0.3, gfx.rgb(200, 220, 255))
+// Point lights: one close (within range), one right on vertex (d==0), one out of range
+ren.add_point_light([0, 0, 2], -1.0)
+ren.add_point_light([0, 0, 0], 0.5, gfx.rgb(255, 200, 100), 5.0)
+ren.add_point_light([100, 100, 100], 1.0, gfx.rgb(255, 255, 255), 2.0)
+
+// Depth occlusion check: red quad at z=0, blue quad behind at z=-2, green quad in front at z=+1
+imut quad = gfx3d.Mesh([
+    [-1, -1, 0, 0, 0, 1, -0.5, -0.5],
+    [ 1, -1, 0, 0, 0, 1,  1.5, -0.5],
+    [ 1,  1, 0, 0, 0, 1,  1.5,  1.5],
+    [-1,  1, 0, 0, 0, 1, -0.5,  1.5]
+], [0, 1, 2, 0, 2, 3])
+
+imut rcam = gfx3d.Camera({pos: [0, 0, 4], target: [0, 0, 0]})
+ren.clear(img, gfx.rgb(0, 0, 0))
+imut red = gfx.rgb(255, 0, 0)
+imut blue = gfx.rgb(0, 0, 255)
+imut green = gfx.rgb(0, 255, 0)
+
+assert(ren.draw_mesh(img, quad, rcam, {mode: "unlit", color: red}) == 2)
+assert(img.pixel(32, 32) == red)
+imut d_mid = ren.depth_at(32, 32)
+assert(d_mid < 1.0)
+
+// Behind z=0 -> occluded by Z-buffer!
+ren.draw_mesh(img, quad, rcam, {mode: "unlit", color: blue, transform: gfx3d.translate(0, 0, -2)})
+assert(img.pixel(32, 32) == red and ren.depth_at(32, 32) == d_mid)
+
+// In front at z=+1 -> overwrites pixel & updates depth!
+ren.draw_mesh(img, quad, rcam, {mode: "unlit", color: green, transform: gfx3d.translate(0, 0, 1)})
+assert(img.pixel(32, 32) == green and ren.depth_at(32, 32) < d_mid)
+
+// Alpha blending (semi-transparent + alpha=0 transparent) & depth_test/depth_write toggles
+ren.draw_mesh(img, quad, rcam, {
+    mode: "unlit",
+    color: gfx.rgba(255, 0, 0, 128),
+    depth_test: false,
+    depth_write: false
+})
+assert(img.pixel(32, 32) != green and img.pixel(32, 32) != red)
+ren.draw_mesh(img, quad, rcam, {mode: "unlit", color: gfx.rgba(255, 255, 255, 0), depth_test: false})
+
+// Texture sampling: nearest & bilinear, repeat & clamp (UVs in [-0.5, 1.5] exercise negative & >1 wrap/clamp)
+mut tex = gfx.image(2, 2, gfx.rgb(255, 255, 255))
+tex.set_pixel(0, 0, red)
+tex.set_pixel(1, 0, green)
+tex.set_pixel(0, 1, blue)
+ren.clear(img, gfx.rgb(0, 0, 0))
+ren.draw_mesh(img, quad, rcam, {texture: tex, bilinear: false, wrap: "repeat", mode: "lit", specular: 0.4, shininess: 16})
+imut px_nearest = img.pixel(30, 30)
+ren.clear_depth()
+ren.draw_mesh(img, quad, rcam, {texture: tex, bilinear: true, wrap: "clamp", mode: "unlit", specular: 0.0})
+assert(img.pixel(30, 30) != px_nearest and img.pixel(30, 30) != gfx.rgb(0, 0, 0))
+
+// Flat, wireframe, culling ("back", "front", "none"), and fog (near, mid, far clamped)
+ren.set_fog(gfx.rgb(128, 128, 128), 1.0, 5.0)
+ren.clear(img, gfx.rgb(0, 0, 0))
+// Giant quad extending across near, far, left, right, bottom, top frustum planes simultaneously!
+imut giant = gfx3d.Mesh([
+    [-50, -50,  3.99, 0, 0, 1, 0, 0],
+    [ 50, -50,  3.99, 0, 0, 1, 1, 0],
+    [ 50,  50, -200,  0, 0, 1, 1, 1],
+    [-50,  50, -200,  0, 0, 1, 0, 1]
+], [0, 1, 2, 0, 2, 3])
+assert(ren.draw_mesh(img, giant, rcam, {mode: "lit", cull: "none"}) > 0)
+ren.clear_fog()
+
+// Back-facing triangle tested with cull "back" (0 drawn), "front" (drawn), "none" in "flat" mode (flips normal)
+imut back_tri = gfx3d.Mesh([[0, 0, 0], [0, 1, 0], [1, 0, 0]])
+assert(ren.draw_mesh(img, back_tri, rcam, {cull: "back"}) == 0)
+assert(ren.draw_mesh(img, back_tri, rcam, {cull: "front", mode: "flat", depth_test: false}) == 1)
+assert(ren.draw_mesh(img, back_tri, rcam, {cull: "none", mode: "flat", depth_test: false}) == 1)
+assert(ren.draw_mesh(img, m_auto, rcam, {cull: "front"}) == 0)
+
+// Degenerate collinear triangle + completely behind-camera triangle
+imut degen = gfx3d.Mesh([[0, 0, 0], [1, 1, 0], [2, 2, 0]])
+ren.draw_mesh(img, degen, rcam, {cull: "none"})
+assert(ren.draw_mesh(img, quad, rcam, {transform: gfx3d.translate(0, 0, 20)}) == 0)
+
+// Wireframe mode (cull back, front, none + straddling near plane)
+assert(ren.draw_mesh(img, cb, rcam, {mode: "wireframe", cull: "back", color: gfx.rgb(255, 255, 0)}) > 0)
+assert(ren.draw_mesh(img, cb, rcam, {mode: "wireframe", cull: "front", depth_test: false}) > 0)
+assert(ren.draw_mesh(img, giant, rcam, {mode: "wireframe", cull: "none"}) > 0)
+
+// 3D frustum-clipped line drawing (inside, straddling near/far, clipped out at corner, completely behind, single-point)
+assert(ren.draw_line_3d(img, rcam, [-0.5, -0.5, 0], [0.5, 0.5, 0], gfx.rgb(0, 255, 255), false))
+assert(ren.draw_line_3d(img, rcam, [0, 0, 10], [0, 0, -200], gfx.rgb(255, 0, 255), true))
+assert(ren.draw_line_3d(img, rcam, [0, 0, 0], [0, 0, 0], gfx.rgb(255, 255, 255)))
+assert(!ren.draw_line_3d(img, rcam, [0, 0, 10], [1, 1, 20], gfx.rgb(255, 255, 255)))
+assert(!ren.draw_line_3d(img, rcam, [-100, 50, 0], [50, -100, 0], gfx.rgb(255, 255, 255)))
+
+// Render directly onto a headless/live gfx.Window when LUBE_GFX=none or display available
+try {
+    mut win = gfx.window(32, 24, "3D Test")
+    ren.clear(win, gfx.rgb(5, 10, 20))
+    assert(ren.draw_mesh(win, cb, rcam) > 0)
+    win.close()
+} catch _ {
+    // Headless Linux without LUBE_GFX=none and without X11 display
+}
+
+// Fill remaining light slots to test MAX_LIGHTS cap
+mut ren_full = gfx3d.renderer()
+for i in 0..7 {
+    ren_full.add_dir_light([1, 1, 1])
+}
+must_fail(fn() { ren_full.add_dir_light([1, 1, 1]) }, "maximum")
+must_fail(fn() { ren_full.add_point_light([0, 0, 0]) }, "maximum")
+
+// Renderer error paths
+must_fail(fn() { gfx3d.Renderer(32) }, "0 or 2")
+must_fail(fn() { gfx3d.Renderer("bad", 32) }, "Number")
+must_fail(fn() { gfx3d.Renderer(32, "bad") }, "Number")
+must_fail(fn() { gfx3d.Renderer(0, 32) }, "1..16384")
+must_fail(fn() { ren.clear("bad") }, "gfx.Window or gfx.Image")
+must_fail(fn() { ren.clear(img, "bad") }, "color")
+must_fail(fn() { ren.clear_depth(32) }, "0 or 2")
+must_fail(fn() { ren.clear_depth("bad", 32) }, "Number")
+must_fail(fn() { ren.clear_depth(32, "bad") }, "Number")
+must_fail(fn() { ren.clear_depth(0, 32) }, "1..16384")
+must_fail(fn() { gfx3d.Renderer().depth_at(0, 0) }, "bounds")
+must_fail(fn() { ren.depth_at("bad", 0) }, "Number")
+must_fail(fn() { ren.depth_at(0, "bad") }, "Number")
+must_fail(fn() { ren.depth_at(-1, 0) }, "bounds")
+must_fail(fn() { ren.set_ambient(1, 2) }, "1 (intensity) or 3")
+must_fail(fn() { ren.set_ambient("bad") }, "Number")
+must_fail(fn() { ren.set_ambient("a", 0, 0) }, "Number")
+must_fail(fn() { ren.set_ambient(0, "b", 0) }, "Number")
+must_fail(fn() { ren.set_ambient(0, 0, "c") }, "Number")
+must_fail(fn() { ren.set_light("bad") }, "Vec3")
+must_fail(fn() { ren.set_light([1,0,0], "bad") }, "Number")
+must_fail(fn() { ren.set_light([1,0,0], 1, "bad") }, "color")
+must_fail(fn() { ren.set_light([0,0,0]) }, "non-zero")
+must_fail(fn() { ren.add_dir_light([0,0,0]) }, "non-zero")
+must_fail(fn() { ren.add_point_light("bad") }, "Vec3")
+must_fail(fn() { ren.add_point_light([0,0,0], "bad") }, "Number")
+must_fail(fn() { ren.add_point_light([0,0,0], 1, "bad") }, "color")
+must_fail(fn() { ren.add_point_light([0,0,0], 1, red, "bad") }, "Number")
+must_fail(fn() { ren.add_point_light([0,0,0], 1, red, 0) }, "range must be > 0")
+must_fail(fn() { ren.set_fog("bad", 1, 5) }, "color")
+must_fail(fn() { ren.set_fog(red, "bad", 5) }, "Number")
+must_fail(fn() { ren.set_fog(red, 1, "bad") }, "Number")
+must_fail(fn() { ren.set_fog(red, 5, 2) }, "0 <= near < far")
+must_fail(fn() { ren.draw_mesh("bad", cb, rcam) }, "gfx.Window or gfx.Image")
+must_fail(fn() { ren.draw_mesh(img, "bad", rcam) }, "Mesh")
+must_fail(fn() { ren.draw_mesh(img, cb, "bad") }, "Camera")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, "bad") }, "Object")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {transform: "bad"}) }, "Mat4")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {color: "bad"}) }, "color")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {texture: "bad"}) }, "gfx.Image")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {bilinear: 1}) }, "Bool")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {wrap: "bogus"}) }, "repeat")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {mode: 123}) }, "str")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {mode: "bogus"}) }, "mode must be")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {cull: 123}) }, "str")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {cull: "bogus"}) }, "cull must be")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {depth_test: 1}) }, "Bool")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {depth_write: 1}) }, "Bool")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {specular: "bad"}) }, "Number")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {shininess: "bad"}) }, "Number")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {shininess: 0}) }, "shininess must be > 0")
+must_fail(fn() { ren.draw_line_3d("bad", rcam, [0,0,0], [1,1,1], red) }, "gfx.Window or gfx.Image")
+must_fail(fn() { ren.draw_line_3d(img, "bad", [0,0,0], [1,1,1], red) }, "Camera")
+must_fail(fn() { ren.draw_line_3d(img, rcam, "bad", [1,1,1], red) }, "Vec3")
+must_fail(fn() { ren.draw_line_3d(img, rcam, [0,0,0], "bad", red) }, "Vec3")
+must_fail(fn() { ren.draw_line_3d(img, rcam, [0,0,0], [1,1,1], "bad") }, "color")
+must_fail(fn() { ren.draw_line_3d(img, rcam, [0,0,0], [1,1,1], red, 123) }, "Bool")
+print("5. renderer ok")
+
+// ======================================================================
+// 6. Parallel multi-isolate 3D rendering (TSan verification)
+// ======================================================================
+fn render_worker(angle) {
+    mut local_img = gfx.image(24, 24)
+    mut local_ren = gfx3d.Renderer()
+    local_ren.clear(local_img, gfx.rgb(0, 0, 0))
+    imut local_cam = gfx3d.Camera({pos: [0, 1.5, 3.5]})
+    imut n = local_ren.draw_mesh(local_img, gfx3d.cube(1.2), local_cam, {
+        transform: gfx3d.rotate_y(angle)
+    })
+    return n > 0
+}
+imut t1 = spawn(render_worker, 0.4)
+imut t2 = spawn(render_worker, 1.1)
+assert(t1.join() and t2.join())
+print("6. parallel isolates ok")

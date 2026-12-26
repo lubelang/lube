@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Memory-No%20GC-047857?style=for-the-badge&labelColor=1E293B" alt="No GC" />&nbsp;
   <img src="https://img.shields.io/badge/Native-~1.05x%20Rust-B45309?style=for-the-badge&labelColor=1E293B" alt="~1.05x Rust" />&nbsp;
   <img src="https://img.shields.io/badge/Systems-unsafe%20%2B%20FFI-B91C1C?style=for-the-badge&labelColor=1E293B" alt="Systems + FFI" />&nbsp;
-  <img src="https://img.shields.io/badge/Plugins-17%20Built--in-6D28D9?style=for-the-badge&labelColor=1E293B" alt="17 Built-in Plugins" />
+  <img src="https://img.shields.io/badge/Plugins-18%20Built--in-6D28D9?style=for-the-badge&labelColor=1E293B" alt="18 Built-in Plugins" />
 </p>
 
 <p>
@@ -45,7 +45,7 @@ Every value has **deterministic value semantics** with copy-on-write and short-s
 | ![Safety](https://img.shields.io/badge/Safety-No%20Null-1D4ED8?style=flat&labelColor=1E293B) | Bounds-checked indexing, overflow-checked `int8..uint64` math, and explicit `unsafe { ... }` blocks for raw pointers, arenas, C structs, and FFI. |
 | ![Native](https://img.shields.io/badge/Native-~1.05x%20Rust-B45309?style=flat&labelColor=1E293B) | Run instantly as a script, bundle standalone binaries with `--build`, shrink to ~142 KB with `--small`, or compile hot numeric, record, and sized-integer functions with `--native`. |
 | ![Concurrency](https://img.shields.io/badge/Concurrency-Multi--Core-BE185D?style=flat&labelColor=1E293B) | Isolated threads + channels with automatic deadlock detection, plus lock-free atomics, mutexes, rwlocks, barriers, and zero-copy `SharedBuf`/`Mmap`. |
-| ![Plugins](https://img.shields.io/badge/Batteries-17%20Plugins-6D28D9?style=flat&labelColor=1E293B) | Files, TCP/UDP sockets, 2D graphics & gamepads, audio, NumPy-style `array`, PyTorch-style `nn`, scikit-learn-style `learn`, GGUF `llm`, live `web`, and `mem`/`ffi`/`sys`/`sync`. |
+| ![Plugins](https://img.shields.io/badge/Batteries-18%20Plugins-6D28D9?style=flat&labelColor=1E293B) | Files, TCP/UDP sockets, 2D & 3D graphics + gamepads, audio, NumPy-style `array`, PyTorch-style `nn`, scikit-learn-style `learn`, GGUF `llm`, live `web`, and `mem`/`ffi`/`sys`/`sync`. |
 | ![Portable](https://img.shields.io/badge/Portable-Pure%20C99-0E7490?style=flat&labelColor=1E293B) | Zero third-party dependencies. Builds in seconds with `cc` on Linux, macOS, Windows, Android, and iOS—and embeds cleanly into C and C++. |
 
 ---
@@ -132,12 +132,12 @@ print(model.generate("Once upon a time", {max_tokens: 20, temperature: 0}))
 
 ---
 
-## 17 Built-in Plugins
+## 18 Built-in Plugins
 
 | Category | Plugins |
 |---|---|
 | **Systems & Concurrency** | [![mem](https://img.shields.io/badge/mem-Raw%20Memory-B91C1C?style=flat&labelColor=1E293B)](docs/systems.md) &nbsp;[![ffi](https://img.shields.io/badge/ffi-C%20ABI-C2410C?style=flat&labelColor=1E293B)](docs/systems.md) &nbsp;[![sys](https://img.shields.io/badge/sys-POSIX%20%26%20OS-B45309?style=flat&labelColor=1E293B)](docs/systems.md) &nbsp;[![sync](https://img.shields.io/badge/sync-Atomics%20%26%20Locks-BE185D?style=flat&labelColor=1E293B)](docs/systems.md) |
-| **I/O, Media & Web** | [![fs](https://img.shields.io/badge/fs-Files-1D4ED8?style=flat&labelColor=1E293B)](docs/plugins.md#files-and-folders-fs) &nbsp;[![net](https://img.shields.io/badge/net-TCP%20%26%20UDP-1E40AF?style=flat&labelColor=1E293B)](docs/plugins.md#sockets-net) &nbsp;[![audio](https://img.shields.io/badge/audio-WAV%20Mixer-0369A1?style=flat&labelColor=1E293B)](docs/plugins.md#sound-audio) &nbsp;[![gfx](https://img.shields.io/badge/gfx-2D%20%26%20Gamepad-0E7490?style=flat&labelColor=1E293B)](docs/plugins.md#graphics-gfx) &nbsp;[![web](https://img.shields.io/badge/web-Live%20UI-0F766E?style=flat&labelColor=1E293B)](docs/plugins.md#web-pages-web) |
+| **I/O, Graphics, Media & Web** | [![fs](https://img.shields.io/badge/fs-Files-1D4ED8?style=flat&labelColor=1E293B)](docs/plugins.md#files-and-folders-fs) &nbsp;[![net](https://img.shields.io/badge/net-TCP%20%26%20UDP-1E40AF?style=flat&labelColor=1E293B)](docs/plugins.md#sockets-net) &nbsp;[![audio](https://img.shields.io/badge/audio-WAV%20Mixer-0369A1?style=flat&labelColor=1E293B)](docs/plugins.md#sound-audio) &nbsp;[![gfx](https://img.shields.io/badge/gfx-2D%20%26%20Gamepad-0E7490?style=flat&labelColor=1E293B)](docs/plugins.md#graphics-gfx) &nbsp;[![gfx3d](https://img.shields.io/badge/gfx3d-3D%20Rasterizer-0284C7?style=flat&labelColor=1E293B)](docs/plugins.md#3d-graphics-gfx3d) &nbsp;[![web](https://img.shields.io/badge/web-Live%20UI-0F766E?style=flat&labelColor=1E293B)](docs/plugins.md#web-pages-web) |
 | **Math & Statistics** | [![math](https://img.shields.io/badge/math-Python%203.15-047857?style=flat&labelColor=1E293B)](docs/plugins.md#maths-math-and-cmath) &nbsp;[![cmath](https://img.shields.io/badge/cmath-Complex-065F46?style=flat&labelColor=1E293B)](docs/plugins.md#maths-math-and-cmath) &nbsp;[![statistics](https://img.shields.io/badge/statistics-Exact%20Stats-15803D?style=flat&labelColor=1E293B)](docs/plugins.md#statistics-and-random-numbers-statistics-and-random) &nbsp;[![random](https://img.shields.io/badge/random-MT19937-166534?style=flat&labelColor=1E293B)](docs/plugins.md#statistics-and-random-numbers-statistics-and-random) |
 | **Scientific & AI** | [![array](https://img.shields.io/badge/array-NumPy%20%2B%20BLAS-6D28D9?style=flat&labelColor=1E293B)](docs/plugins.md#arrays-array) &nbsp;[![nn](https://img.shields.io/badge/nn-PyTorch%20Autograd-5B21B6?style=flat&labelColor=1E293B)](docs/plugins.md#neural-networks-nn) &nbsp;[![learn](https://img.shields.io/badge/learn-scikit--learn-7E22CE?style=flat&labelColor=1E293B)](docs/plugins.md#machine-learning-learn) &nbsp;[![llm](https://img.shields.io/badge/llm-GGUF%20Models-9D174D?style=flat&labelColor=1E293B)](docs/plugins.md#language-models-llm) |
 
@@ -151,7 +151,7 @@ Needs only a C99 compiler (`cc` / `gcc` / `clang`) and `make`:
 git clone https://github.com/lubelang/lube.git
 cd lube
 make                                        # builds ./lube, liblube.a, and plugins/*
-make test                                   # runs the full test suite (94 tests)
+make test                                   # runs the full test suite (95 tests)
 ```
 
 Run scripts, build standalone native binaries, hot-reload, or debug:
@@ -188,7 +188,7 @@ make pgo                                    # profile-guided optimization (+5–
 | **vs. Python** (1,100 cases & 1-hr soak) | ![2.1x](https://img.shields.io/badge/1%2C100%20cases-2.1x%20faster-1D4ED8?style=flat&labelColor=1E293B) &nbsp;![9.5x](https://img.shields.io/badge/1--hr%20soak-9.5x%20faster-6D28D9?style=flat&labelColor=1E293B) | Core language, `Money`, `array` vs NumPy, `nn` vs PyTorch, `learn` vs scikit-learn, `llm` vs llama.cpp, isolates |
 | **Minimal binary** (`--build --small`) | ![142 KB](https://img.shields.io/badge/hello.lube-142%20KB-0E7490?style=flat&labelColor=1E293B) &nbsp;![8x](https://img.shields.io/badge/startup-8x%20faster-0369A1?style=flat&labelColor=1E293B) | Tree-shaken, precompiled bytecode; ~1.7 MB RAM on large multi-file programs (macOS arm64) |
 | **Memory stability** (1-hr soak) | ![46 MB](https://img.shields.io/badge/footprint-46%20MB%20peak-047857?style=flat&labelColor=1E293B) &nbsp;![0 leaks](https://img.shields.io/badge/leaks-0-15803D?style=flat&labelColor=1E293B) | 7,019 rounds with identical checksums; zero leaks under macOS `leaks` and `-DLUBE_CHECK_LEAKS` |
-| **Sanitizers** (`make check` & `make tsan`) | ![94/94](https://img.shields.io/badge/ASan%20%2B%20UBSan-94%2F94%20pass-15803D?style=flat&labelColor=1E293B) &nbsp;![TSan](https://img.shields.io/badge/TSan-0%20races-047857?style=flat&labelColor=1E293B) | Full suite verified under AddressSanitizer, UndefinedBehaviorSanitizer, leak detection, and ThreadSanitizer |
+| **Sanitizers** (`make check` & `make tsan`) | ![95/95](https://img.shields.io/badge/ASan%20%2B%20UBSan-95%2F95%20pass-15803D?style=flat&labelColor=1E293B) &nbsp;![TSan](https://img.shields.io/badge/TSan-0%20races-047857?style=flat&labelColor=1E293B) | Full suite verified under AddressSanitizer, UndefinedBehaviorSanitizer, leak detection, and ThreadSanitizer |
 
 See [Architecture, Testing & Benchmarks](docs/architecture-and-testing.md) for the complete tables and methodology.
 
@@ -201,7 +201,7 @@ See [Architecture, Testing & Benchmarks](docs/architecture-and-testing.md) for t
 | ![Core](https://img.shields.io/badge/Core-1D4ED8?style=flat) | **[Language Guide](docs/language.md)** | Memory model (value semantics, CoW, SSO), `imut`/`mut`, types, no `null`, sized integers, operators, functions, `#strict`, classes, reflection, reactivity (`on`), components, isolates & channels, `Bytes`, `Money`, errors, modules & packages. |
 | ![Systems](https://img.shields.io/badge/Systems-B91C1C?style=flat) | **[Systems Programming](docs/systems.md)** | Bitwise/wrapping/saturating/bit-cast operations, explicit `unsafe { ... }` blocks, `mem` (`Ptr`, `Buffer`, `Slice`, `Arena`, `Struct`), `ffi` (`dlopen`/`dlsym`), `sys` (processes, fds, pipes, `poll`, shareable `Mmap`, signals), and `sync` (atomics, locks, `CondVar`, `WaitGroup`, `Barrier`, `SharedBuf`). |
 | ![Tooling](https://img.shields.io/badge/Tooling-B45309?style=flat) | **[Building, Native Code & Tooling](docs/native-and-tooling.md)** | All `make` targets, CLI flags, standalone `--build`, `--native` & `--native --fast` compilation rules, `--small` tree-shaking, `--hot` live reload, and the `--debug` terminal debugger. |
-| ![Plugins](https://img.shields.io/badge/Plugins-6D28D9?style=flat) | **[Built-in Plugins & Authoring](docs/plugins.md)** | Complete guides to `fs`, `net`, `audio`, `gfx` (with game controllers), `math`, `cmath`, `statistics`, `random`, `array`, `nn`, `learn`, `llm`, and `web` (live WebSocket components & security policy), plus writing C plugins (`lube_plugin.h`, API v1–v4). |
+| ![Plugins](https://img.shields.io/badge/Plugins-6D28D9?style=flat) | **[Built-in Plugins & Authoring](docs/plugins.md)** | Complete guides to `fs`, `net`, `audio`, `gfx`, `gfx3d` (3D software rasterizer), `math`, `cmath`, `statistics`, `random`, `array`, `nn`, `learn`, `llm`, and `web` (live WebSocket components & security policy), plus writing C plugins (`lube_plugin.h`, API v1–v4). |
 | ![Reference](https://img.shields.io/badge/Stdlib-0E7490?style=flat) | **[Standard Library Reference](docs/stdlib.md)** | Complete quick-reference table of every core global, method, and plugin symbol. |
 | ![Embed](https://img.shields.io/badge/Embed-047857?style=flat) | **[Embedding & Mobile](docs/embedding-and-mobile.md)** | Embedding Lube inside C (`lube_embed.h`), C++ (`lube_embed.hpp`), custom graphics hosts (`lube_gfx.h`), and Android / iOS app templates (`mobile/`). |
 | ![Internals](https://img.shields.io/badge/Internals-4338CA?style=flat) | **[Architecture, Testing & Benchmarks](docs/architecture-and-testing.md)** | Bytecode compiler & dual-tier VM internals, C source map, CI matrix, 1-hour soak report, and full Python/Rust benchmark breakdowns. |
@@ -216,7 +216,7 @@ Official VS Code support lives in **[lubelang/lube-editors](https://github.com/l
 
 - TextMate syntax highlighting for `.lube` files and Markdown ` ```lube ` blocks
 - Live diagnostics via `lube --check` as you type (never executes your code)
-- Hover docs, autocomplete, signature help, Go to Definition, outline, snippets, tasks, REPL, and `lube --debug` breakpoint integration for all 147 built-ins and all 17 plugins
+- Hover docs, autocomplete, signature help, Go to Definition, outline, snippets, tasks, REPL, and `lube --debug` breakpoint integration for all 147 built-ins and all 18 plugins
 
 ---
 

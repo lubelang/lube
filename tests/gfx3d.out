@@ -1,0 +1,6 @@
+1. vec3 ok
+2. mat4 ok
+3. camera ok
+4. mesh & obj ok
+5. renderer ok
+6. parallel isolates ok

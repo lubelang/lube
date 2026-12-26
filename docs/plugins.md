@@ -4,7 +4,7 @@
 
 ## Plugins: files, sockets, sound, graphics, maths, machine learning and web pages
 
-Some of Lube comes as plugins: packages written in C, loaded when a program imports them, so a program that uses none of them doesn't load them. `make` builds those that come with Lube into `plugins/` next to `lube`: `fs` for files and folders, `net` for sockets, `audio` for sound and `gfx` for graphics; `math`, `cmath`, `statistics` and `random`, Python's modules of those names; `array`, `nn`, `learn` and `llm`, which do what numpy, PyTorch, scikit-learn and llama.cpp do; `web` for web pages; and `mem`, `ffi`, `sys` and `sync` for systems-level programming. They are imported as any package is:
+Some of Lube comes as plugins: packages written in C, loaded when a program imports them, so a program that uses none of them doesn't load them. `make` builds those that come with Lube into `plugins/` next to `lube`: `fs` for files and folders, `net` for sockets, `audio` for sound, `gfx` for 2D graphics, and `gfx3d` for 3D software rendering; `math`, `cmath`, `statistics` and `random`, Python's modules of those names; `array`, `nn`, `learn` and `llm`, which do what numpy, PyTorch, scikit-learn and llama.cpp do; `web` for web pages; and `mem`, `ffi`, `sys` and `sync` for systems-level programming. They are imported as any package is:
 
 ```lube
 import fs.*                // open, exists, list_dir...: their names, bare
@@ -157,6 +157,41 @@ if p.right_trigger > 0.5 { fire() }                  // a trigger: 0 to 1
 - `win.pads()` lists the numbers of those connected. `win.pad(n)` is `{connected, name}`, a Bool for each button (`a`, `b`, `x`, `y`, `left_shoulder`, `right_shoulder`, `back`, `start`, `guide`, `left_stick`, `right_stick`, `up`, `down`, `left`, `right`), and the axes as Numbers: `left_x`, `left_y`, `right_x`, `right_y` (with the middle fifth of each stick, where a stick at rest is never quite still, as 0) and `left_trigger`, `right_trigger`. A trigger pressed past half way is also a button, `left_trigger` or `right_trigger`, for `pad_down`. `pad_buttons()` lists the names.
 - They come from what each system has: XInput on Windows (Xbox controllers, and the many that work as one), GameController on macOS and iOS (Xbox, PlayStation, Switch and MFi controllers), the kernel's own on Linux (the controllers it knows: Xbox, PlayStation, Switch, Steam and most others), and Android's.
 - Windows need no library to build Lube: they use what the system has, loaded when the first window opens. That is Cocoa on macOS, X11 on Linux and the Raspberry Pi, and Win32 on Windows. With `LUBE_GFX=none` a window is shown nowhere (on a server, or in tests: everything works but the screen), and the static Linux binary from the releases has no windows (it can still draw images and save them).
+
+## 3D Graphics: `gfx3d`
+
+A deterministic, zero-dependency C99 software 3D pipeline that renders directly onto any `gfx.Window` or `gfx.Image` (`import gfx3d.*` or `import gfx3d`) and samples `gfx.Image` buffers directly as UV textures—so live 3D windows, mobile apps, and headless server PNG renders (`img.save_png(...)`) produce pixel-identical results everywhere.
+
+```lube
+import gfx.*
+import gfx3d.*
+
+imut win = window(320, 200, "3D Cube", 3)
+imut ren = Renderer()
+imut cam = Camera({fov: 1.0, near: 0.1, far: 50.0})
+imut box = cube(1.4)
+mut t = 0.0
+
+while win.is_open() {
+  for e in win.events() {
+    if e.kind == "key_down" and e.key == "escape" { win.close() }
+  }
+  t += 1.0 / 60.0
+  cam.orbit(t * 0.7, 0.35, 4.0, [0, 0, 0])
+  ren.clear(win, rgb(16, 20, 32))
+  ren.draw_mesh(win, box, cam, {
+    transform: rotate_x(t * 0.5),
+    color: rgb(240, 140, 60),
+    mode: "lit"
+  })
+  win.present()
+}
+```
+
+- **Vectors & Matrices (`Vec3`, `Mat4`):** Every function accepting a 3D vector takes either a `Vec3(x, y, z)` or a `[x, y, z]` list. `Vec3` supports `+`, `-`, unary `-`, `*` (scalar or component-wise), `/`, `==`, `!=`, `.x`/`.y`/`.z`, `v[0..2]`, `dot`, `cross`, `length`, `length_sq`, `normalize`, `distance`, `lerp`, `reflect`, and `to_list()`. `Mat4` builders include `identity()`, `translate(v_or_xyz)`, `scale(s_or_xyz)`, `rotate_x(rad)`, `rotate_y(rad)`, `rotate_z(rad)`, `rotate_axis(axis, rad)`, `trs(pos, euler_xyz, scale)`, `look_at(eye, target, up?)`, `perspective(fov_y, aspect, near, far)`, and `ortho(l, r, b, t, near, far)`, with `Mat4 * Mat4`, `Mat4 * Vec3`, `m[row, col]`, `at`, `transpose`, `inverse`, `transform_point`, and `transform_dir`.
+- **Cameras (`Camera`):** `Camera({pos, target, up, fov, near, far, ortho, size})` supports both perspective and orthographic projection, `look_at`, `set_pos`, `set_target`, `set_perspective`, `set_ortho`, `orbit(yaw, pitch, distance, target?)`, FPS camera helpers `forward()`, `right()`, `move_fps(fwd, right, up?)`, `rotate_fps(dyaw, dpitch)`, `view_matrix()`, `proj_matrix(aspect)`, `project(point, w, h)` (`{x, y, depth, visible}`), and `unproject(x, y, depth, w, h)`.
+- **Meshes & Wavefront `.obj` (`Mesh`):** Built-in generators `cube(size?)`, `plane(w?, d?, sx?, sz?)`, `sphere(radius?, segments?, rings?)`, and `cylinder(radius?, height?, segments?, capped?)`; custom `Mesh(vertices, indices?)` from `[x, y, z, ...]` lists or `{pos, normal, uv, color}` objects; Wavefront OBJ loaders `load_obj(path, flip_v?)` and `parse_obj(text, flip_v?)` (triangles, quads/polygons, and negative indices); plus `vertex_count`, `triangle_count`, `bounds()`, `compute_normals()`, `transform(mat4)`, and `merge(other)`.
+- **Z-Buffered Pipeline (`Renderer`):** `Renderer(w?, h?)` automatically resizes its depth buffer to match any target `gfx.Window` or `gfx.Image`. Features 6-plane homogeneous Sutherland-Hodgman frustum clipping, perspective-correct barycentric UV & color interpolation, `gfx.Image` texturing (`bilinear: true/false`, `wrap: "repeat" | "clamp"`), Gouraud Blinn-Phong `"lit"`, `"flat"`, `"unlit"`, and `"wireframe"` modes, `"back"`/`"front"`/`"none"` face culling, alpha blending, up to 8 directional & point lights (`set_ambient`, `set_light`, `add_dir_light`, `add_point_light`, `clear_lights`), linear distance fog (`set_fog`, `clear_fog`), `depth_at(x, y)`, and frustum-clipped depth-tested 3D lines (`draw_line_3d`).
 
 ## Maths: `math` and `cmath`
 

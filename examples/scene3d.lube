@@ -1,0 +1,100 @@
+// Interactive 3D software-rendered scene using gfx and gfx3d.
+// Controls: Arrow keys / WASD orbit the camera, Space toggles wireframe, Escape quits.
+import gfx.*
+import gfx3d.*
+
+// Procedural 16x16 checkerboard texture on a gfx.Image
+imut tex = image(16, 16)
+for y in 0..16 {
+  for x in 0..16 {
+    imut cell = (int(x / 4) + int(y / 4)) % 2 == 0
+    if cell {
+      tex.set_pixel(x, y, rgb(245, 240, 230))
+    } else {
+      tex.set_pixel(x, y, rgb(50, 120, 210))
+    }
+  }
+}
+
+imut win = window(320, 200, "Lube 3D — Software Rasterizer", 3)
+imut ren = Renderer()
+ren.set_ambient(0.18, 0.20, 0.26)
+ren.set_light([1.5, 3.0, 2.0], 0.9, rgb(255, 248, 235))
+ren.add_point_light([-2.0, 1.5, 1.5], 0.7, rgb(100, 190, 255), 10.0)
+ren.set_fog(rgb(16, 20, 32), 6.0, 18.0)
+
+imut cam = Camera({fov: 1.0, near: 0.1, far: 40.0})
+imut box = cube(1.4)
+imut orb = sphere(0.45, 20, 14)
+imut pillar = cylinder(0.3, 1.6, 16)
+imut floor_mesh = plane(12.0, 12.0, 6, 6)
+
+mut yaw = 0.5
+mut pitch = 0.38
+mut dist = 5.2
+mut wire = false
+mut t = 0.0
+
+while win.is_open() {
+  for e in win.events() {
+    if e.kind == "key_down" {
+      if e.key == "escape" { win.close() }
+      if e.key == "space" { wire = !wire }
+    }
+  }
+  if win.key_down("left") or win.key_down("a") { yaw -= 0.03 }
+  if win.key_down("right") or win.key_down("d") { yaw += 0.03 }
+  if win.key_down("up") or win.key_down("w") { pitch += 0.02 }
+  if win.key_down("down") or win.key_down("s") { pitch -= 0.02 }
+
+  t += 1.0 / 60.0
+  cam.orbit(yaw, pitch, dist, [0, 0.2, 0])
+  imut mode = wire and "wireframe" or "lit"
+
+  ren.clear(win, rgb(16, 20, 32))
+
+  // Ground plane
+  ren.draw_mesh(win, floor_mesh, cam, {
+    transform: translate(0, -1.0, 0),
+    texture: tex,
+    color: rgb(140, 155, 175),
+    mode: mode
+  })
+
+  // Rotating textured center cube
+  ren.draw_mesh(win, box, cam, {
+    transform: trs([0, 0.1, 0], [t * 0.6, t * 0.9, 0], 1.0),
+    texture: tex,
+    bilinear: true,
+    mode: mode
+  })
+
+  // Orbiting shaded sphere & side pillar
+  imut ox = cos(t * 1.4) * 2.2
+  imut oz = sin(t * 1.4) * 2.2
+  ren.draw_mesh(win, orb, cam, {
+    transform: translate(ox, 0.2 + sin(t * 2.8) * 0.3, oz),
+    color: rgb(255, 130, 60),
+    mode: mode,
+    shininess: 48
+  })
+  ren.draw_mesh(win, pillar, cam, {
+    transform: translate(-2.2, -0.2, -1.6),
+    color: rgb(120, 220, 160),
+    mode: mode
+  })
+
+  // 3D world-space XYZ gizmo lines
+  ren.draw_line_3d(win, cam, [0, -0.98, 0], [1.2, -0.98, 0], rgb(255, 80, 80))
+  ren.draw_line_3d(win, cam, [0, -0.98, 0], [0, 0.22, 0], rgb(80, 255, 80))
+  ren.draw_line_3d(win, cam, [0, -0.98, 0], [0, -0.98, 1.2], rgb(80, 160, 255))
+
+  // Project orbiting sphere to 2D screen coordinates for HUD label
+  imut tag = cam.project([ox, 0.8 + sin(t * 2.8) * 0.3, oz], win.width(), win.height())
+  if tag.visible {
+    win.text("orb", tag.x - 9, tag.y - 10, rgb(255, 210, 140))
+  }
+
+  win.text("arrows/WASD: orbit  space: {mode}", 6, 6, rgb(220, 230, 245))
+  win.present()
+}
