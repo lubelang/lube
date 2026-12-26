@@ -1,0 +1,494 @@
+// ============================================================================
+// Pure-Lube Markdown-to-HTML + Syntax Highlighting Engine for lubelang.org
+// Renders Lube's official `docs/*.md` into HTML + TOC with GitHub anchor slugs
+// ============================================================================
+
+fn esc_html(s) {
+  return s
+    | replace("&", "&amp;")
+    | replace("<", "&lt;")
+    | replace(">", "&gt;")
+    | replace("\"", "&quot;")
+}
+
+fn is_alpha_ch(c) {
+  imut o = ord(c)
+  return (o >= 65 and o <= 90) or (o >= 97 and o <= 122) or c == "_"
+}
+
+fn is_digit_ch(c) {
+  imut o = ord(c)
+  return o >= 48 and o <= 57
+}
+
+fn is_alnum_ch(c) {
+  return is_alpha_ch(c) or is_digit_ch(c)
+}
+
+// Exact GitHub heading slug algorithm:
+//   "Native code: `lube --build --native`" -> "native-code-lube---build---native"
+fn github_slug(heading) {
+  imut low = lower(trim(heading))
+  imut cs = chars(low)
+  mut out = []
+  for c in cs {
+    imut o = ord(c)
+    if (o >= 97 and o <= 122) or (o >= 48 and o <= 57) or c == "-" or c == "_" {
+      out.push(c)
+    } else if c == " " {
+      out.push("-")
+    }
+  }
+  return join(out, "")
+}
+
+imut LUBE_KW = {
+  "imut": true, "mut": true, "fn": true, "return": true, "if": true,
+  "else": true, "for": true, "in": true, "while": true, "break": true,
+  "continue": true, "import": true, "as": true, "package": true,
+  "class": true, "extends": true, "super": true, "this": true,
+  "on": true, "leave": true, "component": true, "unsafe": true,
+  "spawn": true, "try": true, "catch": true, "throw": true,
+  "and": true, "or": true, "not": true, "true": true, "false": true,
+  "static": true, "const": true, "void": true, "struct": true,
+  "typedef": true, "sizeof": true, "switch": true, "case": true
+}
+
+imut LUBE_TYPES = {
+  "Number": true, "String": true, "Bool": true, "List": true,
+  "Object": true, "Map": true, "Bytes": true, "Money": true,
+  "Range": true, "Function": true, "str": true, "num": true,
+  "int": true, "bool": true, "int8": true, "int16": true,
+  "int32": true, "int64": true, "uint8": true, "uint16": true,
+  "uint32": true, "uint64": true, "double": true, "float": true,
+  "size_t": true, "uint32_t": true, "uint64_t": true,
+  "LubeVM": true, "LubeValue": true, "LubeAPI": true, "LubePlugin": true,
+  "Vec3": true, "Mat4": true, "Camera": true, "Mesh": true,
+  "Renderer": true, "App": true, "Image": true, "Window": true
+}
+
+fn highlight_code(src, lang) {
+  imut is_sh = (lang == "sh" or lang == "bash" or lang == "shell")
+  imut is_c  = (lang == "c" or lang == "cpp" or lang == "h")
+  imut cs = chars(src)
+  imut n = len(cs)
+  mut out = []
+  mut i = 0
+
+  while i < n {
+    imut c = cs[i]
+
+    // Line comments: `// ...` or `# ...` (in shell / C preprocessor vs Lube #strict)
+    if !is_sh and c == "/" and i + 1 < n and cs[i + 1] == "/" {
+      mut j = i + 2
+      while j < n and cs[j] != "\n" { j += 1 }
+      out.push("<span class=\"tok-com\">" + esc_html(join(slice(cs, i, j), "")) + "</span>")
+      i = j
+    } else if is_c and c == "/" and i + 1 < n and cs[i + 1] == "*" {
+      mut j = i + 2
+      while j + 1 < n and !(cs[j] == "*" and cs[j + 1] == "/") { j += 1 }
+      if j + 1 < n { j += 2 } else { j = n }
+      out.push("<span class=\"tok-com\">" + esc_html(join(slice(cs, i, j), "")) + "</span>")
+      i = j
+    } else if is_sh and c == "#" {
+      mut j = i + 1
+      while j < n and cs[j] != "\n" { j += 1 }
+      out.push("<span class=\"tok-com\">" + esc_html(join(slice(cs, i, j), "")) + "</span>")
+      i = j
+    } else if !is_sh and c == "#" and i + 1 < n and is_alpha_ch(cs[i + 1]) {
+      mut j = i + 1
+      while j < n and is_alnum_ch(cs[j]) { j += 1 }
+      out.push("<span class=\"tok-kw\">" + esc_html(join(slice(cs, i, j), "")) + "</span>")
+      i = j
+    } else if c == "\"" or c == "'" {
+      imut q = c
+      mut j = i + 1
+      while j < n {
+        if cs[j] == "\\" and j + 1 < n {
+          j += 2
+        } else if cs[j] == q {
+          j += 1
+          break
+        } else {
+          j += 1
+        }
+      }
+      out.push("<span class=\"tok-str\">" + esc_html(join(slice(cs, i, j), "")) + "</span>")
+      i = j
+    } else if is_digit_ch(c) {
+      mut j = i + 1
+      while j < n and (is_alnum_ch(cs[j]) or cs[j] == ".") { j += 1 }
+      out.push("<span class=\"tok-num\">" + esc_html(join(slice(cs, i, j), "")) + "</span>")
+      i = j
+    } else if is_alpha_ch(c) {
+      mut j = i + 1
+      while j < n and is_alnum_ch(cs[j]) { j += 1 }
+      imut word = join(slice(cs, i, j), "")
+      if has(LUBE_KW, word) {
+        out.push("<span class=\"tok-kw\">" + word + "</span>")
+      } else if has(LUBE_TYPES, word) {
+        out.push("<span class=\"tok-typ\">" + word + "</span>")
+      } else if j < n and cs[j] == "(" {
+        out.push("<span class=\"tok-fn\">" + word + "</span>")
+      } else {
+        out.push(word)
+      }
+      i = j
+    } else if c == "|" or (c == "=" and i + 1 < n and cs[i + 1] == ">") {
+      if c == "=" {
+        out.push("<span class=\"tok-op\">=&gt;</span>")
+        i += 2
+      } else {
+        out.push("<span class=\"tok-op\">|</span>")
+        i += 1
+      }
+    } else {
+      out.push(esc_html(c))
+      i += 1
+    }
+  }
+  return join(out, "")
+}
+
+// Rewrites relative doc markdown links (`plugins.md#web-pages-web` -> `/docs/plugins#web-pages-web`)
+fn rewrite_doc_href(href) {
+  if starts_with(href, "http://") or starts_with(href, "https://") or starts_with(href, "mailto:") or starts_with(href, "#") or starts_with(href, "/") {
+    return href
+  }
+  if href == "../README.md" or href == "README.md" {
+    return "/"
+  }
+  if href == "LICENSE" or href == "../LICENSE" {
+    return "https://github.com/lubelang/lube/blob/main/LICENSE"
+  }
+  mut clean = href
+  if starts_with(clean, "docs/") {
+    clean = slice(clean, 5, len(clean))
+  } else if starts_with(clean, "./") {
+    clean = slice(clean, 2, len(clean))
+  }
+  imut hash_at = index_of(clean, "#")
+  mut file_part = clean
+  mut frag = ""
+  if hash_at >= 0 {
+    file_part = slice(clean, 0, hash_at)
+    frag = slice(clean, hash_at, len(clean))
+  }
+  if ends_with(file_part, ".md") {
+    imut slug = slice(file_part, 0, len(file_part) - 3)
+    return "/docs/" + slug + frag
+  }
+  return "https://github.com/lubelang/lube/blob/main/" + clean
+}
+
+fn format_bold_italic(escaped) {
+  // Bold `**...**`
+  imut bparts = split(escaped, "**")
+  mut after_bold = escaped
+  if len(bparts) >= 3 {
+    mut acc = []
+    for k in 0..len(bparts) {
+      if k % 2 == 1 and k < len(bparts) - 1 {
+        acc.push("<strong>" + bparts[k] + "</strong>")
+      } else if k % 2 == 1 {
+        acc.push("**" + bparts[k])
+      } else {
+        acc.push(bparts[k])
+      }
+    }
+    after_bold = join(acc, "")
+  }
+
+  // Italic `*...*` (only when non-empty and not surrounded by spaces, so `2 * 3` stays literal)
+  imut iparts = split(after_bold, "*")
+  if len(iparts) >= 3 and len(iparts) % 2 == 1 {
+    mut acc2 = []
+    mut ok = true
+    for k in 0..len(iparts) {
+      if k % 2 == 1 {
+        imut seg = iparts[k]
+        if len(seg) == 0 or starts_with(seg, " ") or ends_with(seg, " ") {
+          ok = false
+        }
+      }
+    }
+    if ok {
+      for k in 0..len(iparts) {
+        if k % 2 == 1 {
+          acc2.push("<em>" + iparts[k] + "</em>")
+        } else {
+          acc2.push(iparts[k])
+        }
+      }
+      return join(acc2, "")
+    }
+  }
+  return after_bold
+}
+
+fn format_text_segment(seg) {
+  // Parse `[label](url)` links, escaping plain text around them
+  mut out = []
+  mut cur = seg
+  while len(cur) > 0 {
+    imut lb = index_of(cur, "[")
+    if lb < 0 {
+      out.push(format_bold_italic(esc_html(cur)))
+      break
+    }
+    imut mid = index_of(slice(cur, lb, len(cur)), "](")
+    if mid < 0 {
+      out.push(format_bold_italic(esc_html(cur)))
+      break
+    }
+    imut rb_start = lb + mid + 2
+    imut rb_rel = index_of(slice(cur, rb_start, len(cur)), ")")
+    if rb_rel < 0 {
+      out.push(format_bold_italic(esc_html(cur)))
+      break
+    }
+    imut before = slice(cur, 0, lb)
+    if len(before) > 0 {
+      out.push(format_bold_italic(esc_html(before)))
+    }
+    imut label_txt = slice(cur, lb + 1, lb + mid)
+    imut raw_url = slice(cur, rb_start, rb_start + rb_rel)
+    imut url = rewrite_doc_href(trim(raw_url))
+    out.push("<a href=\"" + esc_html(url) + "\">" + format_bold_italic(esc_html(label_txt)) + "</a>")
+    cur = slice(cur, rb_start + rb_rel + 1, len(cur))
+  }
+  return join(out, "")
+}
+
+// Inline Markdown formatter: isolates `` `code` `` spans first, then links/bold/italic
+fn format_inline(line) {
+  imut parts = split(line, "`")
+  mut out = []
+  for k in 0..len(parts) {
+    if k % 2 == 1 and k < len(parts) - 1 {
+      out.push("<code>" + esc_html(parts[k]) + "</code>")
+    } else if k % 2 == 1 {
+      out.push("`" + format_text_segment(parts[k]))
+    } else {
+      out.push(format_text_segment(parts[k]))
+    }
+  }
+  return join(out, "")
+}
+
+// Splits a Markdown table row `| a | b |` while respecting escaped `\|` or pipes inside backticks
+fn split_table_cells(line) {
+  mut s = trim(line)
+  if starts_with(s, "|") { s = slice(s, 1, len(s)) }
+  if ends_with(s, "|")   { s = slice(s, 0, len(s) - 1) }
+  imut cs = chars(s)
+  mut cells = []
+  mut cur = []
+  mut in_tick = false
+  mut i = 0
+  while i < len(cs) {
+    imut c = cs[i]
+    if c == "`" {
+      in_tick = !in_tick
+      cur.push(c)
+      i += 1
+    } else if c == "\\" and i + 1 < len(cs) and cs[i + 1] == "|" {
+      cur.push("|")
+      i += 2
+    } else if c == "|" and !in_tick {
+      cells.push(trim(join(cur, "")))
+      cur = []
+      i += 1
+    } else {
+      cur.push(c)
+      i += 1
+    }
+  }
+  cells.push(trim(join(cur, "")))
+  return cells
+}
+
+fn is_table_sep(line) {
+  imut t = trim(line)
+  if !contains(t, "|") or !contains(t, "-") { return false }
+  for c in chars(t) {
+    if c != "|" and c != "-" and c != ":" and c != " " {
+      return false
+    }
+  }
+  return true
+}
+
+fn strip_backticks(s) {
+  return replace(s, "`", "")
+}
+
+// Full Markdown document compiler -> {html, toc: [{level, title, id}], title}
+fn render_markdown_doc(md_text) {
+  imut raw_lines = split(replace(md_text, "\r\n", "\n"), "\n")
+  imut n = len(raw_lines)
+  mut out = []
+  mut toc = []
+  mut doc_title = "Documentation"
+  mut i = 0
+
+  while i < n {
+    imut line = raw_lines[i]
+    imut t = trim(line)
+
+    // Skip breadcrumb nav line at top of docs/*.md (`[← Back to README]...`)
+    if i < 6 and contains(t, "Back to README") {
+      i += 1
+    } else if len(t) == 0 {
+      i += 1
+    } else if starts_with(t, "```") {
+      imut lang = trim(slice(t, 3, len(t)))
+      mut code_lines = []
+      i += 1
+      while i < n and !starts_with(trim(raw_lines[i]), "```") {
+        code_lines.push(raw_lines[i])
+        i += 1
+      }
+      if i < n { i += 1 }
+      imut code_body = join(code_lines, "\n")
+      out.push("<pre><code class=\"lang-" + esc_html(lang) + "\">" + highlight_code(code_body, lang) + "</code></pre>")
+    } else if t == "---" or t == "***" {
+      out.push("<hr>")
+      i += 1
+    } else if starts_with(t, "#") {
+      mut lvl = 0
+      imut tcs = chars(t)
+      while lvl < len(tcs) and tcs[lvl] == "#" { lvl += 1 }
+      if lvl >= 1 and lvl <= 4 and lvl < len(tcs) and tcs[lvl] == " " {
+        imut htxt = trim(slice(t, lvl + 1, len(t)))
+        imut hid = github_slug(htxt)
+        if lvl == 1 {
+          doc_title = strip_backticks(htxt)
+        } else {
+          if lvl == 2 or lvl == 3 {
+            toc.push({level: lvl, title: strip_backticks(htxt), id: hid})
+          }
+          out.push("<h{lvl} id=\"{hid}\">" + format_inline(htxt) + "</h{lvl}>")
+        }
+        i += 1
+      } else {
+        out.push("<p>" + format_inline(t) + "</p>")
+        i += 1
+      }
+    } else if starts_with(t, "|") and i + 1 < n and is_table_sep(raw_lines[i + 1]) {
+      imut heads = split_table_cells(t)
+      mut tbl = ["<div class=\"table-scroll\"><table><thead><tr>"]
+      for hcell in heads {
+        tbl.push("<th>" + format_inline(hcell) + "</th>")
+      }
+      tbl.push("</tr></thead><tbody>")
+      i += 2
+      while i < n and starts_with(trim(raw_lines[i]), "|") {
+        imut row_cells = split_table_cells(raw_lines[i])
+        tbl.push("<tr>")
+        for rcell in row_cells {
+          tbl.push("<td>" + format_inline(rcell) + "</td>")
+        }
+        tbl.push("</tr>")
+        i += 1
+      }
+      tbl.push("</tbody></table></div>")
+      out.push(join(tbl, ""))
+    } else if starts_with(t, ">") {
+      mut qlines = []
+      while i < n and starts_with(trim(raw_lines[i]), ">") {
+        mut q = trim(raw_lines[i])
+        q = trim(slice(q, 1, len(q)))
+        qlines.push(q)
+        i += 1
+      }
+      imut first_q = qlines[0]
+      mut kind = "note"
+      mut title_lbl = ""
+      mut body_q = join(qlines, " ")
+      for tag in [["[!TIP]", "tip", "Tip"], ["[!NOTE]", "note", "Note"], ["[!IMPORTANT]", "important", "Important"], ["[!WARNING]", "warning", "Warning"], ["[!CAUTION]", "caution", "Caution"]] {
+        if starts_with(first_q, tag[0]) {
+          kind = tag[1]
+          title_lbl = tag[2]
+          imut rest0 = trim(slice(first_q, len(tag[0]), len(first_q)))
+          mut rem = []
+          if len(rest0) > 0 { rem.push(rest0) }
+          for qi in 1..len(qlines) { rem.push(qlines[qi]) }
+          body_q = join(rem, " ")
+        }
+      }
+      if len(title_lbl) > 0 {
+        out.push("<div class=\"md-alert " + kind + "\"><div class=\"md-alert-title\">" + title_lbl + "</div><div>" + format_inline(body_q) + "</div></div>")
+      } else {
+        out.push("<blockquote class=\"md-alert\">" + format_inline(body_q) + "</blockquote>")
+      }
+    } else if starts_with(t, "- ") or starts_with(t, "* ") {
+      out.push("<ul>")
+      while i < n {
+        imut lt = trim(raw_lines[i])
+        if starts_with(lt, "- ") or starts_with(lt, "* ") {
+          mut item_parts = [slice(lt, 2, len(lt))]
+          i += 1
+          while i < n {
+            imut nxt = raw_lines[i]
+            imut nt = trim(nxt)
+            if len(nt) > 0 and (starts_with(nxt, "  ") or starts_with(nxt, "\t")) and !starts_with(nt, "- ") and !starts_with(nt, "* ") and !starts_with(nt, "```") {
+              item_parts.push(nt)
+              i += 1
+            } else {
+              break
+            }
+          }
+          out.push("<li>" + format_inline(join(item_parts, " ")) + "</li>")
+        } else {
+          break
+        }
+      }
+      out.push("</ul>")
+    } else {
+      // Check ordered list `1. ...`
+      imut dot_at = index_of(t, ". ")
+      mut is_ol = false
+      if dot_at > 0 and dot_at <= 3 {
+        is_ol = true
+        for dc in chars(slice(t, 0, dot_at)) {
+          if !is_digit_ch(dc) { is_ol = false }
+        }
+      }
+      if is_ol {
+        out.push("<ol>")
+        while i < n {
+          imut lt = trim(raw_lines[i])
+          imut da = index_of(lt, ". ")
+          mut ok_num = da > 0 and da <= 3
+          if ok_num {
+            for dc in chars(slice(lt, 0, da)) {
+              if !is_digit_ch(dc) { ok_num = false }
+            }
+          }
+          if ok_num {
+            out.push("<li>" + format_inline(slice(lt, da + 2, len(lt))) + "</li>")
+            i += 1
+          } else {
+            break
+          }
+        }
+        out.push("</ol>")
+      } else {
+        mut para = [t]
+        i += 1
+        while i < n {
+          imut nt = trim(raw_lines[i])
+          if len(nt) == 0 or starts_with(nt, "#") or starts_with(nt, "```") or starts_with(nt, "- ") or starts_with(nt, "* ") or starts_with(nt, ">") or starts_with(nt, "|") or nt == "---" {
+            break
+          }
+          para.push(nt)
+          i += 1
+        }
+        out.push("<p>" + format_inline(join(para, " ")) + "</p>")
+      }
+    }
+  }
+
+  return {html: join(out, "\n"), toc: toc, title: doc_title}
+}

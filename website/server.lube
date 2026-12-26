@@ -1,0 +1,988 @@
+// ============================================================================
+// lubelang.org — Official Website & Live Documentation Server
+// Minimalist front page + unified cross-page design system
+// Powered 100% by Lube (`import web.*`) behind Limer
+//
+// Run locally:
+//   ./lube website/server.lube               (http://127.0.0.1:8950)
+//   ./lube website/server.lube --smoke-test  (renders & verifies every page)
+// ============================================================================
+
+import web.*
+import fs
+import "markdown"
+
+mut listen_port = 8950
+mut smoke_test = false
+
+mut ai = 0
+while ai < len(args) {
+  if args[ai] == "--port" and ai + 1 < len(args) {
+    listen_port = int(num(args[ai + 1]))
+    ai += 2
+  } else if args[ai] == "--smoke-test" {
+    smoke_test = true
+    ai += 1
+  } else {
+    ai += 1
+  }
+}
+
+fn find_dir(candidates) {
+  for p in candidates {
+    if fs.exists(p) and fs.is_dir(p) { return p }
+  }
+  return candidates[0]
+}
+
+imut DOCS_DIR   = find_dir(["docs", "../docs"])
+imut PUBLIC_DIR = find_dir(["website/public", "public"])
+
+// ============================================================================
+// 1. Pre-compile & Cache All 7 Official Documentation Guides at Startup
+// ============================================================================
+imut DOC_GUIDES = [
+  {slug: "language",                 badge: "Core",       short: "Language Guide",            blurb: "Value semantics, copy-on-write, inline short strings, imut/mut, no null, pipes, classes, reactivity, isolates, Bytes & Money."},
+  {slug: "systems",                  badge: "Systems",    short: "Systems Programming",       blurb: "Sized integers, bitwise & wrapping arithmetic, explicit unsafe blocks, mem structs/arenas, C FFI, POSIX sys & lock-free sync."},
+  {slug: "native-and-tooling",       badge: "Tooling",    short: "Native Code & Tooling",     blurb: "Standalone --build executables, --native --fast machine codegen, 142 KB --small tree-shaking, --hot reload & --debug."},
+  {slug: "plugins",                  badge: "18 Plugins", short: "Built-in Plugins & C API",  blurb: "Complete guide to fs, net, audio, gfx, gfx3d, web, math, cmath, statistics, random, array, nn, learn, llm & C plugins."},
+  {slug: "stdlib",                   badge: "Reference",  short: "Standard Library",          blurb: "Quick-reference table of all 147 core globals, methods, and every built-in plugin symbol."},
+  {slug: "embedding-and-mobile",     badge: "Embed",      short: "Embedding & Mobile",        blurb: "Embed Lube in C (lube_embed.h) and C++ (lube_embed.hpp), custom gfx hosts, and Android & iOS templates."},
+  {slug: "architecture-and-testing", badge: "Internals",  short: "Architecture & Benchmarks", blurb: "Dual-tier bytecode/native architecture, sanitizer matrix, 1-hour zero-leak soak, and Rust/Python benchmark tables."}
+]
+
+fn load_docs_cache() {
+  mut cache = {}
+  for g in DOC_GUIDES {
+    imut path = DOCS_DIR + "/" + g.slug + ".md"
+    if fs.exists(path) {
+      imut raw_md = read_file(path)
+      mut parsed = render_markdown_doc(raw_md)
+      parsed["raw"] = raw_md
+      cache[g.slug] = parsed
+    } else {
+      cache[g.slug] = {html: "<p>Guide not found.</p>", toc: [], title: g.short, raw: ""}
+    }
+  }
+  return cache
+}
+
+imut DOCS_CACHE = load_docs_cache()
+
+fn build_llms_full_txt() {
+  imut header_path = PUBLIC_DIR + "/llms.txt"
+  mut parts = []
+  if fs.exists(header_path) {
+    parts.push(trim(read_file(header_path)))
+  }
+  for g in DOC_GUIDES {
+    imut doc = DOCS_CACHE[g.slug]
+    if len(doc.raw) > 0 {
+      parts.push("================================================================================\n" +
+                 "GUIDE: " + g.short + " (https://lubelang.org/docs/" + g.slug + ".md)\n" +
+                 "================================================================================\n\n" +
+                 trim(doc.raw))
+    }
+  }
+  return join(parts, "\n\n") + "\n"
+}
+
+imut LLMS_TXT      = read_file(PUBLIC_DIR + "/llms.txt")
+imut LLMS_FULL_TXT = build_llms_full_txt()
+
+// ============================================================================
+// 2. Shared Data: Front-Page Code Sample, 18 Plugins Matrix & Showcase Items
+// ============================================================================
+imut HERO_CODE = "// Value semantics, pipes & exact decimal Money
+imut words = \"fast safe pure c99 systems scripting\".split()
+imut top = words | filter(fn(w) => len(w) > 4) | map(upper) | sort()
+print(top.join(\", \"))                  // SCRIPTING, SYSTEMS
+print(m(0.1) + m(0.2) == m(0.3))       // true ($0.30)
+
+// Compile to native code: lube --build --native --fast
+fn fnv1a(data: Bytes): uint64 \{
+  mut h = uint64(\"14695981039346656037\")
+  for i in 0..len(data) \{
+    h = (h ^ uint64(data[i])).wrapping_mul(uint64(\"1099511628211\"))
+  \}
+  return h
+\}"
+
+imut PLUGINS_CATALOG = [
+  {name: "mem",        cat: "systems", href: "/docs/systems",                              desc: "Raw memory Buffers, Slices, Bump Arenas, Ptr & C-ABI StructViews."},
+  {name: "ffi",        cat: "systems", href: "/docs/systems",                              desc: "Dynamic shared-library C ABI binding (dlopen/dlsym) inside unsafe blocks."},
+  {name: "sys",        cat: "systems", href: "/docs/systems",                              desc: "OS processes, descriptors, pipes, poll, signals & shareable Mmap."},
+  {name: "sync",       cat: "systems", href: "/docs/systems",                              desc: "Lock-free AtomicInt/Bool, Mutex, RwLock, WaitGroup, Barrier & SharedBuf."},
+  {name: "fs",         cat: "io",      href: "/docs/plugins#files-and-folders-fs",         desc: "Streaming files, binary I/O, directories, atomic renames & metadata."},
+  {name: "net",        cat: "io",      href: "/docs/plugins#sockets-net",                  desc: "Non-blocking TCP & UDP sockets with readiness polling."},
+  {name: "web",        cat: "io",      href: "/docs/plugins#web-pages-web",                desc: "HTTP + live WebSocket server components with strict CSP & CSRF guards."},
+  {name: "gfx",        cat: "gfx",     href: "/docs/plugins#graphics-gfx",                 desc: "Cross-platform 2D canvas, windows, PNG encode/decode & gamepads."},
+  {name: "gfx3d",      cat: "gfx",     href: "/docs/plugins#3d-graphics-gfx3d",            desc: "Pure-C99 3D rasterizer: Blinn-Phong, normal maps, SSS, OBJ & PCF shadows."},
+  {name: "audio",      cat: "gfx",     href: "/docs/plugins#sound-audio",                  desc: "Low-latency multi-voice PCM/WAV synthesizer and stereo audio mixer."},
+  {name: "math",       cat: "math",    href: "/docs/plugins#maths-math-and-cmath",         desc: "Complete Python 3.15 real math suite (fma, hypot, erf, gamma, comb, gcd)."},
+  {name: "cmath",      cat: "math",    href: "/docs/plugins#maths-math-and-cmath",         desc: "First-class Complex numbers with full transcendental & operator support."},
+  {name: "statistics", cat: "math",    href: "/docs/plugins#statistics-and-random-numbers-statistics-and-random", desc: "Exact quantiles, KDE, NormalDist, covariance & linear regression."},
+  {name: "random",     cat: "math",    href: "/docs/plugins#statistics-and-random-numbers-statistics-and-random", desc: "Deterministic MT19937 & OS CSPRNG distributions matching Python."},
+  {name: "array",      cat: "ai",      href: "/docs/plugins#arrays-array",                 desc: "NumPy-compatible N-D tensors, BLAS/Accelerate linalg & safetensors."},
+  {name: "nn",         cat: "ai",      href: "/docs/plugins#neural-networks-nn",           desc: "PyTorch-style reverse-mode autograd, Conv2d, LayerNorm, AdamW & losses."},
+  {name: "learn",      cat: "ai",      href: "/docs/plugins#machine-learning-learn",       desc: "Multi-core scikit-learn models: RandomForest, Ridge, Lasso, KMeans, PCA."},
+  {name: "llm",        cat: "ai",      href: "/docs/plugins#language-models-llm",          desc: "Zero-dependency quantized GGUF inference (Llama 3, Qwen 2/3, Mistral, Gemma)."}
+]
+
+imut SHOWCASE_ITEMS = [
+  {
+    title: "Lube Git (lgit) — 3.9 MB Native GitHub Desktop",
+    tag: "AppKit + WebKit + Lube · 568 KB Binary · 290x Smaller",
+    img: "/assets/showcase/lube-git.png",
+    cmd: "lgit /path/to/repo",
+    href: "https://github.com/lubelang/lube-git",
+    cta: "View Lube Git on GitHub ->",
+    desc: "100% GitHub Desktop (v4.0.1) workflow & Primer themes compiled to a 568 KB Lube binary and 3.9 MB macOS .app — partial line staging, Unified/Split & 4-mode Image diffs, interactive conflict resolver, GitHub PRs/CI checks, and Shift+Cmd+A Open in Lube Code."
+  },
+  {
+    title: "Lube Code (lcode) — 3.44 MB Native VS Code IDE",
+    tag: "AppKit + WebKit + POSIX PTY · 783 KB Binary · 417x Smaller",
+    img: "/assets/showcase/lube-code.png",
+    cmd: "curl -fsSL https://lubecode.org/install.sh | sh",
+    href: "https://lubecode.org",
+    cta: "Explore lubecode.org ->",
+    desc: "Clean-room Visual Studio Code workbench in Lube + pure C99 — real forkpty terminals, Retina canvas minimap, 100% vector SVG icons, sub-50ms lube --hot reload, and unmodified VS Code extensions (Antigravity, Copilot Chat, Claude Code)."
+  },
+  {
+    title: "Photorealistic 3D Human Face Shader",
+    tag: "gfx3d · Phong + SSS + PCF Shadows",
+    img: "/assets/showcase/face3d.png",
+    cmd: "./lube examples/face3d.lube",
+    href: "",
+    cta: "",
+    desc: "30,624-triangle sculpted 3D human head rendered in pure C99 software 3D with micro-pore tangent normal maps, subsurface skin scattering, and 2x2 PCF soft shadows."
+  },
+  {
+    title: "LUBE DOOM — Knee-Deep in C99",
+    tag: "gfx3d + gfx + audio · 3D FPS",
+    img: "/assets/showcase/doom.png",
+    cmd: "./lube examples/doom.lube",
+    href: "",
+    cta: "",
+    desc: "Playable 3D first-person shooter with perspective-correct textured meshes, dynamic point lights, keycard doors, enemy AI, and procedural WAV weapon synthesis."
+  },
+  {
+    title: "1975 Martin Newell Utah Teaset",
+    tag: "gfx3d · 74 Bicubic Bezier Patches",
+    img: "/assets/showcase/teapot3d.png",
+    cmd: "./lube examples/teapot3d.lube",
+    href: "",
+    cta: "",
+    desc: "Evaluates all 74 canonical 1975 bicubic Bezier surface patches directly from FreeGLUT's 365 control points with exact analytic Bernstein partial-derivative normals."
+  },
+  {
+    title: "Yakudoo Animated 3D Rabbit",
+    tag: "gfx3d · Hierarchical Character Rig",
+    img: "/assets/showcase/rabbit3d.png",
+    cmd: "./lube examples/rabbit3d.lube",
+    href: "",
+    cta: "",
+    desc: "28-part articulated character rig preserving parent-child Mat4 transforms, trigonometric running and jumping gait, and dynamic soft cast shadows."
+  }
+]
+
+// ============================================================================
+// 3. Unified Layout Chrome: Navigation, Page Header, Code Card & Footer
+// ============================================================================
+fn active_cls(cond, base) {
+  if cond { return base + " active" }
+  return base
+}
+
+imut SVG_SUN  = "<svg class=\"theme-icon icon-sun\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\"/></svg>"
+imut SVG_MOON = "<svg class=\"theme-icon icon-moon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z\"/></svg>"
+
+fn site_nav(active_section) {
+  return header({class: "site-header"},
+    div({class: "nav-inner"},
+      a({class: "brand", href: "/"},
+        img({class: "brand-mark", src: "/assets/favicon.svg", alt: "Lube logo"}),
+        span("Lube"),
+        span({class: "version-pill"}, "0.1.0")
+      ),
+      div({class: "nav-mobile-controls"},
+        button({type: "button", class: "theme-toggle theme-toggle-mobile", "data-theme-toggle": "1", "aria-label": "Toggle dark and light theme", title: "Toggle theme"},
+          raw(SVG_SUN + SVG_MOON)
+        ),
+        button({id: "nav-toggle", class: "nav-toggle", type: "button"}, "Menu")
+      ),
+      nav({id: "nav-links", class: "nav-links"},
+        a({class: active_cls(active_section == "home", "nav-link"),       href: "/"},             "Overview"),
+        a({class: active_cls(active_section == "docs", "nav-link"),       href: "/docs/language"},"Docs"),
+        a({class: active_cls(active_section == "lab", "nav-link"),        href: "/lab"},          "Playground"),
+        a({class: active_cls(active_section == "benchmarks", "nav-link"), href: "/benchmarks"},   "Benchmarks"),
+        a({class: active_cls(active_section == "showcase", "nav-link"),   href: "/showcase"},     "Showcase"),
+        a({class: "nav-link", href: "https://lubecode.org"}, "Lube Code"),
+        a({class: "nav-link", href: "https://github.com/lubelang/lube-git"}, "Lube Git"),
+        a({class: "nav-cta",  href: "https://github.com/lubelang/lube"}, "GitHub"),
+        button({id: "theme-toggle", type: "button", class: "theme-toggle", "data-theme-toggle": "1", "aria-label": "Toggle dark and light theme", title: "Toggle theme"},
+          raw(SVG_SUN + SVG_MOON)
+        )
+      )
+    )
+  )
+}
+
+fn page_header(eyebrow_txt, title_txt, desc_txt) {
+  return section({class: "page-header"},
+    div({class: "container page-header-inner"},
+      div({class: "eyebrow"}, eyebrow_txt),
+      h1({class: "page-title"}, title_txt),
+      p({class: "page-subtitle"}, desc_txt)
+    )
+  )
+}
+
+fn site_footer() {
+  return footer({class: "site-footer"},
+    div({class: "container footer-inner"},
+      div({class: "footer-meta"},
+        span({class: "footer-brand"}, "Lube"),
+        span(" · Pure C99 · MIT License · Served live by Lube "),
+        code("web")
+      ),
+      div({class: "footer-links"},
+        a({href: "/docs/language"}, "Docs"),
+        a({href: "/lab"}, "Playground"),
+        a({href: "/benchmarks"}, "Benchmarks"),
+        a({href: "/showcase"}, "Showcase"),
+        a({href: "/llms.txt"}, "llms.txt"),
+        a({href: "/install.sh"}, "install.sh"),
+        a({href: "https://lubecode.org"}, "Lube Code"),
+        a({href: "https://github.com/lubelang/lube-git"}, "Lube Git"),
+        a({href: "https://github.com/lubelang/lube"}, "GitHub")
+      )
+    )
+  )
+}
+
+fn code_window(title_txt, code_src, lang) {
+  return div({class: "code-card"},
+    div({class: "code-card-head"},
+      span({class: "code-title"}, title_txt),
+      span({class: "code-lang"}, lang)
+    ),
+    raw("<pre><code>" + highlight_code(code_src, lang) + "</code></pre>")
+  )
+}
+
+// ============================================================================
+// 4. Interactive Playground (`LiveLab` component on `/lab`)
+// ============================================================================
+fn compute_fnv1a_hex(text) {
+  imut b = Bytes(text)
+  mut h = uint64("14695981039346656037")
+  for i in 0..len(b) {
+    h = (h ^ uint64(b[i])).wrapping_mul(uint64("1099511628211"))
+  }
+  return {dec: str(h), hex_bytes: b.hex(), nbytes: len(b)}
+}
+
+fn clamp_money_amt(txt) {
+  imut t = trim(txt)
+  if len(t) == 0 { return 0.0 }
+  imut v = Number(t, 100.0)
+  if v == v and v >= -1000000.0 and v <= 1000000.0 { return v }
+  return 100.0
+}
+
+fn clip_utf8(s, max_chars) {
+  imut cs = chars(s)
+  if len(cs) <= max_chars { return s }
+  return join(slice(cs, 0, max_chars), "")
+}
+
+fn render_live_lab(tab, amount_txt, split_ways, phrase, min_len, cow_pushes, hash_input, plug_cat, h) {
+  mut left_pane = div()
+  mut right_pane = div()
+
+  if tab == "money" {
+    imut safe_amt = clamp_money_amt(amount_txt)
+    imut total_m = m(safe_amt)
+    imut shares = total_m.split(split_ways)
+    imut share_strs = shares.map(fn(x) => str(x))
+    imut exact_check = (m(0.1) + m(0.2) == m(0.3))
+
+    left_pane = div({class: "lab-controls"},
+      div({class: "lab-field"},
+        label("Total Amount (64-bit exact Money)"),
+        field({key: "in-money", class: "lab-input", value: amount_txt, oninput: h.on_amount, placeholder: "100.00"})
+      ),
+      div({class: "lab-field"},
+        label("Split Allocation (zero lost cents)"),
+        div({class: "lab-btn-row"},
+          button({type: "button", class: active_cls(split_ways == 2, "mini-btn"), onclick: h.set_ways_2}, "2 ways"),
+          button({type: "button", class: active_cls(split_ways == 3, "mini-btn"), onclick: h.set_ways_3}, "3 ways"),
+          button({type: "button", class: active_cls(split_ways == 4, "mini-btn"), onclick: h.set_ways_4}, "4 ways"),
+          button({type: "button", class: active_cls(split_ways == 7, "mini-btn"), onclick: h.set_ways_7}, "7 ways")
+        )
+      ),
+      div({class: "lab-output-box"},
+        div({class: "lab-out-meta"}, "m({total_m}).split({split_ways})"),
+        div({class: "lab-result-hi"}, "[" + join(share_strs, ", ") + "]"),
+        div({class: "lab-out-meta"}, "m(0.1) + m(0.2) == m(0.3) -> {exact_check} ({m(0.1) + m(0.2)})")
+      )
+    )
+    right_pane = code_window("money_ledger.lube", "// First-class 64-bit fixed-point Money
+imut total = m({safe_amt})
+imut parts = total.split({split_ways})
+print(parts)
+// => [" + join(share_strs, ", ") + "]
+
+print(sum(parts, m(0)) == total)        // true
+print(m(0.1) + m(0.2) == m(0.3))        // true ($0.30)", "lube")
+  } else if tab == "pipes" {
+    imut words = split(trim(phrase))
+    imut filtered = words | filter(fn(w) => len(w) >= min_len) | map(upper) | sort()
+    mut orig = [10, 20, 30]
+    mut copy_list = orig
+    for k in 0..cow_pushes {
+      copy_list.push((k + 4) * 10)
+    }
+
+    left_pane = div({class: "lab-controls"},
+      div({class: "lab-field"},
+        label("Input Text (split | filter | map | sort)"),
+        field({key: "in-pipes", class: "lab-input", value: phrase, oninput: h.on_phrase})
+      ),
+      div({class: "lab-field"},
+        label("Filter & Copy-on-Write Detach"),
+        div({class: "lab-btn-row"},
+          button({type: "button", class: active_cls(min_len == 3, "mini-btn"), onclick: h.set_min_3}, "len >= 3"),
+          button({type: "button", class: active_cls(min_len == 4, "mini-btn"), onclick: h.set_min_4}, "len >= 4"),
+          button({type: "button", class: active_cls(min_len == 5, "mini-btn"), onclick: h.set_min_5}, "len >= 5"),
+          button({type: "button", class: "mini-btn", onclick: h.bump_cow}, "Mutate copy ({cow_pushes}x)")
+        )
+      ),
+      div({class: "lab-output-box"},
+        div({class: "lab-out-meta"}, "Piped output ({len(filtered)} words)"),
+        div({class: "lab-result-hi"}, "[" + join(filtered, ", ") + "]"),
+        div({class: "lab-out-meta"}, "Original a: {orig}  ·  Detached copy b: {copy_list}")
+      )
+    )
+    right_pane = code_window("pipes_and_cow.lube", "imut result = phrase.split()
+  | filter(fn(w) => len(w) >= {min_len})
+  | map(upper)
+  | sort()
+
+mut a = [10, 20, 30]
+mut b = a        // O(1) CoW share; zero copy until mutation
+b.push(40)       // Detaches b cleanly; `a` stays untouched
+print(a)         // {orig}
+print(b)         // {copy_list}", "lube")
+  } else if tab == "systems" {
+    imut clipped = clip_utf8(hash_input, 80)
+    imut res = compute_fnv1a_hex(clipped)
+    mut preview_hex = res.hex_bytes
+    if len(preview_hex) > 56 {
+      preview_hex = slice(preview_hex, 0, 56) + "..."
+    }
+
+    left_pane = div({class: "lab-controls"},
+      div({class: "lab-field"},
+        label("UTF-8 Payload -> Bytes -> uint64 FNV-1a"),
+        field({key: "in-systems", class: "lab-input", value: hash_input, oninput: h.on_hash_in})
+      ),
+      div({class: "lab-output-box"},
+        div({class: "lab-out-meta"}, "64-bit FNV-1a digest (uint64 wrapping_mul)"),
+        div({class: "lab-result-hi"}, res.dec),
+        div({class: "lab-out-meta"}, "UTF-8 ({res.nbytes} B): 0x{preview_hex}")
+      )
+    )
+    right_pane = code_window("fnv1a_systems.lube", "fn fnv1a(data: Bytes): uint64 \{
+  mut h = uint64(\"14695981039346656037\")
+  for i in 0..len(data) \{
+    h = (h ^ uint64(data[i])).wrapping_mul(uint64(\"1099511628211\"))
+  \}
+  return h
+\}
+
+imut payload = Bytes(\"{replace(clipped, "\"", "\\\"")}\")
+print(fnv1a(payload))   // {res.dec}", "lube")
+  } else {
+    imut shown = PLUGINS_CATALOG.filter(fn(p) => plug_cat == "all" or p.cat == plug_cat)
+    left_pane = div({class: "lab-controls"},
+      div({class: "lab-field"},
+        label("Filter Built-in C99 Plugins"),
+        div({class: "lab-btn-row"},
+          button({type: "button", class: active_cls(plug_cat == "all", "mini-btn"),     onclick: h.cat_all},     "All (18)"),
+          button({type: "button", class: active_cls(plug_cat == "systems", "mini-btn"), onclick: h.cat_systems}, "Systems"),
+          button({type: "button", class: active_cls(plug_cat == "io", "mini-btn"),      onclick: h.cat_io},      "I/O & Web"),
+          button({type: "button", class: active_cls(plug_cat == "gfx", "mini-btn"),     onclick: h.cat_gfx},     "Graphics"),
+          button({type: "button", class: active_cls(plug_cat == "math", "mini-btn"),    onclick: h.cat_math},    "Math"),
+          button({type: "button", class: active_cls(plug_cat == "ai", "mini-btn"),      onclick: h.cat_ai},      "AI & Tensors")
+        )
+      ),
+      div({class: "plugin-grid"},
+        shown.map(fn(pl) => a({class: "plugin-card", href: pl.href},
+          div({class: "plugin-top"},
+            span({class: "plugin-name"}, pl.name),
+            span({class: "tag"}, pl.cat)
+          ),
+          p({class: "plugin-desc"}, pl.desc)
+        ))
+      )
+    )
+    right_pane = code_window("plugins_demo.lube", "import array as np
+import learn
+import llm
+
+imut a = np.array([[4.0, 1.0], [2.0, 3.0]])
+print(np.solve(a, [1.0, 2.0]))          // [0.1, 0.6]
+
+imut [X, y] = learn.make_moons(\{n_samples: 1000, noise: 0.2\})
+imut rf = learn.RandomForestClassifier(\{n_estimators: 50\}).fit(X, y)
+print(rf.score(X, y))
+
+imut model = llm.load(\"stories15M-q8_0.gguf\")
+print(model.generate(\"Once upon a time\", \{max_tokens: 24\}))", "lube")
+  }
+
+  return div({class: "lab-shell"},
+    div({class: "lab-topbar"},
+      div({class: "lab-tabs"},
+        button({type: "button", class: active_cls(tab == "money",   "lab-tab"), onclick: h.set_tab_money},   "Exact Money"),
+        button({type: "button", class: active_cls(tab == "pipes",   "lab-tab"), onclick: h.set_tab_pipes},   "Pipes & CoW"),
+        button({type: "button", class: active_cls(tab == "systems", "lab-tab"), onclick: h.set_tab_systems}, "Systems uint64"),
+        button({type: "button", class: active_cls(tab == "plugins", "lab-tab"), onclick: h.set_tab_plugins}, "18 Plugins")
+      ),
+      span({class: "live-badge"},
+        span({class: "live-dot"}),
+        span("Live Lube WebSocket")
+      )
+    ),
+    div({class: "lab-body"},
+      div({class: "lab-pane"}, left_pane),
+      div({class: "lab-pane"}, right_pane)
+    )
+  )
+}
+
+fn LiveLab() component {
+  mut tab = "money"
+  mut amount_txt = "100.00"
+  mut split_ways = 3
+  mut phrase = "the quick brown fox jumps over the lazy pure c99 dog"
+  mut min_len = 4
+  mut cow_pushes = 1
+  mut hash_input = "lubelang.org — zero GC, zero null"
+  mut plug_cat = "all"
+
+  fn set_tab_money()   { tab = "money" }
+  fn set_tab_pipes()   { tab = "pipes" }
+  fn set_tab_systems() { tab = "systems" }
+  fn set_tab_plugins() { tab = "plugins" }
+
+  fn on_amount(v) { amount_txt = v }
+  fn set_ways_2() { split_ways = 2 }
+  fn set_ways_3() { split_ways = 3 }
+  fn set_ways_4() { split_ways = 4 }
+  fn set_ways_7() { split_ways = 7 }
+
+  fn on_phrase(v) { phrase = v }
+  fn set_min_3()  { min_len = 3 }
+  fn set_min_4()  { min_len = 4 }
+  fn set_min_5()  { min_len = 5 }
+  fn bump_cow()   { cow_pushes = (cow_pushes % 6) + 1 }
+
+  fn on_hash_in(v) { hash_input = v }
+
+  fn cat_all()     { plug_cat = "all" }
+  fn cat_systems() { plug_cat = "systems" }
+  fn cat_io()      { plug_cat = "io" }
+  fn cat_gfx()     { plug_cat = "gfx" }
+  fn cat_math()    { plug_cat = "math" }
+  fn cat_ai()      { plug_cat = "ai" }
+
+  return render_live_lab(tab, amount_txt, split_ways, phrase, min_len, cow_pushes, hash_input, plug_cat, {
+    set_tab_money: set_tab_money, set_tab_pipes: set_tab_pipes,
+    set_tab_systems: set_tab_systems, set_tab_plugins: set_tab_plugins,
+    on_amount: on_amount, set_ways_2: set_ways_2, set_ways_3: set_ways_3,
+    set_ways_4: set_ways_4, set_ways_7: set_ways_7,
+    on_phrase: on_phrase, set_min_3: set_min_3, set_min_4: set_min_4,
+    set_min_5: set_min_5, bump_cow: bump_cow,
+    on_hash_in: on_hash_in,
+    cat_all: cat_all, cat_systems: cat_systems, cat_io: cat_io,
+    cat_gfx: cat_gfx, cat_math: cat_math, cat_ai: cat_ai
+  })
+}
+
+// ============================================================================
+// 5. Pages: Minimalist Front Page (`/`) + Consistent Subpages
+// ============================================================================
+fn HomePage() {
+  return div({class: "site-shell"},
+    site_nav("home"),
+    main({class: "site-main"},
+      section({class: "hero"},
+        div({class: "container hero-grid"},
+          div({class: "hero-copy"},
+            div({class: "eyebrow"}, "Pure C99 · Value Semantics · Native AOT"),
+            h1({class: "hero-title"}, "Scripting ergonomics. Systems speed."),
+            p({class: "hero-lead"},
+              "Lube is a general-purpose and systems language built from scratch in pure C99. Deterministic copy-on-write values with zero garbage collection, no null, and standalone native binaries."
+            ),
+            div({class: "install-box"},
+              div({id: "install-line", class: "install-cmd"},
+                span({class: "install-prompt"}, "$"),
+                span("curl -fsSL https://lubelang.org/install.sh | sh")
+              ),
+              button({type: "button", class: "copy-btn", "data-copy": "curl -fsSL https://lubelang.org/install.sh | sh"}, "Copy")
+            ),
+            div({class: "hero-actions"},
+              a({class: "btn btn-primary",   href: "/docs/language"}, "Read the Docs"),
+              a({class: "btn btn-secondary", href: "/lab"},           "Playground"),
+              a({class: "text-link",         href: "https://github.com/lubelang/lube/releases/tag/v0.1.0"}, "Release v0.1.0 ->")
+            )
+          ),
+          code_window("example.lube", HERO_CODE, "lube")
+        )
+      ),
+
+      section({class: "metrics-section"},
+        div({class: "container"},
+          div({class: "stat-strip"},
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "0.7x Rust"),
+              div({class: "stat-label"}, "Geometric mean elapsed time vs rustc -O3 across 10 benchmarks")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "142 KB"),
+              div({class: "stat-label"}, "Standalone tree-shaken binary with --build --small")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "0 GC · 0 Null"),
+              div({class: "stat-label"}, "Single-owner copy-on-write values and inline short strings")
+            ),
+            div({class: "stat-cell"},
+              div({class: "stat-val"}, "18 Plugins"),
+              div({class: "stat-label"}, "Zero-dependency C99 I/O, Web, 3D, FFI, Sync, Tensors & LLMs")
+            )
+          )
+        )
+      ),
+
+      section({class: "section"},
+        div({class: "container"},
+          div({class: "highlights-grid"},
+            div({class: "highlight-col"},
+              div({class: "highlight-idx"}, "01"),
+              h2({class: "highlight-title"}, "Deterministic memory without GC"),
+              p({class: "highlight-desc"},
+                "Every value has a single owner with copy-on-write mutation and inline short strings (<= 10 B). No garbage-collector pauses, reference cycles, or lifetime annotations."
+              ),
+              a({class: "text-link", href: "/docs/language"}, "Language Guide ->")
+            ),
+            div({class: "highlight-col"},
+              div({class: "highlight-idx"}, "02"),
+              h2({class: "highlight-title"}, "Script in dev, native AOT in prod"),
+              p({class: "highlight-desc"},
+                "Run .lube scripts directly, hot-reload statefully on save (--hot), or compile to standalone native executables (--build --native --fast) with any C99 compiler."
+              ),
+              a({class: "text-link", href: "/docs/native-and-tooling"}, "Native & Tooling ->")
+            ),
+            div({class: "highlight-col"},
+              div({class: "highlight-idx"}, "03"),
+              h2({class: "highlight-title"}, "Systems access & batteries included"),
+              p({class: "highlight-desc"},
+                "Drop into explicit unsafe blocks for raw pointers, C ABI FFI, and lock-free atomics — or import built-in WebSockets, 3D rendering, BLAS arrays, and GGUF LLMs."
+              ),
+              a({class: "text-link", href: "/docs/plugins"}, "Explore 18 Plugins ->")
+            )
+          ),
+
+          div({class: "sub-block"},
+            div({class: "sub-block-head"},
+              div({class: "eyebrow"}, "Production Desktop Software · Zero Electron"),
+              h2("Flagship native apps built in Lube + pure C99"),
+              p("Full-scale developer tools shipping as tiny standalone binaries and native macOS .app bundles — hundreds of times smaller than Electron equivalents.")
+            ),
+            div({class: "showcase-grid"},
+              article({class: "shot-card"},
+                div({class: "shot-img-wrap"},
+                  img({src: "/assets/showcase/lube-code.png", alt: "Lube Code (lcode) native VS Code IDE"})
+                ),
+                div({class: "shot-body"},
+                  span({class: "tag"}, "3.44 MB Runtime · 783 KB Binary · 417x Smaller"),
+                  h3("Lube Code (lcode) — Native VS Code IDE"),
+                  p("Clean-room Visual Studio Code workbench in Lube + pure C99 with real POSIX forkpty terminals, Retina canvas minimap, 100% vector SVG icons, sub-50ms lube --hot reload, and unmodified VS Code extensions (Antigravity, Copilot Chat, Claude Code)."),
+                  div({class: "hero-actions"},
+                    a({class: "btn btn-secondary", href: "https://lubecode.org"}, "lubecode.org ->"),
+                    a({class: "text-link", href: "https://github.com/lubelang/lube-code"}, "GitHub ->")
+                  )
+                )
+              ),
+              article({class: "shot-card"},
+                div({class: "shot-img-wrap"},
+                  img({src: "/assets/showcase/lube-git.png", alt: "Lube Git (lgit) native GitHub Desktop client"})
+                ),
+                div({class: "shot-body"},
+                  span({class: "tag"}, "3.9 MB macOS .app · 568 KB Binary · 290x Smaller"),
+                  h3("Lube Git (lgit) — Native GitHub Desktop"),
+                  p("100% GitHub Desktop (v4.0.1) workflow, Primer themes, and all 382 vector Octicons in Lube + pure C99 — partial hunk & single-line staging, Unified/Split & 4-mode Image diffs, interactive conflict resolution, GitHub PRs/CI checks, and Shift+Cmd+A Open in Lube Code."),
+                  div({class: "hero-actions"},
+                    a({class: "btn btn-secondary", href: "https://github.com/lubelang/lube-git/releases/tag/v0.1.0"}, "Download macOS .dmg v0.1.0"),
+                    a({class: "text-link", href: "https://github.com/lubelang/lube-git"}, "GitHub ->")
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
+fn PlaygroundPage() component {
+  mut lab = LiveLab()
+  return div({class: "site-shell"},
+    site_nav("lab"),
+    main({class: "site-main"},
+      page_header(
+        "Playground",
+        "Interactive Lube Runtime",
+        "This site runs on Lube's built-in HTTP and WebSocket server (import web.*). Every input below executes real .lube code on the server."
+      ),
+      section({class: "page-body"},
+        div({class: "container"}, lab)
+      )
+    ),
+    site_footer()
+  )
+}
+
+fn ShowcasePage() {
+  return div({class: "site-shell"},
+    site_nav("showcase"),
+    main({class: "site-main"},
+      page_header(
+        "Showcase",
+        "Built with Pure-C99 Lube",
+        "Production native desktop software (Lube Code & Lube Git), pure-C99 3D software rendering, playable games, and procedural audio."
+      ),
+      section({class: "page-body"},
+        div({class: "container"},
+          div({class: "showcase-grid"},
+            SHOWCASE_ITEMS.map(fn(it) => article({class: "shot-card"},
+              div({class: "shot-img-wrap"},
+                img({src: it.img, alt: it.title})
+              ),
+              div({class: "shot-body"},
+                span({class: "tag"}, it.tag),
+                h3(it.title),
+                p(it.desc),
+                len(it.href) > 0 and a({class: "text-link", href: it.href}, it.cta) or span(),
+                div({class: "shot-cmd"}, "$ " + it.cmd)
+              )
+            ))
+          ),
+          div({class: "sub-block"},
+            div({class: "sub-block-head"},
+              h2("Per-pixel Blinn-Phong & soft shadows in 15 lines"),
+              p("OBJ loading, normal mapping, subsurface scattering, and 2x2 PCF directional shadow passes in pure C99.")
+            ),
+            code_window("examples/teapot3d.lube", "import gfx.*
+import gfx3d.*
+
+imut win = window(640, 480, \"Lube 3D Studio\", 2)
+imut ren = Renderer(640, 480)
+imut cam = Camera(\{fov: 0.54, near: 0.1, far: 40.0\})
+imut mesh = load_obj(\"teapot.obj\")
+
+cam.orbit(0.36, 0.34, 6.5, [0.0, 0.5, 0.0])
+ren.set_ambient(0.18, 0.19, 0.23)
+ren.set_light([0.55, 0.74, 0.48], 0.95, rgb(255, 248, 236))
+
+ren.begin_shadow_pass([0.55, 0.74, 0.48], [0, 0.5, 0], 3.5, 384, 0.006)
+ren.draw_shadow(mesh)
+ren.draw_mesh(win, mesh, cam, \{mode: \"phong\", specular: 0.92, shininess: 140, receive_shadows: true\})", "lube")
+          )
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
+fn benchmark_cards_view() {
+  return div({class: "bench-grid"},
+    div({class: "bench-card"},
+      h3("Native Speed vs. Rust (Elapsed Time — Shorter is Faster)"),
+      p({class: "bench-sub"}, "bench/vs_rust across 10 workloads: maps, loop, trees, sieve, strings, fib, hello, methods, sort, nbody"),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Lube (--build --native --fast)"), span("0.7x geo mean (10/10 faster)")),
+        div({class: "bar-track"}, div({class: "bar-fill w-70"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Rust (rustc -C opt-level=3)"), span("1.0x baseline")),
+        div({class: "bar-track"}, div({class: "bar-fill muted w-100"}))
+      )
+    ),
+    div({class: "bench-card"},
+      h3("Scripting & ML Speedup vs. Python 3 / scikit-learn"),
+      p({class: "bench-sub"}, "1,100-case cross-domain suite, 1-hour soak & multi-core ML training (shorter bar = faster)"),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Lube (1-hr 7,019-round soak)"), span("9.5x faster")),
+        div({class: "bar-track"}, div({class: "bar-fill w-11"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Lube RandomForest (all cores)"), span("3x - 18x faster")),
+        div({class: "bar-track"}, div({class: "bar-fill w-16"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Python 3.13 + NumPy / sklearn"), span("1.0x reference")),
+        div({class: "bar-track"}, div({class: "bar-fill muted w-100"}))
+      )
+    ),
+    div({class: "bench-card"},
+      h3("Standalone Binary Footprint & Cold Startup"),
+      p({class: "bench-sub"}, "Self-contained executables with zero runtime dependencies"),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Lube --build --small"), span("142 KB · sub-ms startup")),
+        div({class: "bar-track"}, div({class: "bar-fill w-6"}))
+      ),
+      div({class: "bar-row"},
+        div({class: "bar-meta"}, span("Lube full CLI + 18 plugins"), span("3.1 MB · 0 external deps")),
+        div({class: "bar-track"}, div({class: "bar-fill muted w-33"}))
+      )
+    ),
+    div({class: "bench-card"},
+      h3("Sanitizers, Memory Safety & Test Coverage"),
+      p({class: "bench-sub"}, "Verified continuously on Linux, macOS, Windows, Android & iOS"),
+      div({class: "tag-list"},
+        span({class: "tag"}, "100.00% Line & Function Coverage"),
+        span({class: "tag"}, "ASan + UBSan: 95/95"),
+        span({class: "tag"}, "TSan: 0 Data Races"),
+        span({class: "tag"}, "0 Leaks (7,019 Rounds)"),
+        span({class: "tag"}, "46 MB Peak RSS (1-hr Soak)")
+      )
+    )
+  )
+}
+
+fn BenchmarksPage() {
+  return div({class: "site-shell"},
+    site_nav("benchmarks"),
+    main({class: "site-main"},
+      page_header(
+        "Benchmarks",
+        "Performance, Footprint & Safety",
+        "Measured reproducibly against Rust (rustc -O3), Python 3.13, NumPy, and scikit-learn, backed by 100% line and function coverage."
+      ),
+      section({class: "page-body"},
+        div({class: "container"},
+          benchmark_cards_view(),
+          div({class: "sub-block"},
+            div({class: "sub-block-head"},
+              h2("Reproduce locally"),
+              p("Every benchmark harness, sanitizer build, and coverage check ships in the repository.")
+            ),
+            code_window("terminal", "git clone https://github.com/lubelang/lube.git
+cd lube
+make -j4                        # build ./lube, liblube.a, and all 18 plugins
+make test                       # 95 test suites
+make check                      # AddressSanitizer + UndefinedBehaviorSanitizer + leak check
+make tsan                       # ThreadSanitizer across isolates
+make coverage                   # 100.00% function & line coverage
+
+./lube --build --small --native --fast app.lube -o app", "sh"),
+            div({class: "hero-actions"},
+              a({class: "btn btn-secondary", href: "/docs/architecture-and-testing"}, "Read Architecture & Benchmark Tables ->")
+            )
+          )
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
+fn DocsPage(slug) {
+  mut idx = find_index(DOC_GUIDES, fn(g) => g.slug == slug)
+  if idx < 0 { idx = 0 }
+  imut cur = DOC_GUIDES[idx]
+  imut doc = DOCS_CACHE[cur.slug]
+
+  mut prev_node = div()
+  if idx > 0 {
+    imut pg = DOC_GUIDES[idx - 1]
+    prev_node = a({class: "pager-card", href: "/docs/" + pg.slug},
+      span({class: "pager-dir"}, "Previous"),
+      span({class: "pager-title"}, pg.short)
+    )
+  }
+  mut next_node = div()
+  if idx + 1 < len(DOC_GUIDES) {
+    imut ng = DOC_GUIDES[idx + 1]
+    next_node = a({class: "pager-card", href: "/docs/" + ng.slug},
+      span({class: "pager-dir"}, "Next"),
+      span({class: "pager-title"}, ng.short)
+    )
+  }
+
+  return div({class: "site-shell"},
+    site_nav("docs"),
+    main({class: "site-main"},
+      page_header(
+        "Documentation · " + cur.badge,
+        doc.title,
+        cur.blurb
+      ),
+      div({class: "container docs-layout"},
+        aside({class: "docs-sidebar"},
+          p({class: "sidebar-group-title"}, "Guides"),
+          nav({class: "sidebar-nav"},
+            DOC_GUIDES.map(fn(g) => a({
+              class: active_cls(g.slug == cur.slug, "sidebar-link"),
+              href: "/docs/" + g.slug
+            }, g.short))
+          )
+        ),
+        article({class: "doc-prose"},
+          raw(doc.html),
+          div({class: "doc-pager"}, prev_node, next_node)
+        ),
+        aside({class: "docs-toc"},
+          p({class: "sidebar-group-title"}, "On This Page"),
+          ul({class: "toc-list"},
+            doc.toc.map(fn(item) => li({class: item.level == 3 and "toc-h3" or "toc-h2"},
+              a({href: "#" + item.id}, item.title)
+            ))
+          )
+        )
+      )
+    ),
+    site_footer()
+  )
+}
+
+// ============================================================================
+// 6. Smoke Test Mode (`--smoke-test`) & Production HTTP/WebSocket Server
+// ============================================================================
+if smoke_test {
+  imut home_html  = html(HomePage())
+  imut show_html  = html(ShowcasePage())
+  imut bench_html = html(BenchmarksPage())
+  assert(contains(home_html, "Scripting ergonomics. Systems speed."), "home hero missing")
+  assert(contains(home_html, "Lube Git (lgit)"), "lube-git missing on home")
+  assert(contains(show_html, "Utah Teaset"), "showcase missing")
+  assert(contains(show_html, "Lube Git (lgit)"), "lube-git missing on showcase")
+  assert(contains(bench_html, "142 KB"), "benchmarks missing")
+  assert(contains(LLMS_TXT, "# Lube Programming Language"), "llms.txt header missing")
+  assert(len(LLMS_FULL_TXT) > 150000, "llms-full.txt bundle incomplete")
+  for g in DOC_GUIDES {
+    imut dh = html(DocsPage(g.slug))
+    assert(len(dh) > 2000, "doc page too short: " + g.slug)
+  }
+  print("lubelang.org smoke test passed: minimalist home, showcase, benchmarks, llms.txt/llms-full.txt, and all {len(DOC_GUIDES)} docs guides pre-rendered cleanly!")
+  exit(0)
+}
+
+imut PAGE_ASSETS = {
+  styles:  ["/assets/site.css"],
+  scripts: ["/assets/site.js"]
+}
+
+imut app = App({
+  host: "127.0.0.1",
+  trust_proxy: true,
+  policy: {
+    hosts: ["lubelang.org", "www.lubelang.org", "127.0.0.1", "localhost"]
+  }
+})
+
+app.static("/assets", PUBLIC_DIR)
+
+app.get("/healthz", fn(req) => "ok")
+
+app.get("/favicon.ico", fn(req) => {
+  status: 302,
+  headers: {"Location": "/assets/favicon.svg"},
+  body: ""
+})
+
+app.get("/install.sh", fn(req) => {
+  type: "text/x-shellscript; charset=utf-8",
+  body: read_file(PUBLIC_DIR + "/install.sh")
+})
+
+app.get("/llms.txt", fn(req) => {
+  type: "text/plain; charset=utf-8",
+  body: LLMS_TXT
+})
+
+app.get("/llms-full.txt", fn(req) => {
+  type: "text/plain; charset=utf-8",
+  body: LLMS_FULL_TXT
+})
+
+app.get("/robots.txt", fn(req) => "User-agent: *\nAllow: /\nSitemap: https://lubelang.org/sitemap.xml\n")
+
+app.get("/sitemap.xml", fn(req) {
+  mut urls = ["/", "/lab", "/showcase", "/benchmarks", "/llms.txt", "/llms-full.txt",
+              "/docs/language", "/docs/systems", "/docs/native-and-tooling",
+              "/docs/plugins", "/docs/stdlib", "/docs/embedding-and-mobile",
+              "/docs/architecture-and-testing"]
+  mut xml = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+             "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
+  for u in urls {
+    xml.push("  <url><loc>https://lubelang.org" + u + "</loc></url>")
+  }
+  xml.push("</urlset>")
+  return {type: "application/xml; charset=utf-8", body: join(xml, "\n")}
+})
+
+app.page("/", fn(req) => HomePage(), {
+  title: "Lube — General-Purpose & Systems Programming Language in Pure C99",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/lab", fn(req) => PlaygroundPage(), {
+  title: "Playground — Lube Programming Language",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/showcase", fn(req) => ShowcasePage(), {
+  title: "Showcase — Lube Programming Language",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/benchmarks", fn(req) => BenchmarksPage(), {
+  title: "Benchmarks — Lube Programming Language",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+app.page("/docs", fn(req) => DocsPage("language"), {
+  title: "Documentation — Lube Programming Language",
+  styles: PAGE_ASSETS.styles,
+  scripts: PAGE_ASSETS.scripts
+})
+
+for g in DOC_GUIDES {
+  imut slug = g.slug
+  imut doc_title = DOCS_CACHE[slug].title + " — Lube Documentation"
+  imut raw_md = DOCS_CACHE[slug].raw
+  app.get("/docs/" + slug + ".md", fn(req) => {
+    type: "text/markdown; charset=utf-8",
+    body: raw_md
+  })
+  app.page("/docs/" + slug, fn(req) => DocsPage(slug), {
+    title: doc_title,
+    styles: PAGE_ASSETS.styles,
+    scripts: PAGE_ASSETS.scripts
+  })
+}
+
+print("lubelang.org Lube web server listening on http://127.0.0.1:{listen_port}")
+app.serve(listen_port)

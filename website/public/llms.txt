@@ -1,0 +1,41 @@
+# Lube Programming Language
+
+> Lube is a general-purpose and systems programming language written from scratch in pure C99 — featuring deterministic single-owner copy-on-write value semantics, zero garbage collection, no borrow checker, no null, 18 zero-dependency built-in C99 plugins, and standalone native AOT binary compilation (`--build --native --fast`).
+
+Lube combines scripting ergonomics (no semicolons, `{expr}` string interpolation, closures, `|` pipes, UFCS method calls, `on` reactive observers, and live WebSocket `component` UIs) with systems-level control (`int8..uint64` sized integers, explicit `unsafe { ... }` blocks, `mem` raw buffers/arenas/C-ABI structs, dynamic `ffi`, POSIX `sys`, and lock-free `sync` primitives).
+
+## Key Language Rules for AI Agents
+
+- **Bindings**: Use `imut x = 1` (deeply immutable) and `mut y = 2` (mutable, preserves initial type). Never use `let`, `var`, or `const`.
+- **No null**: Lube has no `null`, `nil`, or `undefined`. Missing lookups use defaults (`get(obj, "key", fallback)`) or `has(obj, "key")`.
+- **Functions & Pass-by-Reference**: `fn add(a: Number, b: Number): Number { return a + b }`, short lambdas `fn(x) => x * 2`, and explicit pass-by-reference `fn push_item(&list: List, v) { list.push(v) }` called as `push_item(&items, 42)`.
+- **Pipes & String Interpolation**: `words | filter(fn(w) => len(w) > 3) | map(upper) | sort()`; double-quoted strings interpolate `{expr}` directly (escape literal braces as `\{` and `\}`).
+- **Exact Money & Bytes**: `m(0.1) + m(0.2) == m(0.3)` (64-bit fixed-point decimal `Money` with `.split(n)`), and copy-on-write `Bytes` buffers.
+- **Systems & Concurrency**: Sized integers (`int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, `uint64`) are overflow-checked by default (with `.wrapping_add`, `.wrapping_mul`, bitwise `& | ^ ~ << >>`). Raw pointers and C FFI require `unsafe { ... }`. Concurrency uses isolated OS threads (`spawn(fn, args...)` + `channel()`) or shared-memory `sync` primitives (`AtomicInt`, `Mutex`, `RwLock`, `WaitGroup`, `SharedBuf`).
+- **CLI & Native Compilation**:
+  - Run script: `lube app.lube`
+  - Syntax & static check: `lube --check app.lube`
+  - Live stateful hot reload: `lube --hot app.lube`
+  - Standalone native AOT binary: `lube --build --native --fast app.lube -o app` (add `--small` for ~142 KB tree-shaken binaries)
+
+## Documentation
+
+- [Full Documentation Bundle (llms-full.txt)](https://lubelang.org/llms-full.txt): Complete single-file Markdown bundle containing all 7 official Lube guides.
+- [Language Guide](https://lubelang.org/docs/language.md): Value semantics, copy-on-write, `imut`/`mut`, types, functions, `&ref` parameters, pipes, classes, reactivity (`on`), `component`, isolates, `Bytes`, and exact `Money`.
+- [Systems Programming](https://lubelang.org/docs/systems.md): Sized integers (`int8..uint64`), bitwise and wrapping arithmetic, explicit `unsafe` blocks, raw memory (`mem`), dynamic C ABI FFI (`ffi`), POSIX/OS (`sys`), and shared-memory concurrency (`sync`).
+- [Native Code & Tooling](https://lubelang.org/docs/native-and-tooling.md): Standalone `--build` executables, `--native --fast` C99/machine codegen, `--small` tree-shaking, `--hot` live reload, and `--debug` interactive debugging.
+- [Built-in Plugins & C Plugin API](https://lubelang.org/docs/plugins.md): Complete guide to all 18 built-in plugins (`fs`, `net`, `audio`, `gfx`, `gfx3d`, `web`, `math`, `cmath`, `statistics`, `random`, `array`, `nn`, `learn`, `llm`, `mem`, `ffi`, `sys`, `sync`) and writing native C plugins (`lube_plugin.h`).
+- [Standard Library Reference](https://lubelang.org/docs/stdlib.md): Complete quick-reference tables of all 147 core globals, type methods, and plugin symbols.
+- [Embedding & Mobile](https://lubelang.org/docs/embedding-and-mobile.md): Embedding Lube in C (`lube_embed.h`) and C++ (`lube_embed.hpp`) hosts, plus Android and iOS builds.
+- [Architecture, Benchmarks & Testing](https://lubelang.org/docs/architecture-and-testing.md): Dual-tier bytecode VM and native AOT compiler architecture, ASan/UBSan/TSan sanitizer suites, 100% coverage harness, and Rust/Python benchmarks.
+
+## Ecosystem & Links
+
+- [Install Script](https://lubelang.org/install.sh): One-line POSIX shell installer (`curl -fsSL https://lubelang.org/install.sh | sh`).
+- [Interactive Playground](https://lubelang.org/lab): Live WebSocket Lube runtime playground.
+- [Benchmarks](https://lubelang.org/benchmarks): Performance vs. `rustc -O3` (0.7x geometric mean across 10 workloads) and Python 3.
+- [Showcase](https://lubelang.org/showcase): Production desktop software (`Lube Code`, `Lube Git`), pure-C99 software 3D rendering (`gfx3d`), games, and audio demos.
+- [Lube Code (lcode)](https://lubecode.org): Native 3.44 MB VS Code-compatible IDE built in Lube and pure C99 (`https://github.com/lubelang/lube-code`).
+- [Lube Git (lgit)](https://github.com/lubelang/lube-git): Native 3.9 MB GitHub Desktop-compatible Git client built in Lube and pure C99 (568 KB standalone binary, 290x smaller than Electron GitHub Desktop).
+- [GitHub Repository](https://github.com/lubelang/lube): Official MIT-licensed source repository.
+- [Editor Tooling](https://github.com/lubelang/lube-editors): Official VS Code extension (`lube-editors`).
