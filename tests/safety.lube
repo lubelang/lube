@@ -207,8 +207,8 @@ imut big_a = np.broadcast_to(np.zeros(1), [1025, 1024, 1024, 1])
 imut big_b = np.broadcast_to(np.zeros(1), [1, 1, 1, 1024])
 tries(fn() => np.where(true, big_a, big_b))
 tries(fn() => np.isclose(big_a, big_b))
-imut big_q = np.broadcast_to(np.zeros(1), [1024, 1024, 1024])
-tries(fn() => np.quantile(np.zeros([1025, 2]), big_q, 1))
+imut big_q = np.broadcast_to(np.zeros(1), [1048577])
+tries(fn() => np.quantile(np.broadcast_to(np.zeros(1), [1048577, 1]), big_q, 1))
 
 // unique on empty array
 print("unique empty:", np.unique([]).shape)
@@ -333,7 +333,8 @@ print("nn cat 55:", cat_xs[0].grad.item(), cat_xs[54].grad.item())
 tries(fn() => nn.cat([nn.zeros(1), nn.zeros(1)], 1e20))
 tries(fn() => nn.cat([nn.tensor(np.broadcast_to(np.zeros(1), [1024, 1024, 1024, 1024])),
                       nn.tensor(np.broadcast_to(np.zeros(1), [1024, 1024, 1024, 1024]))], 0))
-tries(fn() => nn.embedding(np.broadcast_to(np.zeros(1, "int64"), [1024, 1024, 1024]), nn.zeros([2, 1025])))
+tries(fn() => nn.embedding(np.broadcast_to(np.zeros(1, "int64"), [1048577]),
+                           nn.tensor(np.broadcast_to(np.zeros(1), [2, 1048577]))))
 tries(fn() => nn.conv2d(nn.zeros([1, 1, 2, 2]), nn.zeros([1, 1, 5, 5]), {stride: 4}))
 tries(fn() => nn.conv2d(nn.zeros([1, 1, 2, 2]), nn.zeros([1, 1, 1, 1]), {stride: 1e20}))
 tries(fn() => nn.conv2d(nn.zeros([1, 1, 2, 2]), nn.zeros([1, 1, 1, 1]), {padding: 1000000}))
