@@ -128,21 +128,22 @@ static void w_code(Writer *w, const Code *c) {
     }
     w_u32(o, (uint32_t)c->nconsts);
     for (int i = 0; i < c->nconsts; i++) {
-        Value v = c->consts[i];
-        w_u32(o, (uint32_t)v.type | (uint32_t)v.ikind << 8);
-        if (v.type == VAL_OBJ) {
-            w_str(w, AS_STRING(v));  /* (constants are strings, Numbers, Bools, sized ints) */
-        } else if (v.type == VAL_STR) {  /* a short str: its bytes, in two words (its length is in ikind) */
+        const Value *vp = &c->consts[i];
+        w_u32(o, (uint32_t)vp->type | (uint32_t)vp->ikind << 8);
+        if (vp->type == VAL_OBJ) {
+            w_str(w, AS_STRING(*vp));  /* (constants are strings, Numbers, Bools, sized ints) */
+        } else if (vp->type == VAL_STR) {  /* a short str: its bytes, in two words (its length is in ikind) */
             uint64_t lo = 0, hi = 0;  /* (byte i in bits 8i: the same image whatever the byte order) */
-            const unsigned char *b = (const unsigned char *)SSTR_CHARS(&v);
-            for (size_t k = 0; k < SSTR_LEN(v); k++) {
+            const unsigned char *b = (const unsigned char *)vp + offsetof(Value, sbytes);
+            size_t slen = vp->ikind <= LUBE_SSTR_MAX ? (size_t)vp->ikind : LUBE_SSTR_MAX;
+            for (size_t k = 0; k < slen; k++) {
                 if (k < 8) lo |= (uint64_t)b[k] << (8 * k);
                 else hi |= (uint64_t)b[k] << (8 * (k - 8));
             }
             w_u64(o, lo);
             w_u64(o, hi);
         } else {
-            w_u64(o, v.type == VAL_BOOL ? (uint64_t)v.as.boolean : v.as.u);
+            w_u64(o, vp->type == VAL_BOOL ? (uint64_t)vp->as.boolean : vp->as.u);
         }
     }
     w_u32(o, (uint32_t)c->nprotos);
