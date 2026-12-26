@@ -30,9 +30,13 @@ size_t lube_max_bytes = LUBE_DEFAULT_MAX_BYTES;
 #endif
 typedef struct {
     void *pool[POOL_CLASSES + 1];  /* each free block holds the next */
-    void *slabs;                   /* the memory they come from, 32 KB at a time (each holds the next first) */
+    void *slabs;                   /* the memory they come from (4 KB first slab per class, 32 KB after) */
     size_t live;                   /* objects currently alive in this thread */
     size_t vms;                    /* interpreters currently open in this thread */
+    unsigned char cold[POOL_CLASSES + 1];  /* first 4 slabs per size class stay <= 960 B (TINY) */
+#if POOL_CLASSES > 0
+    ObjList empty_list;            /* per-thread COW-shared empty [] (anchor rc=1, not counted in live) */
+#endif
 } MemPool;
 
 static LUBE_THREAD_LOCAL MemPool mem_pool;  /* one TLS lookup per operation instead of one per field */
@@ -49,10 +53,11 @@ static inline void *pool_get_from(MemPool *mp, size_t size, unsigned char *cls) 
     *cls = (unsigned char)c;
     void *p = mp->pool[c];
     if (!p) {  /* a new slab, cut into blocks of this size (its first 16 bytes: the list of slabs) */
-        char *slab = xmalloc(SLAB);
+        size_t slab_sz = mp->cold[c] < 4 ? (mp->cold[c]++, (size_t)960) : SLAB;
+        char *slab = xmalloc(slab_sz);
         *(void **)slab = mp->slabs;
         mp->slabs = slab;
-        size_t size_c = c * 16, n = (SLAB - 16) / size_c;
+        size_t size_c = c * 16, n = (slab_sz - 16) / size_c;
         for (size_t i = n; i > 1; i--) {
             void *b = slab + 16 + (i - 1) * size_c;
             *(void **)b = mp->pool[c];
@@ -80,9 +85,13 @@ void *lube_block_alloc(size_t size) {
     return pool_get_from(&mem_pool, size, &cls);
 }
 
-void lube_block_free(void *p, size_t size) {
+static inline void block_free_to(MemPool *mp, void *p, size_t size) {
     size_t c = (size + 15) / 16;
-    pool_put_to(&mem_pool, p, c > POOL_CLASSES ? 0 : (unsigned char)c);
+    pool_put_to(mp, p, c > POOL_CLASSES ? 0 : (unsigned char)c);
+}
+
+void lube_block_free(void *p, size_t size) {
+    block_free_to(&mem_pool, p, size);
 }
 
 void *lube_block_realloc(void *p, size_t old, size_t size) {
@@ -100,6 +109,10 @@ void *lube_block_realloc(void *p, size_t old, size_t size) {
  * objects is left, and none went to another thread: isolates send copies). */
 void lube_pool_drain(void) {
     MemPool *mp = &mem_pool;
+#if POOL_CLASSES > 0
+    mp->empty_list.obj.rc = 0;
+#endif
+    memset(mp->cold, 0, sizeof mp->cold);
     for (int c = 1; c <= POOL_CLASSES; c++) mp->pool[c] = NULL;
     while (mp->slabs) {
         void *next = *(void **)mp->slabs;
@@ -112,6 +125,51 @@ void lube_pool_vm_open(void) { mem_pool.vms++; }
 
 void lube_pool_vm_close(void) {
     if (mem_pool.vms > 0 && --mem_pool.vms == 0 && mem_pool.live == 0) lube_pool_drain();
+}
+
+void *lube_pool_current(void) { return &mem_pool; }
+
+Value lube_nv_empty(void *mp_ptr) {
+#if POOL_CLASSES > 0
+    MemPool *mp = (MemPool *)mp_ptr;
+    ObjList *l = &mp->empty_list;
+    if (LUBE_UNLIKELY(l->obj.rc == 0)) {
+        l->obj.rc = 1;
+        l->obj.type = OBJ_LIST;
+        l->obj.pool = 0;
+        l->count = 0;
+        l->capacity = 2;
+        l->items = l->inline_items;
+        l->elem = TT_ANY;
+    }
+    l->obj.rc++;
+    return OBJ_VAL(l);
+#else
+    (void)mp_ptr;
+    return OBJ_VAL(new_list());
+#endif
+}
+
+Value lube_nv_list2(void *mp_ptr, Value a, Value b) {
+#if POOL_CLASSES > 0
+    MemPool *mp = (MemPool *)mp_ptr;
+    unsigned char cls;
+    ObjList *l = (ObjList *)pool_get_from(mp, sizeof(ObjList), &cls);
+    l->obj.rc = 1;
+    l->obj.type = OBJ_LIST;
+    l->obj.pool = cls;
+    mp->live++;
+#else
+    (void)mp_ptr;
+    ObjList *l = (ObjList *)alloc_object(sizeof(ObjList), OBJ_LIST);
+#endif
+    l->count = 2;
+    l->capacity = 2;
+    l->items = l->inline_items;
+    l->elem = TT_ANY;
+    l->inline_items[0] = a;
+    l->inline_items[1] = b;
+    return OBJ_VAL(l);
 }
 
 Obj *alloc_object(size_t size, ObjType type) {
@@ -181,7 +239,7 @@ void obj_destroy(Obj *first) {
             ObjList *l = (ObjList *)o;
             if (l->count <= 16 || lube_any_objects(l->items, l->count))  /* (Numbers, Bools and short strs own nothing) */
                 for (size_t i = 0; i < l->count; i++) drop(&fl, l->items[i]);
-            if (l->items != l->inline_items) lube_block_free(l->items, l->capacity * sizeof(Value));
+            if (l->items != l->inline_items) block_free_to(mp, l->items, l->capacity * sizeof(Value));
         } else if (o->type == OBJ_MAP) {
             ObjMap *m = (ObjMap *)o;
             for (size_t i = 0; i < m->used; i++) {
@@ -189,8 +247,8 @@ void obj_destroy(Obj *first) {
                 drop(&fl, m->entries[i].key);
                 drop(&fl, m->entries[i].value);
             }
-            lube_block_free(m->entries, m->entry_cap * sizeof(MapEntry));
-            lube_block_free(m->index, m->index_cap ? MAP_INDEX_BYTES(m->index_cap) : 0);
+            block_free_to(mp, m->entries, m->entry_cap * sizeof(MapEntry));
+            block_free_to(mp, m->index, m->index_cap ? MAP_INDEX_BYTES(m->index_cap) : 0);
         } else if (o->type == OBJ_FUNCTION) {
             ObjFunction *f = (ObjFunction *)o;
             for (int i = 0; i < f->ncaptures; i++) drop(&fl, f->captures[i]);
@@ -206,7 +264,7 @@ void obj_destroy(Obj *first) {
             free(c->field_types);
         } else if (o->type == OBJ_BYTES) {
             ObjBytes *b = (ObjBytes *)o;
-            lube_block_free(b->data, b->cap);
+            block_free_to(mp, b->data, b->cap);
         } else if (o->type == OBJ_FOREIGN) {  /* a plugin's: it lets go of what it holds (a file closes) */
             lube_foreign_free((ObjForeign *)o);
         } else if (o->type == OBJ_CHANNEL) {  /* shared between isolates: counted apart */

@@ -495,3 +495,63 @@ class Bad extends F {}
 on a.123 { }
 ### parse error in import dotted name
 import a.123
+### non-ASCII letter inside a number
+imut x = 123π
+### unicode surrogate escape
+print("\u{D800}")
+### fn constructor in a class
+class A {
+  fn constructor() {}
+}
+### super() inside an on block in a constructor
+class A {
+  constructor() {}
+}
+class B extends A {
+  constructor() {
+    mut x = 0
+    on x { super() }
+  }
+}
+### return inside an unsafe expression
+fn f(): Number {
+  imut x = unsafe { return 1; 2 }
+  return x
+}
+### break leaving an unsafe expression
+while true {
+  imut x = unsafe { break; 1 }
+}
+### continue leaving an unsafe expression
+for i in 0..3 {
+  imut x = unsafe { continue; 1 }
+}
+### duplicate imut in a component
+fn Card(title) component {
+  imut title = "other"
+  return title
+}
+### import package aliased to a type name
+import math as Number
+### import member aliased to a type name
+import math.sin as String
+### import package colliding with a declaration
+import math
+fn math() => 1
+### assigning to an imported package
+import math
+math = 1
+### assigning to an imported plugin constant
+import math.pi
+pi = 3
+### assigning to a wildcard-imported plugin function
+import math.*
+sin = 1
+### strict: nested lambda in a component still needs a return type
+#strict
+fn Card(n: Number) component {
+  fn go() {
+    imut bad = fn(x: Number) => x + 1
+  }
+  return n
+}

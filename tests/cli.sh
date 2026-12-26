@@ -20,7 +20,7 @@ trap 'rm -rf "$TMP"' EXIT
 # run LABEL COMMAND...: the label, the command's output, and its exit status.
 # Numbers that depend on the stack size are replaced by N.
 tidy() {
-    sed -E 's/[0-9]+ more (times|calls)/N more \1/; s/, [0-9]+ bytes/, N bytes/; s/ of [0-9]+ built-ins/ of N built-ins/' "$TMP/out" |
+    sed -E 's/[0-9]+ more (times|calls)/N more \1/; s/, [0-9]+ bytes/, N bytes/; s/ of [0-9]+ built-ins/ of N built-ins/; s/\.tmp\.[0-9]+/.tmp.N/g' "$TMP/out" |
         sed "s|$TMP|TMP|g" |
         sed -E "s/\\.(dylib|dll|so)([^A-Za-z]|\$)/.LIB\\2/g; s/(cannot load plugin '[a-z]+' from '[^']*'): .*/\\1: (the system's reason)/"
 }
@@ -140,6 +140,22 @@ feed "check standard input" '#strict\nfn f(x) {}\nprint("never runs")\n' "$LUBE"
 feed "check runs nothing" 'print("never runs")\n' "$LUBE" --check -
 run "check a missing file" "$LUBE" --check tests/does-not-exist.lube
 run "check without a file" "$LUBE" --check
+mkdir -p "$TMP/chk/mypkg/sub" "$TMP/chk_use"
+printf 'package mypkg\nimport "sub/helper"\nclass Tag {\n  mut v = 1\n}\nmut count = 0\nimut FIXED = 7\nfn bump(t: Tag): Number {\n  mut x = t\n  on x (a: Tag, b: Tag) { count += b.v }\n  mut nxt = Tag()\n  nxt.v = 5\n  x = nxt\n  return count + help_val()\n}\n' >"$TMP/chk/mypkg/p.lube"
+printf 'package mypkg\nfn extra(): Number => 1\nimut count = 0\nmut count = 0\n' >"$TMP/chk/mypkg/p2.lube"
+printf 'package mypkg\nfn help_val(): Number => 10\n' >"$TMP/chk/mypkg/sub/helper.lube"
+printf 'import mypkg.*\ncount += 2\nprint(bump(Tag()) + extra(), FIXED)\n' >"$TMP/chk/app.lube"
+run "check a file in a subfolder with its own package" "$LUBE" --check "$TMP/chk/app.lube"
+printf '\357\273\277#strict\nfn add_crlf(a: Number, b: Number): str => "sum={a + b} \\\r\nok"\nprint(add_crlf(1.234567890123456789, 2.0))\n' >"$TMP/bom.lube"
+run "UTF-8 BOM with #strict and CRLF line continuation" "$LUBE" "$TMP/bom.lube"
+printf 'print("a\\\rb")\n' >"$TMP/bad_cr.lube"
+run "bare CR escape in string" sh -c '"$1" "$2" >"$3" 2>&1; c=$?; head -1 "$3"; exit $c' sh "$ABS" "$TMP/bad_cr.lube" "$TMP/raw_err"
+printf 'imut x = 123\303' >"$TMP/bad_utf8_num.lube"
+run "truncated UTF-8 byte inside a number" sh -c '"$1" "$2" >"$3" 2>&1; c=$?; head -1 "$3" | LC_ALL=C tr "\200-\377" "?"; exit $c' sh "$ABS" "$TMP/bad_utf8_num.lube" "$TMP/raw_err"
+printf 'import "a\000b"\n' >"$TMP/nul_import.lube"
+run "zero byte in import path" sh -c '"$1" "$2" >"$3" 2>&1; c=$?; head -1 "$3"; exit $c' sh "$ABS" "$TMP/nul_import.lube" "$TMP/raw_err"
+printf 'import mypkg.*\ncount += 3\nprint(bump(Tag()) + extra(), FIXED)\n' >"$TMP/chk_use/use.lube"
+run "build a package from LUBE_PATH that has a relative import" sh -c 'LUBE_PATH="$2/chk" "$1" --build "$2/chk_use/use.lube" -o "$2/chk_use/app" >/dev/null && rm -r "$2/chk" && cd / && "$2/chk_use/app"' sh "$ABS" "$TMP"
 
 # ---- standalone executables ----
 mkdir -p "$TMP/app/lib" "$TMP/shared" "$TMP/elsewhere"
@@ -184,6 +200,20 @@ mkdir -p "$TMP/bin" && cp "$ABS" "$TMP/bin/lube"
 run "native: no sources next to lube" env -u LUBE_SRC "$TMP/bin/lube" --build --native tests/cli/native.lube -o "$TMP/x"
 run "native: the C compiler fails" env LUBE_SRC="$SRC" CC=false "$LUBE" --build --native tests/cli/native.lube -o "$TMP/x"
 run "native: an output folder that does not exist" env LUBE_SRC="$SRC" "$LUBE" --build --native tests/cli/native.lube -o "$TMP/no/such/dir/app"
+NCW="${LUBE_NATIVE_CFLAGS:+$LUBE_NATIVE_CFLAGS }-Werror"
+run "native hardening: as a script" "$LUBE" tests/cli/native_hardening.lube
+run "native hardening: built (-Werror)" sh -c 'LUBE_SRC="$3/" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native tests/cli/native_hardening.lube -o "$2/nh_app" && "$2/nh_app"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native hardening: --fast built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_hardening.lube -o "$2/nh_fast" && "$2/nh_fast"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native hardening: --small --native (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --small --native tests/cli/native_small_hardening.lube -o "$2/nh_small" && "$2/nh_small"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native hardening: AOT main (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_aot_hardening.lube -o "$2/nh_aot" && "$2/nh_aot"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+printf 'fn boom(x: Number): Number => 10 / x\nprint("before", boom(0))\n' >"$TMP/aot_bail.lube"
+TEST_CC=${CC:-cc}
+command -v "$TEST_CC" >/dev/null 2>&1 || TEST_CC=gcc
+run "native hardening: AOT main fallback to VM on error" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" CC="$5 -O2" "$1" --build --native --fast "$2/aot_bail.lube" -o "$2/nh_bail" >/dev/null && "$2/nh_bail"' sh "$ABS" "$TMP" "$SRC" "$NCW" "$TEST_CC"
+printf 'class B {\n  mut a = 1\n}\nfn alias(&x, &y) { x.a += y.a }\nmut b = B()\nalias(&b, &b)\nprint(b.a)\n' >"$TMP/aot_alias.lube"
+run "native hardening: AOT main rejects & aliasing so VM catches it" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast "$2/aot_alias.lube" -o "$2/nh_alias" >/dev/null && "$2/nh_alias"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+printf 'fn sq(n: Number): Number => n * n\nprint(spawn(sq, 9).join())\n' >"$TMP/one_iso.lube"
+run "native hardening: 1-file --native with spawn after source removed" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native "$2/one_iso.lube" -o "$2/one_iso" >/dev/null && rm "$2/one_iso.lube" && cd / && "$2/one_iso"' sh "$ABS" "$TMP" "$SRC" "$NCW"
 
 # ---- isolates (several write at once, so their lines are sorted) ----
 run "isolates that fail with nobody joining, and one left waiting at the end" sh -c '"$1" -e "$2" 2>&1 | sort' sh "$ABS" 'fn boom(n) => 1 / n
@@ -373,6 +403,8 @@ run "plugin: its names are known before it runs" env LUBE_PLUGINS="$TMP/plugins"
 run "plugin: built with a program (copied next to it)" sh -c 'LUBE_PLUGINS="$1" "$2" --build tests/cli/uses_greet.lube -o "$3/app" && cd / && env -u LUBE_PLUGINS "$3/app"' sh "$TMP/plugins" "$ABS" "$TMP/built"
 run "plugin: built with a program, with the plugin it uses" sh -c 'LUBE_PLUGINS="$1" "$2" --build tests/cli/uses_vec.lube -o "$3/app2" && cd / && env -u LUBE_PLUGINS "$3/app2"' sh "$TMP/plugins" "$ABS" "$TMP/built"
 run "plugin: --small (Lube's inside it, others next to it)" sh -c 'LUBE_SRC="$4" LUBE_PLUGINS="$1" "$2" --build --small tests/cli/uses_plugins.lube -o "$3/app" && cd / && env -u LUBE_PLUGINS "$3/app"' sh "$TMP/plugins" "$ABS" "$TMP/small" "$SRC"
+mkdir -p "$TMP/bad_pdir" && printf 'not a folder' >"$TMP/bad_pdir/plugins"
+run "plugin: fails cleanly when plugins output path is blocked" env LUBE_PLUGINS="$TMP/plugins" "$LUBE" --build tests/cli/uses_greet.lube -o "$TMP/bad_pdir/app"
 run "ffi: shared library calls, types and errors" env LUBE_FFI_TEST="$TMP/plugins/ffitest$PEXT" "$LUBE" tests/cli/ffi_test.lube
 
 # ---- embedding: Lube inside a C program and a C++ one (tests/embed/), built from Lube's sources ----

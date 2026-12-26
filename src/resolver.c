@@ -50,6 +50,7 @@ typedef struct FnCtx {
     int depth;                 /* block nesting; 0 = function body / top level */
     int nslots, max_slots;
     int loop_depth;
+    int in_unsafe_expr;        /* nesting inside expression-position unsafe { ... } */
     CaptureSrc *caps;
     ObjString **capnames;
     int ncaps, cap_caps;
@@ -121,6 +122,7 @@ static int declare(Resolver *R, ObjString *name, int line, int changeable, Origi
     if (!f->decl && f->depth == 0) return -1;
     for (int i = f->nlocals - 1; i >= 0 && f->locals[i].depth == f->depth; i--)
         if (f->locals[i].name == name) rerror(R, line, "'%s' is already declared in this scope", name->chars);
+    if (f->nslots >= LUBE_STACK_MAX / 2) rerror(R, line, "too many local variables in one function");  /* LCOV_EXCL_LINE */
     if (f->nlocals == f->cap_locals) {
         int cap = f->cap_locals ? f->cap_locals * 2 : 16;
         f->locals = arena_grow(R->tmp, f->locals, sizeof(Local) * (size_t)f->cap_locals, sizeof(Local) * (size_t)cap);
@@ -233,8 +235,13 @@ static void resolve_import(Resolver *R, Node *n) {
         for (size_t i = 0; i < names->used; i++) {
             ObjString *name = AS_STRING(names->entries[i].key);
             Value own;  /* (a name this file declares is its own: it hides the package's) */
-            if (name->chars[0] != '_' && !(map_get(R->own, OBJ_VAL(name), &own) && IS_NUM(own)))
-                map_set(R->aliases, retain(OBJ_VAL(name)), retain(OBJ_VAL(lube_global_key(R->I, dotted, name))));
+            if (name->chars[0] != '_' && !(map_get(R->own, OBJ_VAL(name), &own) && IS_NUM(own))) {
+                ObjString *gkey = lube_global_key(R->I, dotted, name);
+                map_set(R->aliases, retain(OBJ_VAL(name)), retain(OBJ_VAL(gkey)));
+                Value ov = names->entries[i].value;
+                if (IS_NUM(ov) && (Origin)(int)ov.as.number != ORIGIN_VAR)
+                    note_global(R, gkey, (Origin)(int)ov.as.number);
+            }
         }
         n->as.import.pkg = dotted;
         return;
@@ -243,6 +250,11 @@ static void resolve_import(Resolver *R, Node *n) {
         const char *dot = strrchr(dotted->chars, '.');
         ObjString *name = n->as.import.alias ? n->as.import.alias
                           : dot ? lube_intern(R->I, dot + 1, strlen(dot + 1)) : dotted;
+        if (type_tag_from_name(name->chars, name->length) >= 0)
+            rerror(R, n->line, "'%s' is a type name, so it cannot be used as a name here", name->chars);
+        Value own;
+        if (map_get(R->own, OBJ_VAL(name), &own) && IS_NUM(own))
+            rerror(R, n->line, "'%s' is imported, and this file declares a '%s' too", name->chars, name->chars);
         n->as.import.pkg = dotted;
         n->as.import.bind = decl_key(R, name);
         map_set(R->own, retain(OBJ_VAL(name)), BOOL_VAL(1));
@@ -255,13 +267,17 @@ static void resolve_import(Resolver *R, Node *n) {
     names = package_names(R, pkg, n->line);
     if (!names) rerror(R, n->line, "cannot find package %s (in the program's folder or LUBE_PATH, or as a plugin)", pkg->chars);
     if (name->chars[0] == '_') rerror(R, n->line, "'%s' is private to package %s", name->chars, pkg->chars);
-    if (!map_get(names, OBJ_VAL(name), NULL)) rerror(R, n->line, "package %s has no '%s'", pkg->chars, name->chars);
+    Value ov;
+    if (!map_get(names, OBJ_VAL(name), &ov)) rerror(R, n->line, "package %s has no '%s'", pkg->chars, name->chars);
     ObjString *as = n->as.import.alias ? n->as.import.alias : name;
+    if (type_tag_from_name(as->chars, as->length) >= 0)
+        rerror(R, n->line, "'%s' is a type name, so it cannot be used as a name here", as->chars);
     Value own;
     if (map_get(R->own, OBJ_VAL(as), &own) && IS_NUM(own))
         rerror(R, n->line, "'%s' is imported from %s, and this file declares a '%s' too", as->chars, pkg->chars, as->chars);
-    map_set(R->aliases, retain(OBJ_VAL(n->as.import.alias ? n->as.import.alias : name)),
-            retain(OBJ_VAL(lube_global_key(R->I, pkg, name))));
+    ObjString *gkey = lube_global_key(R->I, pkg, name);
+    map_set(R->aliases, retain(OBJ_VAL(as)), retain(OBJ_VAL(gkey)));
+    if (IS_NUM(ov) && (Origin)(int)ov.as.number != ORIGIN_VAR) note_global(R, gkey, (Origin)(int)ov.as.number);
     n->as.import.pkg = pkg;
 }
 
@@ -409,10 +425,15 @@ static void resolve_node(Resolver *R, Node *n);
  * them stay taken until the code around the block ends. */
 static void resolve_frame_block(Resolver *R, OnDesc *od, FuncDecl *d) {
     FnCtx *f = R->fn;
+    if (f->nslots >= LUBE_STACK_MAX / 2) rerror(R, d->line, "too many local variables in one function");  /* LCOV_EXCL_LINE */
+    for (int i = 0; i < d->nparams && d->types; i++)
+        if (d->types[i].set && d->types[i].d.kind == TD_CLASS) d->types[i].cls = ref_key(R, d->types[i].cls);
     od->token = f->nslots++;
     int saved_max = f->max_slots > f->nslots ? f->max_slots : f->nslots, saved_loops = f->loop_depth;
+    int saved_unsafe_expr = f->in_unsafe_expr;
     f->max_slots = f->nslots;  /* measures the block's own slots */
     f->loop_depth = 0;         /* break and continue cannot leave it */
+    f->in_unsafe_expr = 0;
     od->first = f->nslots;
     if (f->nons == f->cap_ons) {
         int cap = f->cap_ons ? f->cap_ons * 2 : 4;
@@ -422,7 +443,7 @@ static void resolve_frame_block(Resolver *R, OnDesc *od, FuncDecl *d) {
     f->ons[f->nons++] = od;
     int start = begin_scope(R);
     for (int i = 0; i < d->nparams; i++) {  /* (in a row: a handler's from param_slot[0] on) */
-        int slot = declare(R, d->params[i], d->line, 0, ORIGIN_PARAM);
+        int slot = declare(R, d->params[i], d->line, d->modes[i] != PARAM_LET, ORIGIN_PARAM);
         if (i < 2) od->param_slot[i] = slot;
     }
     resolve_list(R, &d->body->as.block.stmts);
@@ -434,6 +455,7 @@ static void resolve_frame_block(Resolver *R, OnDesc *od, FuncDecl *d) {
     f->nslots = f->max_slots;
     if (saved_max > f->max_slots) f->max_slots = saved_max;
     f->loop_depth = saved_loops;
+    f->in_unsafe_expr = saved_unsafe_expr;
 }
 
 /* on a, this.b (old, new) { ... }: what it watches, then the block. At the
@@ -552,13 +574,33 @@ static void resolve_component(Resolver *R, FuncDecl *d) {
     R->nview_lets = nlets;
     for (int i = 0; i < stmts->count; i++) {
         Node *s = stmts->items[i];
+        if (s == last || (s->kind == N_LET && s->as.let.is_fn)) continue;
+        if (s->kind == N_ON && s->as.on.count == 1 && !s->as.on.items[0].npath &&
+            !strcmp(s->as.on.items[0].name->chars, "leave")) {  /* on leave { ... } */
+            if (s->as.on.func->nparams) rerror(R, s->line, "'on leave' takes no (old, new): nothing changes");
+            s->as.on.count = 0;
+            s->as.on.desc = component_block(R, s->as.on.func, ON_LEAVE);
+        } else {
+            resolve(R, s);
+            for (int k = 0; s->kind == N_ON && k < s->as.on.count; k++)
+                if (s->as.on.items[k].root.kind == VAR_GLOBAL)
+                    rerror(R, s->line, "a component's 'on' blocks watch its own vars, and '%s' is a global: watch it "
+                                       "at the top level of the file", s->as.on.items[k].name->chars);
+        }
+    }
+    for (int i = 0; i < nlets; i++)
+        if (find_local(f, names[i]))
+            rerror(R, vl->items[i]->line, "'%s' is already declared in this scope", names[i]->chars);
+    if (f->max_slots > f->nslots) f->nslots = f->max_slots;  /* hoisted handlers never share a body block's slot */
+    for (int i = 0; i < stmts->count; i++) {
+        Node *s = stmts->items[i];
         if (s == last) {  /* its lets, and return view: a block of its own, run by c.view() */
             FuncDecl *v = arena_alloc(R->tree, sizeof(FuncDecl));
             memset(v, 0, sizeof *v);
             v->name = lube_intern(R->I, "view", 4);
             v->line = s->line;
             v->src = d->src;
-            v->strict = d->strict;
+            v->strict = 0;
             v->defaults = d->defaults;  /* (none are read: it has no parameters) */
             v->body = view_block;
             Node *on = tree_node(R, N_ON, s->line);
@@ -582,22 +624,12 @@ static void resolve_component(Resolver *R, FuncDecl *d) {
                 h->body = block_of(R, ret);
                 h->is_arrow = 0;
             }
+            h->strict = 0;
             Node *on = tree_node(R, N_ON, s->line);  /* (its name was declared above) */
             on->as.on.func = h;
             on->as.on.desc = component_block(R, h, ON_HANDLER);
             s->as.let.value = on;
             s->as.let.is_fn = 2;
-        } else if (s->kind == N_ON && s->as.on.count == 1 && !s->as.on.items[0].npath &&
-                   !strcmp(s->as.on.items[0].name->chars, "leave")) {  /* on leave { ... } */
-            if (s->as.on.func->nparams) rerror(R, s->line, "'on leave' takes no (old, new): nothing changes");
-            s->as.on.count = 0;
-            s->as.on.desc = component_block(R, s->as.on.func, ON_LEAVE);
-        } else {
-            resolve(R, s);
-            for (int k = 0; s->kind == N_ON && k < s->as.on.count; k++)
-                if (s->as.on.items[k].root.kind == VAR_GLOBAL)
-                    rerror(R, s->line, "a component's 'on' blocks watch its own vars, and '%s' is a global: watch it "
-                                       "at the top level of the file", s->as.on.items[k].name->chars);
         }
     }
     R->view_lets = saved_lets;
@@ -611,6 +643,7 @@ static void resolve_component(Resolver *R, FuncDecl *d) {
         else rest[nrest++] = s;
     }
     for (int i = 0; i < nrest; i++) stmts->items[kept++] = rest[i];
+    d->strict = 0;  /* calling a component always returns the Component (and it cannot declare a return type) */
 }
 
 /* Long chains like 1 + 1 + ... build deep trees without deep nesting in
@@ -629,6 +662,7 @@ static void resolve_node(Resolver *R, Node *n) {
     case N_IMPORT:
         if (n->as.import.dotted && (R->fn->decl || R->fn->depth > 0))
             rerror(R, n->line, "package imports go at the top level of a file");
+        if (n->as.import.bind) note_global(R, n->as.import.bind, ORIGIN_LET);
         if (R->I->imports_found) {  /* building an executable: note every module and package to pack */
             if (n->as.import.path) {
                 list_push(R->I->imports_found, retain(OBJ_VAL(n->as.import.path)));
@@ -670,7 +704,7 @@ static void resolve_node(Resolver *R, Node *n) {
     case N_SUPER:
         if (!R->fn->decl || !R->fn->decl->is_method)
             rerror(R, n->line, "'super' can only be used directly inside a class's methods and constructor");
-        if (!n->as.super_call.name && strcmp(R->fn->decl->name->chars, "constructor"))
+        if (!n->as.super_call.name && (!R->fn->decl->is_ctor || R->fn->nons))
             rerror(R, n->line, "super(...) calls the parent's constructor, so it can only be used in a constructor");
         resolve(R, n->as.super_call.self);
         resolve_list(R, &n->as.super_call.args);
@@ -772,6 +806,8 @@ static void resolve_node(Resolver *R, Node *n) {
     case N_RETURN: {  /* in an `on` block's code: ends the block */
         FuncDecl *d = R->fn->nons ? R->fn->ons[R->fn->nons - 1]->func : R->fn->decl;
         if (!d) rerror(R, n->line, "'return' can only be used inside a function");
+        if (!R->fn->nons && R->fn->in_unsafe_expr > 0)
+            rerror(R, n->line, "'return' cannot be used inside an unsafe expression (use an unsafe statement instead)");
         if (d->is_component)
             rerror(R, n->line, "a component returns once, at the end of its body: the view it shows, like 'return "
                                "div(...)'");
@@ -789,7 +825,10 @@ static void resolve_node(Resolver *R, Node *n) {
     case N_BREAK:
     case N_CONTINUE:
         if (R->fn->loop_depth == 0)
-            rerror(R, n->line, "'%s' can only be used inside a loop", n->kind == N_BREAK ? "break" : "continue");
+            rerror(R, n->line,
+                   R->fn->in_unsafe_expr > 0 ? "'%s' cannot be used to leave an unsafe expression"
+                                             : "'%s' can only be used inside a loop",
+                   n->kind == N_BREAK ? "break" : "continue");
         break;
     case N_LET: {
         VarRef *v = &n->as.let.var;
@@ -819,7 +858,16 @@ static void resolve_node(Resolver *R, Node *n) {
         resolve_block(R, n);
         break;
     case N_UNSAFE:
-        resolve_block(R, n->as.unsafe_b.body);
+        if (n->as.unsafe_b.is_expr) {
+            int saved_loops = R->fn->loop_depth;
+            R->fn->loop_depth = 0;
+            R->fn->in_unsafe_expr++;
+            resolve_block(R, n->as.unsafe_b.body);
+            R->fn->in_unsafe_expr--;
+            R->fn->loop_depth = saved_loops;
+        } else {
+            resolve_block(R, n->as.unsafe_b.body);
+        }
         break;
     case N_IF:
         resolve(R, n->as.if_s.cond);
@@ -838,11 +886,15 @@ static void resolve_node(Resolver *R, Node *n) {
         bind(&n->as.for_s.first, declare(R, n->as.for_s.first.name, n->line, 0, ORIGIN_LOOP), 0, ORIGIN_LOOP);
         if (n->as.for_s.two)
             bind(&n->as.for_s.second, declare(R, n->as.for_s.second.name, n->line, 0, ORIGIN_LOOP), 0, ORIGIN_LOOP);
+        int body_first = R->fn->nslots;
         R->fn->loop_depth++;
         resolve_list(R, &n->as.for_s.body->as.block.stmts);
         R->fn->loop_depth--;
+        n->as.for_s.body->as.block.first_slot = body_first;
+        n->as.for_s.body->as.block.nslots = R->fn->nslots - body_first;
         n->as.for_s.first_slot = start;
-        n->as.for_s.nslots = end_scope(R, start);
+        end_scope(R, start);
+        n->as.for_s.nslots = 1 + n->as.for_s.two;
         break;
     }
     case N_TRY:

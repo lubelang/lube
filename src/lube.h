@@ -45,7 +45,7 @@
 
 #include "lube_plugin.h"  /* LubeValue, LubeFn: what plugins and host programs see of a value */
 
-#define LUBE_VERSION "0.1.0"
+#define LUBE_VERSION "0.1.1"
 
 /* Hard limits, checked before any size arithmetic so that no size can ever
  * overflow, and so one expression cannot claim all of the machine's memory.
@@ -77,10 +77,12 @@ extern size_t lube_max_items, lube_max_bytes;  /* set once, before any isolate s
 #define LUBE_COLD __attribute__((noinline, cold))
 #define LUBE_NOINLINE __attribute__((noinline))
 #define LUBE_INLINE static inline __attribute__((always_inline))
+#define LUBE_UNUSED __attribute__((unused))
 #else
 #define LUBE_COLD
 #define LUBE_NOINLINE
 #define LUBE_INLINE static inline
+#define LUBE_UNUSED
 #endif
 
 /* Which way a branch almost always goes (the compiler keeps the other way's work out of the way). */
@@ -495,6 +497,14 @@ typedef union {
     ObjString s;
     char room[sizeof(ObjString) + LUBE_SSTR_MAX + 6];
 } StrTemp;
+typedef struct {
+    union {
+        size_t a;
+        uint64_t u;
+        void *p;
+        char room[sizeof(ObjString) + 32];
+    } u;
+} LubeStaticKey;
 #define LUBE_TEMP_POOL 0xEE  /* (the `pool` of a StrTemp's ObjString: no free list has it) */
 
 static inline ObjString *text_in(Value v, StrTemp *t) {
@@ -552,6 +562,9 @@ void obj_destroy(Obj *o);
 void lube_pool_drain(void);
 void lube_pool_vm_open(void);
 void lube_pool_vm_close(void);
+void *lube_pool_current(void);
+Value lube_nv_empty(void *mp);
+Value lube_nv_list2(void *mp, Value a, Value b);
 void *lube_block_alloc(size_t size);
 void lube_block_free(void *p, size_t size);
 void *lube_block_realloc(void *p, size_t old, size_t size);
@@ -767,8 +780,10 @@ typedef struct {  /* a table of natives (io.c, net.c), ending with a NULL name *
     int min, max;
     int changes_first;
 } LubeNativeDef;
-void lube_define_natives(Interp *I, const LubeNativeDef *t);  /* as globals */
+void lube_define_natives(Interp *I, const LubeNativeDef *t, ObjNative *slots, LubeStaticKey *keys);  /* as globals */
 ObjMap *lube_method_table(Interp *I, const LubeNativeDef *t);  /* as a type's methods (I->tmethods) */
+ObjMap *lube_tmethods(Interp *I, int idx);
+ObjMap *lube_money_methods(Interp *I);
 ObjBytes *new_bytes(size_t cap);             /* empty, with room for cap */
 void bytes_reserve(ObjBytes *b, size_t n);
 void bytes_add(ObjBytes *b, const void *p, size_t n);
@@ -817,7 +832,6 @@ static inline LubeValue value_to_lube(Value v) {
 }
 void lube_api_bind(Interp *I);               /* (plugin.c) this thread runs I (NULL: none): lube->str() looks there */
 void lube_api_unbind(Interp *I);             /* ...and no longer, I being freed */
-void lube_plugins_start(void);               /* (the first lube_new, before any isolate) */
 const char *lube_plugin_file(Interp *I, ObjString *name);  /* the file it was loaded from (NULL: compiled in) */
 Value lube_foreign_construct(Interp *I, ObjClass *c, int argc, Value *argv);  /* Sound(...) */
 void lube_foreign_free(ObjForeign *f);
@@ -1081,6 +1095,7 @@ typedef struct {            /* try { body } catch e { ... } */
     int catch_slot;         /* the caught error's slot, or -1 */
     int clear_from;         /* the body's slots (and every slot above) are cleared first */
     int unsafe_depth;       /* unsafe block depth when the try began */
+    int pending;            /* pending calls in this frame when the try began */
 } Handler;
 
 typedef struct {
@@ -1317,6 +1332,7 @@ Source *lube_frame_src(Frame *f);
 
 struct Interp {
     TypeDesc *decl;                 /* the declared type of each stack slot */
+    void *pool;                     /* this thread's MemPool (avoids TLS lookups in hot native allocs) */
     int sp;
     Frame *frame;
     int this_locked_next;           /* passed from a method call to the new frame */
@@ -1359,7 +1375,6 @@ struct Interp {
                                        class is made: VarRef and MethodDesc caches older than it are stale */
     long hot_last;                  /* clock() when the files were last looked at */
     ObjList *imports_found;         /* while building: the import paths the resolver sees */
-    ObjString *chars[256];          /* cached one-byte strings */
     const void *api_args;           /* (plugin.c) the arguments of the plugin's function being called: LubeValues, */
     int api_nargs;                  /* ...and how many: lube->str() finds a short str's bytes there */
     struct { const char *at; ObjString *s; } key_cache[64];  /* (plugins' keys, by their address: object_get's) */
@@ -1391,6 +1406,7 @@ struct Interp {
     char *stack_base;
     size_t stack_budget;
     uint64_t id;                    /* unique per Interp instance (invalidates thread-local caches across reuse) */
+    unsigned char is_main;          /* 1 when exclusively owning main_vm BSS */
     uint64_t rng;
     ObjComponent *components;       /* live components in this interpreter (to break cycles at shutdown) */
     Source *sources;
@@ -1579,6 +1595,8 @@ void map_set(ObjMap *m, Value key, Value value);
 Value *map_slot(ObjMap *m, Value key);
 void map_reserve(ObjMap *m, size_t n);
 void map_fill(ObjMap *m, ObjString **keys, const Value *values, size_t n);
+void lube_builtin_put(Interp *I, LubeStaticKey *sk, const char *name, Value v);
+void lube_builtins_finish(Interp *I);
 int map_delete(ObjMap *m, Value key, Value *removed);
 ObjMap *map_copy(ObjMap *m);
 int is_key(Value v);
@@ -1586,6 +1604,8 @@ int map_key_ok(ObjMap *m, Value key);
 void make_unique(Value *slot);
 ObjFunction *new_function(FuncDecl *decl, int ncaptures);
 ObjNative *new_native(const char *name, NativeFn fn, int min, int max, int changes_first);
+ObjNative *lube_static_native(ObjNative *n, const char *name, NativeFn fn, int min, int max, int changes_first,
+                              unsigned char fast_op);
 ObjRange *new_range(double start, double end, double step, int inclusive);
 ObjStrObj *new_strobj(ObjString *text);
 TypeDesc desc_of(Value v);
@@ -1709,7 +1729,7 @@ int lube_stack_ok(Interp *I);
 
 /* builtins.c */
 void register_builtins(Interp *I);
-
+void lube_register_stdlib(Interp *I);
 /* thread.c: the operating system's threads, for isolates */
 #ifndef LUBE_LOCK_TYPEDEF
 #define LUBE_LOCK_TYPEDEF
@@ -1717,7 +1737,8 @@ typedef struct LubeLock LubeLock;   /* a mutex with a condition to wait on */
 #endif
 LubeLock *lock_new(void);         /* lives as long as the process */
 LubeLock *lube_lock_once(LubeLock **slot);  /* thread-safe one-time init of a process-wide lock */
-uint64_t lube_next_id(void);      /* monotonically increasing unique ID (thread-safe) */
+uint64_t lube_next_id(int *claim_main);      /* monotonically increasing unique ID + main BSS VM claim (thread-safe) */
+void lube_release_main_vm(void);
 size_t lube_stack_room(char *here);  /* bytes of C stack below `here` */
 void lock_acquire(LubeLock *l);
 void lock_release(LubeLock *l);
@@ -1740,6 +1761,15 @@ void lube_native_attach(Interp *I, FuncDecl *program, Source *src);
 int lube_native_loop(Source *src, int index);
 int lube_global_watched(Interp *I, ObjString *name);
 uint64_t lube_hash_text(const char *text, size_t len);
+extern const unsigned char *const lube_embedded_payload;
+extern const size_t lube_embedded_size;
+extern const char *const *const lube_used_builtins;
+static inline int lube_name_used(const char *name) {
+    if (!lube_used_builtins) return 1;
+    for (size_t k = 0; lube_used_builtins[k]; k++)
+        if (!strcmp(lube_used_builtins[k], name)) return 1;
+    return 0;
+}
 #ifdef _WIN32
 char *os_self_path(void);  /* the running program (malloc'd), or NULL */
 #endif

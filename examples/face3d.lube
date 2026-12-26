@@ -1,0 +1,772 @@
+// ============================================================================
+// LUBE 3D HUMAN FACE — Studio Skin, Normal Map, Subsurface & Soft Shadow Demo
+//
+// Sculpted high-resolution anatomical 3D human head & eyes rendered entirely
+// in pure C99 software 3D (`gfx3d`) using:
+//   - Per-pixel Blinn-Phong dielectric shading (`mode: "phong"`)
+//   - Procedural micro-pore, lip-crease & hair-strand tangent `normal_map`
+//   - Per-pixel facial oiliness / moisture `specular_map`
+//   - Subsurface skin scattering (`sss` + warm blood-dermis `sss_color`)
+//   - 2x2 PCF soft directional shadow mapping (`begin_shadow_pass` / `draw_shadow`)
+//   - Multi-layered wet 3D eyeballs (sclera, limbal ring, fibrous iris, cornea)
+//
+// Run interactively:
+//   ./lube examples/face3d.lube
+//
+// Render high-res studio portrait PNG directly:
+//   LUBE_GFX=none ./lube examples/face3d.lube --save portrait.png
+//
+// Or view an external Wavefront .obj head scan (+ optional diffuse/normal PNGs):
+//   ./lube examples/face3d.lube head.obj [albedo.png] [normal.png]
+//
+// Controls (interactive window):
+//   Left / Right or A / D   Orbit camera around face
+//   Up / Down or W / S      Tilt camera pitch
+//   Q / E                   Rotate studio key light
+//   Space                   Cycle render mode (Full Skin PBR -> Clay -> Wireframe)
+//   Escape                  Quit
+// ============================================================================
+
+import gfx.*
+import gfx3d.*
+
+mut save_path = ""
+mut ext_obj = ""
+mut ext_tex = ""
+mut ext_norm = ""
+
+mut ai = 0
+while ai < len(args) {
+  if args[ai] == "--save" and ai + 1 < len(args) {
+    save_path = args[ai + 1]
+    ai += 2
+  } else if len(ext_obj) == 0 and args[ai].ends_with(".obj") {
+    ext_obj = args[ai]
+    ai += 1
+  } else if len(ext_tex) == 0 and args[ai].ends_with(".png") {
+    ext_tex = args[ai]
+    ai += 1
+  } else if len(ext_norm) == 0 and args[ai].ends_with(".png") {
+    ext_norm = args[ai]
+    ai += 1
+  } else {
+    ai += 1
+  }
+}
+
+// ============================================================================
+// 1. Math & Procedural Noise Helpers for Anatomical Sculpting & Skin Pores
+// ============================================================================
+fn clamp(x, lo, hi) {
+  if x < lo { return lo }
+  if x > hi { return hi }
+  return x
+}
+
+fn smoothstep(e0, e1, x) {
+  imut t = clamp((x - e0) / (e1 - e0), 0.0, 1.0)
+  return t * t * (3.0 - 2.0 * t)
+}
+
+fn mix(a, b, t) => a + (b - a) * t
+
+fn gauss(dx, sx) => exp(-(dx * dx) / (sx * sx))
+
+fn gauss2(dx, dy, sx, sy) => exp(-((dx * dx) / (sx * sx) + (dy * dy) / (sy * sy)))
+
+fn hash2(x, y) {
+  imut v = sin(x * 127.1 + y * 311.7) * 43758.5453123
+  return v - floor(v)
+}
+
+fn vnoise(x, y) {
+  imut ix = floor(x)
+  imut iy = floor(y)
+  imut fx = x - ix
+  imut fy = y - iy
+  imut ux = fx * fx * (3.0 - 2.0 * fx)
+  imut uy = fy * fy * (3.0 - 2.0 * fy)
+  imut a = hash2(ix, iy)
+  imut b = hash2(ix + 1.0, iy)
+  imut c = hash2(ix, iy + 1.0)
+  imut d = hash2(ix + 1.0, iy + 1.0)
+  return mix(mix(a, b, ux), mix(c, d, ux), uy)
+}
+
+// Shared Anatomical Landmarks (Classical Loomis 1/3 - 1/3 - 1/3 Proportions):
+//   Hairline:  y = +0.56
+//   Brow line: y = +0.18   (upper third  = 0.38)
+//   Eyes:      y = +0.06,  x = +/-0.212
+//   Nose base: y = -0.20   (middle third = 0.38)
+//   Mouth:     y = -0.345  (1/3 from nose to chin, half-width = 0.145)
+//   Chin tip:  y = -0.59   (lower third  = 0.39)
+imut EYE_X = 0.212
+imut EYE_Y = 0.060
+imut EYE_Z = 0.432
+imut EYE_R = 0.104
+
+fn eye_opening_bounds(ax) {
+  // Almond palpebral fissure (width ~0.204, relaxed human upper lid covering top ~30% of iris!)
+  imut dx = (ax - EYE_X) / 0.102
+  if abs(dx) >= 1.0 { return [0.0, -1.0, dx] }
+  imut arch = pow(1.0 - dx * dx, 0.82)
+  imut y_up = EYE_Y + 0.031 * arch + 0.004 * dx
+  imut y_lo = EYE_Y - 0.028 * arch + 0.004 * dx
+  return [y_lo, y_up, dx]
+}
+
+fn hair_mask_at(theta, y, x) {
+  imut ax = abs(x)
+  imut front = cos(theta)
+  if front > 0.08 {
+    // Balanced hairline (y ~ +0.46, upper third = 0.28..0.32 in perspective) with natural temple framing
+    imut temple_dip = 0.032 * gauss(ax - 0.25, 0.11)
+    imut hline = 0.465 + temple_dip - 0.16 * smoothstep(0.35, 0.52, ax)
+    imut sideburn = gauss(ax - 0.515, 0.034) * smoothstep(-0.03, 0.07, y) * smoothstep(0.42, 0.26, y) * smoothstep(0.55, 0.18, front)
+    return clamp(max(smoothstep(hline - 0.04, hline + 0.04, y), sideburn), 0.0, 1.0)
+  }
+  imut nape_line = -0.34 + 0.18 * smoothstep(-0.8, 0.15, front)
+  imut ear_clear = 1.5 * gauss2(abs(theta) - 1.55, y + 0.01, 0.21, 0.22)
+  return clamp(smoothstep(nape_line - 0.05, nape_line + 0.05, y) - ear_clear, 0.0, 1.0)
+}
+
+// ============================================================================
+// 2. Anatomical 3D Human Head, Eyelids, Nose, Lips, Ears & Neck Sculptor
+// ============================================================================
+fn sculpt_head_point(u, v) {
+  imut raw_th = PI * (2.0 * u - 1.0)
+  imut theta = raw_th - 0.44 * sin(raw_th)
+  imut st = sin(theta)
+  imut ct = cos(theta)
+
+  // v = 0 at crown (+0.98), v = 1 at collar/shoulders (-1.18)
+  imut vs = v + 0.11 * sin(2.0 * PI * v)
+  imut y = 0.98 - vs * 2.16
+
+  // Smooth cranial vault dome above y = 0.20
+  imut crown_t = smoothstep(0.98, 0.52, y)
+  imut dome = sqrt(clamp(1.0 - pow(clamp((y - 0.20) / 0.78, 0.0, 1.0), 2.0), 0.0, 1.0))
+  imut top_scale = y > 0.20 and dome or 1.0
+
+  // Angled human mandible jawline: sweeps diagonally from under-ear (y = -0.35) down to front chin (y = -0.60)!
+  imut front_ct = clamp(ct, 0.0, 1.0)
+  imut jaw_edge_y = -0.35 - 0.25 * pow(front_ct, 1.15)
+  imut head_to_neck = smoothstep(jaw_edge_y - 0.09, jaw_edge_y + 0.07, y)
+  imut shoulder = smoothstep(-0.86, -1.18, y)
+
+  // Clean V-oval facial taper from cheekbones (y = 0.02) smoothly down to chin (y = -0.58)
+  imut cheek_taper = 1.0 - 0.21 * smoothstep(0.04, -0.36, y) - 0.30 * smoothstep(-0.34, -0.62, y)
+  imut rx_head = 0.545 * top_scale * cheek_taper
+  imut rz_front_head = 0.650 * top_scale * (1.0 - 0.08 * smoothstep(-0.36, -0.60, y))
+  imut rz_back_head = 0.695 * top_scale
+
+  imut rx_neck = 0.295 + 0.43 * shoulder
+  imut rz_neck = 0.320 + 0.15 * shoulder
+
+  imut z_axis = mix(-0.13, -0.06, head_to_neck)
+  mut rx = mix(rx_neck, rx_head, head_to_neck)
+  mut rz = ct >= 0.0 and mix(rz_neck, rz_front_head, head_to_neck) or mix(rz_neck, rz_back_head, head_to_neck)
+
+  // Subtle temple plane & crisp mandibular jaw angle under ears (y = -0.32)
+  rx -= 0.020 * gauss2(abs(theta) - 0.85, y - 0.16, 0.28, 0.20)
+  rx += 0.018 * gauss2(abs(theta) - 1.25, y + 0.30, 0.20, 0.10)
+
+  // Clean submental shadow tuck directly under the chin (y ~ -0.64)
+  if ct > 0.0 {
+    rz -= 0.065 * gauss(y + 0.65, 0.055) * pow(ct, 1.5)
+  }
+
+  mut x = rx * st
+  mut z = z_axis + rz * ct
+  imut ax = abs(x)
+
+  // Front-Facial Anatomy
+  imut fmask = smoothstep(0.10, 0.45, ct) * smoothstep(-0.70, -0.54, y) * smoothstep(0.88, 0.58, y)
+  if fmask > 0.0001 {
+    mut dz = 0.0
+
+    // 1. Forehead & Supraorbital Brow Ridge (y ~ +0.18)
+    dz += 0.016 * gauss2(ax - 0.17, y - 0.45, 0.22, 0.16)
+    imut brow_y = 0.175 + 0.020 * sin(clamp((ax - 0.06) / 0.32, 0.0, 1.0) * PI)
+    dz += 0.042 * gauss2(ax - 0.21, y - brow_y, 0.155, 0.044)
+    dz -= 0.010 * gauss2(ax, y - 0.16, 0.045, 0.055)
+
+    // 2. Cheekbones (malar prominence) & subtle buccal contour
+    dz += 0.038 * gauss2(ax - 0.35, y + 0.03, 0.13, 0.105)
+    dz += 0.020 * gauss2(ax - 0.21, y + 0.08, 0.11, 0.08)
+    dz -= 0.016 * gauss2(ax - 0.32, y + 0.33, 0.11, 0.12)
+
+    // 3. Recessed Orbital Socket under the brow ridge
+    dz -= 0.056 * gauss2(ax - EYE_X, y - (EYE_Y + 0.012), 0.125, 0.068)
+
+    // 4. Nose: Bridge from y=+0.15 down to Tip at y=-0.145, Alar Wings & Nostrils at y=-0.195!
+    imut bridge_t = smoothstep(0.18, -0.14, y) * smoothstep(-0.22, -0.15, y)
+    imut bridge_w = mix(0.056, 0.044, smoothstep(0.16, -0.04, y))
+    dz += 0.122 * bridge_t * gauss(ax, bridge_w)
+    dz += 0.158 * gauss2(ax, y + 0.148, 0.058, 0.052)
+    dz += 0.078 * gauss2(ax - 0.080, y + 0.184, 0.040, 0.036)
+    dz += 0.040 * gauss2(ax, y + 0.198, 0.020, 0.026)
+    dz -= 0.058 * gauss2(ax - 0.046, y + 0.206, 0.022, 0.015)
+    dz -= 0.016 * gauss2(ax - 0.116, y + 0.184, 0.025, 0.035)
+
+    // 5. Subtle Nasolabial Crease & Philtrum Columns (y = -0.21..-0.31)
+    imut nlf_x = 0.108 + (-0.18 - y) * 0.36
+    if y < -0.17 and y > -0.42 {
+      dz -= 0.011 * gauss(ax - nlf_x, 0.030) * smoothstep(-0.17, -0.25, y) * smoothstep(-0.42, -0.33, y)
+    }
+    dz += 0.011 * gauss2(ax - 0.026, y + 0.26, 0.018, 0.038)
+    dz -= 0.009 * gauss2(ax, y + 0.26, 0.015, 0.038)
+
+    // 6. Balanced Sculpted Lips (mouth center y = -0.345, half-width ~0.138) & Chin (y = -0.56)
+    imut cupid = 0.009 * gauss(ax - 0.032, 0.022) - 0.005 * gauss(ax, 0.015)
+    imut up_lip_y = -0.314 + cupid - 0.018 * pow(ax / 0.15, 2.0)
+    dz += 0.054 * gauss(y - up_lip_y, 0.022) * gauss(ax, 0.125)
+    imut lo_lip_y = -0.376 + 0.014 * pow(ax / 0.145, 2.0)
+    dz += 0.060 * gauss(y - lo_lip_y, 0.026) * gauss(ax, 0.115)
+    imut part_y = -0.345 - 0.003 * cos(clamp(ax / 0.145, 0.0, 1.0) * PI)
+    dz -= 0.042 * gauss(y - part_y, 0.009) * gauss(ax, 0.142)
+    dz -= 0.018 * gauss2(ax - 0.148, y + 0.348, 0.025, 0.020)
+    // Mentolabial dip (y = -0.445) & clean rounded Chin (y = -0.555)
+    dz -= 0.024 * gauss2(ax, y + 0.445, 0.11, 0.032)
+    dz += 0.068 * gauss2(ax, y + 0.555, 0.135, 0.065)
+
+    z += dz * fmask
+
+    // 7. Watertight Upper & Lower Eyelid Hooding (strictly in front of EYE_Z + EYE_R outside [y_lo, y_up]!)
+    imut eb = eye_opening_bounds(ax)
+    imut y_lo = eb[0]
+    imut y_up = eb[1]
+    imut edx = ax - EYE_X
+    imut edy = y - EYE_Y
+    imut er2 = edx * edx + edy * edy
+    imut lid_r = EYE_R + 0.012
+    if er2 < (lid_r + 0.032) * (lid_r + 0.032) {
+      imut lid_sphere_z = EYE_Z + sqrt(max(0.0001, lid_r * lid_r - min(lid_r * lid_r - 0.0002, er2)))
+      if y_up > y_lo and y > y_lo and y < y_up {
+        // Inside almond aperture: recess behind eyeball so ONLY the almond opening reveals the iris & sclera!
+        imut open_depth = smoothstep(0.0, 0.009, min(y - y_lo, y_up - y))
+        z = mix(lid_sphere_z + 0.003, EYE_Z + 0.020, open_depth)
+      } else {
+        // Guarantee skin outside the almond opening NEVER sinks behind lid_sphere_z (zero eyeball poke-through!)
+        imut cover_band = smoothstep(lid_r + 0.030, lid_r - 0.005, sqrt(er2))
+        mut lid_z = max(z, lid_sphere_z)
+        if y >= y_up and y_up > y_lo {
+          lid_z += 0.009 * gauss(y - y_up, 0.009)
+          lid_z -= 0.013 * gauss(y - (y_up + 0.024), 0.009)
+        } else if y <= y_lo and y_up > y_lo {
+          lid_z += 0.005 * gauss(y - y_lo, 0.008)
+        }
+        z = mix(z, lid_z, cover_band * fmask)
+      }
+    }
+  }
+
+  // 8. Anatomically Positioned Ears (brow +0.15 down to nose base -0.19)
+  imut ear_th = abs(theta) - 1.55
+  imut ear_env = gauss2(ear_th, y + 0.02, 0.13, 0.15)
+  if ear_env > 0.01 {
+    imut sign_x = x >= 0.0 and 1.0 or -1.0
+    imut helix = gauss(sqrt(pow(ear_th / 0.11, 2.0) + pow((y + 0.02) / 0.13, 2.0)) - 0.82, 0.24)
+    imut concha = gauss2(ear_th + 0.02, y + 0.02, 0.055, 0.072)
+    x += sign_x * (0.056 * ear_env + 0.026 * helix * ear_env - 0.030 * concha)
+    z -= 0.022 * ear_env * smoothstep(-0.07, 0.12, ear_th)
+  }
+
+  // 9. Subtle Sternocleidomastoid Neck Muscles
+  if y < -0.58 {
+    imut scm_x = 0.18 - (-0.58 - y) * 0.20
+    z += 0.015 * gauss(ax - max(0.04, scm_x), 0.046) * smoothstep(-0.58, -0.88, y) * smoothstep(0.0, 0.7, ct)
+  }
+
+  // 10. Short-Cropped Sculpted Hair Volume
+  imut hmask = hair_mask_at(theta, y, x) * crown_t
+  if hmask > 0.01 {
+    imut waves = 0.005 * sin(theta * 32.0 + y * 22.0) + 0.003 * cos(theta * 56.0 - y * 34.0)
+    imut push = (0.020 + waves) * hmask
+    x += st * push
+    z += ct * push
+    imut y_out_offset = 0.018 * hmask * smoothstep(0.56, 0.98, y)
+    return [x, y + y_out_offset, z]
+  }
+
+  return [x, y, z]
+}
+
+fn build_sculpted_head_mesh() {
+  imut NU = 132
+  imut NV = 116
+  mut verts = []
+  mut idxs = []
+
+  for iv in 0..=NV {
+    imut v = iv / NV
+    for iu in 0..=NU {
+      imut u = iu / NU
+      imut p = sculpt_head_point(u, v)
+      verts.push([p[0], p[1], p[2], u, v])
+    }
+  }
+
+  imut stride = NU + 1
+  for iv in 0..NV {
+    for iu in 0..NU {
+      imut r0 = iv * stride + iu
+      imut r1 = (iv + 1) * stride + iu
+      idxs.push(r0); idxs.push(r1); idxs.push(r1 + 1)
+      idxs.push(r0); idxs.push(r1 + 1); idxs.push(r0 + 1)
+    }
+  }
+  return Mesh(verts, idxs)
+}
+
+// ============================================================================
+// 3. Procedural Photorealistic Skin Albedo, Pore Normal Map & Specular Map
+// ============================================================================
+fn build_skin_maps() {
+  imut TW = 300
+  imut TH = 300
+  mut albedo = image(TW, TH)
+  mut spec_im = image(TW, TH)
+  mut hfield = []
+
+  for py in 0..TH {
+    imut v = py / (TH - 1.0)
+    for px in 0..TW {
+      imut u = px / (TW - 1.0)
+      imut raw_th = PI * (2.0 * u - 1.0)
+      imut theta = raw_th - 0.44 * sin(raw_th)
+      imut ct = cos(theta)
+      imut pt = sculpt_head_point(u, v)
+      imut x = pt[0]
+      imut y = pt[1]
+      imut ax = abs(x)
+
+      imut n_coarse = vnoise(u * 20.0, v * 20.0) - 0.5
+      imut pore_cell = vnoise(u * 260.0, v * 260.0)
+      imut micro_pore = hash2(px * 1.7, py * 1.7)
+      imut pores = pore_cell < 0.32 and -(0.32 - pore_cell) * 1.1 or 0.02
+
+      mut r = 218.0 + n_coarse * 8.0 + pores * 5.0
+      mut g = 168.0 + n_coarse * 6.0 + pores * 4.0
+      mut b = 142.0 + n_coarse * 5.0 + pores * 3.0
+      mut spec = 92.0
+      mut height_val = pores * 0.22 + (micro_pore - 0.5) * 0.07
+
+      if ct > 0.0 {
+        // Chromophore Zone 1: Golden-warm forehead
+        imut fh = smoothstep(0.16, 0.46, y) * smoothstep(0.60, 0.32, y)
+        r += 6.0 * fh; g += 4.0 * fh; b -= 2.0 * fh
+        spec += 28.0 * fh
+
+        // Chromophore Zone 2: Oxygenated rosy flush on cheeks & nose tip
+        imut blush = gauss2(ax - 0.28, y + 0.07, 0.14, 0.10) + 0.80 * gauss2(ax, y + 0.15, 0.08, 0.07)
+        r += 15.0 * blush; g -= 6.0 * blush; b -= 5.0 * blush
+        spec += 52.0 * gauss2(ax, y + 0.148, 0.06, 0.055)
+
+        // Chromophore Zone 3: Subtle cooler lower-jaw undertone & gentle tear trough
+        imut jaw_cool = smoothstep(-0.24, -0.52, y) * smoothstep(-0.75, -0.52, y) * gauss(ax, 0.36)
+        r -= 7.0 * jaw_cool; g -= 3.0 * jaw_cool; b += 3.0 * jaw_cool
+        imut tear_trough = gauss2(ax - 0.19, y - 0.01, 0.085, 0.020)
+        r -= 9.0 * tear_trough; g -= 11.0 * tear_trough; b -= 5.0 * tear_trough
+
+        // Subtle freckles across nose bridge & upper malar cheeks
+        imut freckle_zone = gauss2(ax - 0.14, y + 0.06, 0.18, 0.07)
+        if freckle_zone > 0.20 and pore_cell > 0.86 {
+          r -= 16.0 * freckle_zone; g -= 18.0 * freckle_zone; b -= 14.0 * freckle_zone
+        }
+
+        // Natural Tapered Eyebrows (fuller medially, sleek taper laterally)
+        imut brow_t = clamp((ax - 0.06) / 0.31, 0.0, 1.0)
+        imut brow_arch = 0.178 + 0.022 * sin(pow(brow_t, 0.85) * PI)
+        imut brow_thick = mix(0.021, 0.011, smoothstep(0.45, 1.0, brow_t))
+        imut brow_m = gauss(y - brow_arch, brow_thick) * smoothstep(0.055, 0.10, ax) * smoothstep(0.39, 0.31, ax)
+        if brow_m > 0.03 {
+          imut strand = vnoise(u * 250.0 + y * 50.0, v * 110.0)
+          imut density = clamp(brow_m * (0.64 + 0.62 * strand), 0.0, 0.88)
+          r = mix(r, 44.0, density)
+          g = mix(g, 32.0, density)
+          b = mix(b, 26.0, density)
+          spec = mix(spec, 22.0, density)
+          height_val += (strand - 0.5) * 0.60 * density
+        }
+
+        // Eyelids, crisp upper lash line, wet lower tearline & pink inner caruncle
+        imut eb = eye_opening_bounds(ax)
+        if eb[1] > eb[0] {
+          imut lash_up = gauss(y - eb[1], 0.0065)
+          imut lash_lo = 0.35 * gauss(y - eb[0], 0.0055)
+          imut lash = clamp(max(lash_up, lash_lo), 0.0, 0.92)
+          r = mix(r, 24.0, lash); g = mix(g, 17.0, lash); b = mix(b, 17.0, lash)
+          imut caruncle = gauss2(ax - (EYE_X - 0.092), y - EYE_Y, 0.014, 0.012)
+          r = mix(r, 205.0, caruncle * 0.75); g = mix(g, 102.0, caruncle * 0.75); b = mix(b, 102.0, caruncle * 0.75)
+          spec = mix(spec, 230.0, max(gauss(y - eb[0], 0.008), caruncle))
+          imut crease = gauss(y - (eb[1] + 0.024), 0.008)
+          r -= 22.0 * crease; g -= 26.0 * crease; b -= 22.0 * crease
+        }
+
+        // Dark nostril interior occlusion (y = -0.206)
+        imut nost = gauss2(ax - 0.046, y + 0.206, 0.021, 0.014)
+        r = mix(r, 22.0, nost); g = mix(g, 11.0, nost); b = mix(b, 11.0, nost)
+        spec = mix(spec, 10.0, nost)
+
+        // Vermilion Lips aligned 1:1 with 3D sculpted lip geometry (y = -0.345)!
+        imut cupid = 0.009 * gauss(ax - 0.032, 0.022) - 0.005 * gauss(ax, 0.015)
+        imut up_y = -0.314 + cupid - 0.018 * pow(ax / 0.15, 2.0)
+        imut lo_y = -0.376 + 0.014 * pow(ax / 0.145, 2.0)
+        imut part_y = -0.345 - 0.003 * cos(clamp(ax / 0.145, 0.0, 1.0) * PI)
+        imut up_m = gauss(y - up_y, 0.021) * gauss(ax, 0.122)
+        imut lo_m = gauss(y - lo_y, 0.025) * gauss(ax, 0.112)
+        imut lip_m = clamp(max(up_m, lo_m) * 1.24, 0.0, 1.0)
+        if lip_m > 0.02 {
+          imut lip_crease = sin(x * 310.0 + vnoise(u * 130.0, v * 45.0) * 2.0) * 0.5
+          r = mix(r, 174.0 + lo_m * 16.0, lip_m)
+          g = mix(g, 82.0 + lo_m * 10.0, lip_m)
+          b = mix(b, 84.0 + lo_m * 8.0, lip_m)
+          spec = mix(spec, 185.0 + 50.0 * lo_m, lip_m)
+          height_val = mix(height_val, lip_crease * 0.32, lip_m)
+        }
+        imut part_m = clamp(gauss(y - part_y, 0.007) * gauss(ax, 0.138), 0.0, 0.94)
+        r = mix(r, 36.0, part_m); g = mix(g, 13.0, part_m); b = mix(b, 15.0, part_m)
+        spec = mix(spec, 15.0, part_m)
+      }
+
+      // Rosy vascular ears
+      imut ear_m = gauss2(abs(theta) - 1.55, y + 0.02, 0.13, 0.14)
+      r += 14.0 * ear_m; g -= 6.0 * ear_m; b -= 5.0 * ear_m
+
+      // Short-cropped dark espresso hair
+      imut hm = hair_mask_at(theta, y, x)
+      if hm > 0.02 {
+        imut strands = vnoise(u * 210.0, v * 75.0)
+        r = mix(r, 29.0 + strands * 23.0, hm)
+        g = mix(g, 21.0 + strands * 16.0, hm)
+        b = mix(b, 18.0 + strands * 13.0, hm)
+        spec = mix(spec, 46.0 + strands * 32.0, hm)
+        height_val = mix(height_val, (strands - 0.5) * 1.05, hm)
+      }
+
+      albedo.set_pixel(px, py, rgb(clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255)))
+      imut sp_i = clamp(spec, 0, 255)
+      spec_im.set_pixel(px, py, rgb(sp_i, sp_i, sp_i))
+      hfield.push(height_val)
+    }
+  }
+
+  // Convert heightfield finite differences into a tangent-space normal map
+  mut norm_im = image(TW, TH)
+  for py in 0..TH {
+    imut ym = max(0, py - 1)
+    imut yp = min(TH - 1, py + 1)
+    for px in 0..TW {
+      imut xm = (px - 1 + TW) % TW
+      imut xp = (px + 1) % TW
+      imut dx = (hfield[py * TW + xp] - hfield[py * TW + xm]) * 0.55
+      imut dy = (hfield[yp * TW + px] - hfield[ym * TW + px]) * 0.55
+      imut inv_l = 1.0 / sqrt(dx * dx + dy * dy + 1.0)
+      imut nr = (-dx * inv_l * 0.5 + 0.5) * 255.0
+      imut ng = (-dy * inv_l * 0.5 + 0.5) * 255.0
+      imut nb = (inv_l * 0.5 + 0.5) * 255.0
+      norm_im.set_pixel(px, py, rgb(nr, ng, nb))
+    }
+  }
+
+  return {albedo: albedo, normal: norm_im, spec: spec_im}
+}
+
+// ============================================================================
+// 4. Photorealistic 3D Eyeball Mesh & Fibrous Iris / Sclera / Cornea Maps
+// ============================================================================
+// Custom eyeball oriented with pole at +Z (pupil center at front +Z!) and subtle corneal bulge!
+fn build_eyeball_mesh(radius) {
+  imut SEG = 36
+  imut RINGS = 28
+  mut verts = []
+  mut idxs = []
+  for ir in 0..=RINGS {
+    imut v = ir / RINGS
+    imut phi = v * PI                   // phi = 0 is +Z front cornea pole!
+    imut sp = sin(phi)
+    imut cp = cos(phi)
+    // Anatomical corneal bulge over the iris (phi < 0.52 rad)
+    imut cornea = 0.065 * radius * gauss(phi, 0.22)
+    imut rr = radius + cornea
+    for is_i in 0..=SEG {
+      imut u = is_i / SEG
+      imut th = u * 2.0 * PI
+      imut px = rr * sp * cos(th)
+      imut py = rr * sp * sin(th)
+      imut pz = rr * cp
+      verts.push([px, py, pz, u, v])
+    }
+  }
+  imut stride = SEG + 1
+  for ir in 0..RINGS {
+    for is_i in 0..SEG {
+      imut a = ir * stride + is_i
+      imut b = (ir + 1) * stride + is_i
+      idxs.push(a); idxs.push(b); idxs.push(b + 1)
+      idxs.push(a); idxs.push(b + 1); idxs.push(a + 1)
+    }
+  }
+  return Mesh(verts, idxs)
+}
+
+fn build_eye_maps() {
+  imut EW = 128
+  imut EH = 128
+  mut tex = image(EW, EH)
+  mut hmap = []
+  // True human anatomical iris (11.8mm / 24mm -> phi = 0.52 rad -> v = 0.166) & pupil (v = 0.056)!
+  imut pupil_v = 0.056
+  imut iris_v = 0.168
+
+  for py in 0..EH {
+    imut v = py / (EH - 1.0)
+    for px in 0..EW {
+      imut u = px / (EW - 1.0)
+      imut ang = u * 2.0 * PI
+      mut r = 240.0
+      mut g = 236.0
+      mut b = 232.0
+      mut hv = 0.0
+
+      if v < pupil_v {
+        // Deep velvet-black pupil
+        imut edge = smoothstep(pupil_v - 0.008, pupil_v, v)
+        r = mix(8.0, 44.0, edge)
+        g = mix(8.0, 32.0, edge)
+        b = mix(12.0, 22.0, edge)
+      } else if v < iris_v {
+        // Multi-layered radial fibrous hazel-blue-amber iris + dark limbal ring!
+        imut it = (v - pupil_v) / (iris_v - pupil_v)
+        imut fibers = sin(ang * 44.0 + vnoise(u * 35.0, v * 28.0) * 3.0) * 0.5 + 0.5
+        imut fine_f = vnoise(u * 95.0, v * 40.0)
+        imut col_ring = gauss(it - 0.28, 0.18)
+        r = mix(54.0, 152.0, col_ring) + fibers * 28.0 + (fine_f - 0.5) * 18.0
+        g = mix(92.0, 118.0, col_ring) + fibers * 26.0 + (fine_f - 0.5) * 16.0
+        b = mix(108.0, 58.0, col_ring) + fibers * 18.0
+        imut limbal = smoothstep(0.72, 1.0, it)
+        r = mix(r, 20.0, limbal * 0.88)
+        g = mix(g, 24.0, limbal * 0.88)
+        b = mix(b, 30.0, limbal * 0.88)
+        hv = (fibers - 0.5) * 0.30 * (1.0 - limbal)
+      } else {
+        // Sclera: clean ivory white near iris, soft warm vascularity toward outer periphery
+        imut st = (v - iris_v) / (1.0 - iris_v)
+        imut veins = vnoise(u * 30.0, v * 30.0)
+        imut limbal_soft = gauss(v - iris_v, 0.012) * 16.0
+        imut pink = smoothstep(0.14, 0.55, st) * (0.45 + 0.55 * veins)
+        r = 236.0 - limbal_soft - 10.0 * pink
+        g = 231.0 - limbal_soft - 30.0 * pink
+        b = 227.0 - limbal_soft - 28.0 * pink
+      }
+
+      tex.set_pixel(px, py, rgb(clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255)))
+      hmap.push(hv)
+    }
+  }
+
+  mut nrm = image(EW, EH)
+  for py in 0..EH {
+    imut ym = max(0, py - 1)
+    imut yp = min(EH - 1, py + 1)
+    for px in 0..EW {
+      imut xm = (px - 1 + EW) % EW
+      imut xp = (px + 1) % EW
+      imut dx = (hmap[py * EW + xp] - hmap[py * EW + xm]) * 0.5
+      imut dy = (hmap[yp * EW + px] - hmap[ym * EW + px]) * 0.5
+      imut il = 1.0 / sqrt(dx * dx + dy * dy + 1.0)
+      nrm.set_pixel(px, py, rgb((-dx * il * 0.5 + 0.5) * 255, (-dy * il * 0.5 + 0.5) * 255, (il * 0.5 + 0.5) * 255))
+    }
+  }
+  return {albedo: tex, normal: nrm}
+}
+
+// ============================================================================
+// 5. Build / Load Scene Assets & Studio Portrait Renderer
+// ============================================================================
+fn load_scene_assets() {
+  if len(ext_obj) > 0 {
+    mut hm = load_obj(ext_obj)
+    imut b = hm.bounds()
+    imut max_dim = max(b.size.x, max(b.size.y, b.size.z))
+    imut sc = max_dim > 0.0 and (2.0 / max_dim) or 1.0
+    hm = hm.transform(scale(sc) * translate(-b.center.x, -b.center.y, -b.center.z))
+    imut alb = len(ext_tex) > 0 and load_image(ext_tex) or image(4, 4, rgb(218, 170, 142))
+    imut nrm = len(ext_norm) > 0 and load_image(ext_norm) or image(4, 4, rgb(128, 128, 255))
+    return {
+      external: true,
+      head: hm,
+      skin: {albedo: alb, normal: nrm, spec: image(4, 4, rgb(135, 135, 135))},
+      eye: cube(0.01),
+      eye_maps: {albedo: alb, normal: nrm}
+    }
+  }
+  return {
+    external: false,
+    head: build_sculpted_head_mesh(),
+    skin: build_skin_maps(),
+    eye: build_eyeball_mesh(EYE_R),
+    eye_maps: build_eye_maps()
+  }
+}
+
+imut SCENE = load_scene_assets()
+
+fn draw_studio_backdrop(target, w, h) {
+  // Soft radial studio portrait backdrop gradient
+  for y in 0..h {
+    imut ny = (y / h) - 0.45
+    imut r = clamp(28 - int(abs(ny) * 18), 10, 42)
+    imut g = clamp(32 - int(abs(ny) * 20), 12, 48)
+    imut b = clamp(42 - int(abs(ny) * 22), 18, 60)
+    target.line(0, y, w - 1, y, rgb(r, g, b))
+  }
+}
+
+fn render_portrait(ren, target, cam, yaw_light, style_mode) {
+  imut w = target.width()
+  imut h = target.height()
+  draw_studio_backdrop(target, w, h)
+  ren.clear_depth(w, h)
+
+  // 3-Point Rembrandt Studio Portrait Lighting:
+  //   1. Warm main key light (45 deg side/above -> casts soft nose & brow shadow!)
+  //   2. Cool sky/softbox fill light on opposite side
+  //   3. Crisp warm rim/hair backlight
+  imut kx = sin(yaw_light) * 0.78
+  imut kz = cos(yaw_light) * 0.78
+  imut key_dir = [kx, 0.56, kz]
+
+  ren.set_ambient(0.16, 0.16, 0.20)
+  ren.set_light(key_dir, 0.96, rgb(255, 244, 232))
+  ren.add_dir_light([-kx * 0.9, 0.18, 0.65], 0.32, rgb(175, 205, 255))
+  ren.add_dir_light([-kx * 0.7, 0.55, -0.85], 0.55, rgb(255, 215, 185))
+
+  if style_mode == 2 {
+    ren.clear_shadows()
+    ren.draw_mesh(target, SCENE.head, cam, {mode: "wireframe", color: rgb(110, 215, 255)})
+    return
+  }
+
+  // Soft 2x2 PCF Directional Shadow Map Pass (nose, brow ridge, eyelids & chin cast real shadows!)
+  ren.begin_shadow_pass(key_dir, [0, -0.08, 0.10], 1.45, 384, 0.006)
+  ren.draw_shadow(SCENE.head)
+  if !SCENE.external {
+    ren.draw_shadow(SCENE.eye, translate(-EYE_X, EYE_Y, EYE_Z))
+    ren.draw_shadow(SCENE.eye, translate( EYE_X, EYE_Y, EYE_Z))
+  }
+
+  if style_mode == 1 {
+    // Untextured Sculptor's Clay Mode (shows pure 3D geometry + pores + soft shadows)
+    ren.draw_mesh(target, SCENE.head, cam, {
+      mode: "phong",
+      color: rgb(205, 198, 190),
+      normal_map: SCENE.skin.normal,
+      normal_strength: 0.45,
+      bilinear: true,
+      specular: 0.22,
+      shininess: 28,
+      sss: 0.18,
+      sss_color: rgb(180, 160, 145)
+    })
+  } else {
+    // Full Photorealistic Skin Shader Pass
+    ren.draw_mesh(target, SCENE.head, cam, {
+      mode: "phong",
+      texture: SCENE.skin.albedo,
+      normal_map: SCENE.skin.normal,
+      normal_strength: 0.30,
+      specular_map: SCENE.skin.spec,
+      bilinear: true,
+      wrap: "clamp",
+      specular: 0.32,
+      shininess: 36,
+      sss: 0.46,
+      sss_color: rgb(232, 62, 36),
+      receive_shadows: true
+    })
+  }
+
+  if !SCENE.external {
+    // Left & Right 3D Eyeballs with high-gloss wet corneal specular catchlight!
+    for side in [-1.0, 1.0] {
+      // Slight natural convergence (~2 degrees inward)
+      imut gaze = -side * 0.035
+      imut eye_xf = translate(side * EYE_X, EYE_Y, EYE_Z) * rotate_y(gaze)
+      if style_mode == 1 {
+        ren.draw_mesh(target, SCENE.eye, cam, {
+          transform: eye_xf,
+          mode: "phong",
+          color: rgb(225, 222, 218),
+          specular: 1.2,
+          shininess: 180
+        })
+      } else {
+        ren.draw_mesh(target, SCENE.eye, cam, {
+          transform: eye_xf,
+          mode: "phong",
+          texture: SCENE.eye_maps.albedo,
+          normal_map: SCENE.eye_maps.normal,
+          normal_strength: 0.45,
+          bilinear: true,
+          wrap: "clamp",
+          specular: 1.55,
+          shininess: 240,
+          sss: 0.20,
+          sss_color: rgb(230, 90, 80),
+          receive_shadows: true
+        })
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 6. Headless High-Res PNG Export OR Interactive Studio Viewer Window
+// ============================================================================
+if len(save_path) > 0 {
+  imut W = 560
+  imut H = 680
+  mut out_img = image(W, H)
+  mut ren = Renderer(W, H)
+  mut cam = Camera({fov: 0.50, near: 0.1, far: 25.0})
+  cam.orbit(0.10, 0.03, 3.95, [0.0, -0.10, 0.05])
+  render_portrait(ren, out_img, cam, 0.62, 0)
+  out_img.save_png(save_path)
+  print("Saved 3D human face portrait ({W}x{H}) to {save_path}")
+  exit(0)
+}
+
+imut W = 420
+imut H = 500
+imut win = window(W, H, "Lube 3D - Realistic Human Face Shader", 2)
+imut ren = Renderer(W, H)
+imut cam = Camera({fov: 0.50, near: 0.1, far: 25.0})
+
+mut cam_yaw = 0.14
+mut cam_pitch = 0.05
+mut light_yaw = 0.62
+mut style_mode = 0
+imut mode_names = ["Skin + SSS + Shadows", "Sculpt Clay + Shadows", "3D Wireframe"]
+
+while win.is_open() {
+  for e in win.events() {
+    if e.kind == "key_down" {
+      if e.key == "escape" { win.close() }
+      if e.key == "space" { style_mode = (style_mode + 1) % 3 }
+    }
+  }
+  if win.key_down("left") or win.key_down("a") { cam_yaw -= 0.04 }
+  if win.key_down("right") or win.key_down("d") { cam_yaw += 0.04 }
+  if win.key_down("up") or win.key_down("w") { cam_pitch = clamp(cam_pitch + 0.03, -0.7, 0.7) }
+  if win.key_down("down") or win.key_down("s") { cam_pitch = clamp(cam_pitch - 0.03, -0.7, 0.7) }
+  if win.key_down("q") { light_yaw -= 0.05 }
+  if win.key_down("e") { light_yaw += 0.05 }
+
+  cam.orbit(cam_yaw, cam_pitch, 3.95, [0.0, -0.10, 0.05])
+  render_portrait(ren, win, cam, light_yaw, style_mode)
+
+  win.text("A/D: orbit  Q/E: key light  Space: {mode_names[style_mode]}", 8, H - 16, rgb(210, 220, 235))
+  win.present()
+}

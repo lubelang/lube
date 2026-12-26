@@ -248,7 +248,7 @@ fn cand_hoist_lists(n: Number): Number {
   while i < n {
     imut idx_mod = ((i % 7) % 5) + (i % m)
     mut_idx = (mut_idx + 1) % 2
-    imut v = sqrt(xs[i]) + -xs[fixed] + xs[base + i] + xs[i + base] + xs[mut_idx] - xs[0]
+    imut v = sqrt(xs[i]) + -xs[fixed] + xs[base + i] + xs[i + base] + xs[mut_idx] - (xs[0] / 1.0)
     if bs[i] { acc_non = acc_non * 1.1 + v } else { bs[i] = true; acc_non = acc_non + v + idx_mod }
     xs[i] += 1.0
     xs[i] = xs[i] + 0.5
@@ -288,6 +288,7 @@ fn cand_hoist_lists(n: Number): Number {
   }
   return acc_non + xs[0]
 }
+fn cand_div_caller(n: Number): Number => cand_hoist_lists(n) + cand_div_leaf(n) - 2.0
 
 fn cand_hoist_recs(&rs, n: Number): Number {
   mut prod = 1
@@ -393,8 +394,21 @@ print(rej_str_param(uint8(7), "a"), len(rej_bytes_ret(Bytes("hi"))), rej_slot_re
 try { print(crc_step(uint32(0), uint8(999))) } catch e { print("ovf1") }
 try { print(sys_rec_sum(uint32(50000))) } catch e { print("depth") }
 
+fn cand_div_leaf(n: Number): Number {
+  mut xs = [4.0] * (n + 1)
+  mut i = 0
+  while i < 1 {
+    xs[0] = xs[0] / 2.0
+    i += 1
+  }
+  return xs[0]
+}
+fn sum_bounded(n: Number): Number {
+  if n < 1 { return 0 }
+  return n + sum_bounded(n - 1)
+}
 mut recs = [Rec(), Rec(), Rec(), Rec()]
-print(cand_bits(3), round(cand_hoist_lists(4) * 100), cand_hoist_recs(&recs, 4), cand_resize_no_hoist(3))
+print(cand_bits(3), round(cand_div_caller(4) * 100), cand_hoist_recs(&recs, 4), cand_resize_no_hoist(3))
 print(pick_frac([10, 20, 30], 2), half_flag(true), half_flag(false), standalone_half(true))
-print(bounded_rec(7), linear_bounded(5), not_bounded_loop(3), not_bounded_step(2), not_bounded_other(2), not_bounded_no_ret(0), not_bounded_unsafe(2), not_bounded_nested(2))
+print(bounded_rec(7) + sum_bounded(0), linear_bounded(5), not_bounded_loop(3), not_bounded_step(2), not_bounded_other(2), not_bounded_no_ret(0), not_bounded_unsafe(2), not_bounded_nested(2))
 try { print(linear_bounded(200000)) } catch e { print("bdepth") }

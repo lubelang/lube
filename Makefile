@@ -11,6 +11,8 @@ CFLAGS  ?= -O3
 CFLAGS  += -std=c99 -Wall -Wextra -Wno-unused-parameter -pedantic
 LDLIBS  += -lm -lpthread
 UNAME   := $(shell uname -s 2>/dev/null)
+ARCH    := $(shell uname -m 2>/dev/null)
+RT_CFLAGS :=
 EXE     :=
 PLUGINS := fs net audio gfx gfx3d array math cmath random statistics nn learn llm web mem ffi sys sync
 
@@ -19,7 +21,10 @@ PLUGINS := fs net audio gfx gfx3d array math cmath random statistics nn learn ll
 # 8 MB: raise it and pass STACK=... to use more.)
 ifeq ($(UNAME),Darwin)
   STACK   ?= 0x3F00000
-  LDFLAGS += -Wl,-stack_size,$(STACK)
+  LDFLAGS += -Wl,-stack_size,$(STACK) -Wl,-dead_strip -Wl,-no_fixup_chains
+  ifeq ($(ARCH),arm64)
+    RT_CFLAGS := -mcpu=native
+  endif
   PLUGIN_EXT   := .dylib
   PLUGIN_FLAGS := -dynamiclib
 else ifneq (,$(filter MINGW% MSYS% CYGWIN%,$(UNAME)))
@@ -63,7 +68,8 @@ endif
 OBJ  := $(SRC:src/%.c=build/%.o)
 LIB_OBJ := $(filter-out build/main.o,$(OBJ))  # (Lube for a host program: lube_embed.h)
 EXE_OBJ := $(filter-out build/embed.o,$(OBJ))  # (and the lube command, which hosts no one)
-NATIVE_OBJ := $(filter-out build/embed.o build/nativetab.o,$(OBJ))  # (lube --build --native links this)
+RT_SRC := $(filter-out src/embed.c src/nativetab.c src/lexer.c src/parser.c src/resolver.c src/compile.c,$(SRC))
+NATIVE_OBJ := $(RT_SRC:src/%.c=build/rt/%.o)  # (lube --build --native links this)
 PREFIX ?= /usr/local
 
 # The checking builds have the plugins inside, so the sanitizers watch them too.
@@ -92,11 +98,17 @@ liblube_native.a: $(NATIVE_OBJ)
 	rm -f $@
 	$(AR) rcs $@ $(NATIVE_OBJ)
 
+build/rt/%.o: src/%.c src/lube.h src/lube_plugin.h src/lube_embed.h src/interp_ops.h | build/rt
+	$(CC) $(CFLAGS) $(RT_CFLAGS) -DLUBE_RUNTIME -c -o $@ $<
+
 build/%.o: src/%.c src/lube.h src/lube_plugin.h src/lube_embed.h src/interp_ops.h | build
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+build/rt:
+	mkdir -p build/rt
+
 build:
-	mkdir -p build build/plugins
+	mkdir -p build build/rt build/plugins
 
 # A plugin: a shared library that needs nothing of lube's (lube_plugin.h).
 plugins/%$(PLUGIN_EXT): src/plugins/%.c src/lube_plugin.h | plugins

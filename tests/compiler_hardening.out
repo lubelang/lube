@@ -1,0 +1,15 @@
+a=30 b=nested\text
+rebound:2
+120
+[112, 112]
+21
+["c:e0:1", "c:e0:2", "c:e1:11", "c:e2:21", "c:e2:22", "f:11", "f:21", "f:22"] 6
+7 {val: 7, doubled: 14, changes: ["105->206", "106->207"]}
+7 14 7 v:7
+[520]
+65
+cannot change 'ISO_CONST': it was declared with imut (use mut for a variable that changes)
+[2, 3, 4]
+'LentTarget' is in use: it was passed with & to a call that has not returned yet
+[7, 8]
+

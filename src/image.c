@@ -210,6 +210,8 @@ static void w_code(Writer *w, const Code *c) {
         w_u32(o, (uint32_t)h->sp);
         w_u32(o, (uint32_t)h->catch_slot);
         w_u32(o, (uint32_t)h->clear_from);
+        w_u32(o, (uint32_t)h->unsafe_depth);
+        w_u32(o, (uint32_t)h->pending);
     }
     w_u32(o, (uint32_t)c->maxstack);  /* (the debugger's names of locals stay behind) */
 }
@@ -352,6 +354,7 @@ static uint32_t r_u32(Reader *r) {
             return 0;
         }  /* LCOV_EXCL_STOP */
         unsigned char b = *r->p++;
+        if (shift == 28 && (b & 0xf0)) { r->bad = 1; return 0; }  /* LCOV_EXCL_LINE: a damaged image */
         z |= (uint32_t)(b & 0x7f) << shift;
         if (!(b & 0x80)) break;
     }
@@ -366,6 +369,7 @@ static uint32_t r_word(Reader *r) {
             return 0;
         }  /* LCOV_EXCL_STOP */
         unsigned char b = *r->p++;
+        if (shift == 28 && (b & 0xf0)) { r->bad = 1; return 0; }  /* LCOV_EXCL_LINE: a damaged image */
         n |= (uint32_t)(b & 0x7f) << shift;
         if (!(b & 0x80)) break;
     }
@@ -465,6 +469,7 @@ static void r_code(Reader *r, Code *c) {
         v.ikind = (unsigned char)(t >> 8);
         if (v.type == VAL_OBJ) {
             ObjString *s = r_str(r);
+            if (!s) r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
             v = s ? OBJ_VAL(s) : NIL_VAL;
         } else if (v.type == VAL_STR) {
             char b[16];
@@ -513,6 +518,7 @@ static void r_code(Reader *r, Code *c) {
     for (int i = 0; i < c->nmethods; i++) {
         c->methods[i].name = r_str(r);
         c->methods[i].recv_place = r_int(r);
+        if (c->methods[i].recv_place < -1 || c->methods[i].recv_place >= c->nplaces) r->bad = 1;  /* LCOV_EXCL_LINE */
         r_var(r, &c->methods[i].fallback);
         c->methods[i].npush_globals = r_int(r);
         if (c->methods[i].npush_globals < 0 || c->methods[i].npush_globals > LUBE_PUSH_GLOBALS) { /* LCOV_EXCL_LINE */
@@ -531,6 +537,7 @@ static void r_code(Reader *r, Code *c) {
     COUNT(c->assigns, c->nassigns);
     for (int i = 0; i < c->nassigns; i++) {
         c->assigns[i].place = r_int(r);
+        if (c->assigns[i].place < 0 || c->assigns[i].place >= c->nplaces) r->bad = 1;  /* LCOV_EXCL_LINE */
         c->assigns[i].op = (TokenType)r_u32(r);
         c->assigns[i].global = r_int(r);
         c->assigns[i].kconst = r_int(r);
@@ -565,6 +572,11 @@ static void r_code(Reader *r, Code *c) {
         h->sp = r_int(r);
         h->catch_slot = r_int(r);
         h->clear_from = r_int(r);
+        h->unsafe_depth = r_int(r);
+        h->pending = r_int(r);
+        if (h->start < 0 || h->end < h->start || h->end > c->ncode || h->target < 0 || h->target >= c->ncode ||  /* LCOV_EXCL_LINE */
+            h->sp < 0 || h->catch_slot < -1 || h->clear_from < 0 || h->unsafe_depth < 0 || h->pending < 0)       /* LCOV_EXCL_LINE */
+            r->bad = 1;                                                                                          /* LCOV_EXCL_LINE */
     }
     c->maxstack = r_int(r);
     if (c->maxstack < 0 || c->maxstack > LUBE_STACK_MAX) r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
@@ -626,8 +638,14 @@ static void r_func(Reader *r, FuncDecl *d) {
     d->on_block = r_obj(r, IMG_ON, 0);
     d->src = r->src;
     r_code(r, &d->code);
-    if (d->nslots < d->nparams || d->nslots > LUBE_STACK_MAX || d->code.maxstack > LUBE_STACK_MAX - d->nslots)  /* LCOV_EXCL_LINE: a damaged image */
+    if (d->nslots < d->nparams || d->nslots > LUBE_STACK_MAX || d->code.maxstack > LUBE_STACK_MAX - d->nslots ||  /* LCOV_EXCL_LINE */
+        (d->is_component && (d->comp_slot < 0 || d->comp_slot >= d->nslots)))                                     /* LCOV_EXCL_LINE */
         r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
+    for (int i = 0; !r->bad && i < d->code.nhandlers; i++) {
+        Handler *h = &d->code.handlers[i];
+        if (h->clear_from > d->nslots || h->catch_slot >= d->nslots || h->sp > d->code.maxstack)  /* LCOV_EXCL_LINE */
+            r->bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
+    }
 }
 
 static void r_on(Reader *r, OnDesc *od) {
@@ -681,10 +699,12 @@ static FuncDecl *read_entry(Interp *I, const unsigned char *e, size_t len, Sourc
     r.end = e + len;
     r.src = src;
     r.arena = arena_new();
-    lube_keep_arena(I, r.arena);  /* (its functions last as long as the program) */
+    ObjString *sbuf[64];
+    void *obuf[32];
+    int kbuf[32];
     r.nstrs = r_int(&r);
-    if (r.nstrs < 0 || (size_t)r.nstrs > len) r.bad = 1, r.nstrs = 0;  /* LCOV_EXCL_LINE: a damaged image */
-    r.strs = xmalloc(sizeof(ObjString *) * (size_t)(r.nstrs + 1));
+    if (r.nstrs < 0 || (size_t)r.nstrs > len || (size_t)r.nstrs > LUBE_MAX_ITEMS) r.bad = 1, r.nstrs = 0;  /* LCOV_EXCL_LINE */
+    r.strs = r.nstrs < 64 ? sbuf : xmalloc(sizeof(ObjString *) * (size_t)(r.nstrs + 1));
     for (int i = 0; !r.bad && i < r.nstrs; i++) {
         uint32_t n = r_u32(&r);
         if (n > (size_t)(r.end - r.p)) {  /* LCOV_EXCL_START: a damaged image */
@@ -696,9 +716,10 @@ static FuncDecl *read_entry(Interp *I, const unsigned char *e, size_t len, Sourc
     }
     src->package = r_str(&r);
     r.nobjs = r.bad ? 0 : r_int(&r);
-    if (r.nobjs <= 0 || (size_t)r.nobjs > (size_t)(r.end - r.p)) r.nobjs = 0, r.bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
-    r.objs = xmalloc(sizeof(void *) * (size_t)(r.nobjs + 1));
-    r.kinds = xmalloc(sizeof(int) * (size_t)(r.nobjs + 1));
+    if (r.nobjs <= 0 || (size_t)r.nobjs > (size_t)(r.end - r.p) || (size_t)r.nobjs > LUBE_MAX_ITEMS)  /* LCOV_EXCL_LINE */
+        r.nobjs = 0, r.bad = 1;  /* LCOV_EXCL_LINE: a damaged image */
+    r.objs = r.nobjs < 32 ? obuf : xmalloc(sizeof(void *) * (size_t)(r.nobjs + 1));
+    r.kinds = r.nobjs < 32 ? kbuf : xmalloc(sizeof(int) * (size_t)(r.nobjs + 1));
     for (int i = 0; i < r.nobjs; i++) {  /* every object first (they point at each other), then their fields */
         int k = *r.p++;
         r.kinds[i] = k;
@@ -724,9 +745,11 @@ static FuncDecl *read_entry(Interp *I, const unsigned char *e, size_t len, Sourc
         }
     }
     FuncDecl *d = !r.bad && r.kinds[0] == IMG_FUNC ? r.objs[0] : NULL;
-    free(r.strs);
-    free(r.objs);
-    free(r.kinds);
+    if (d) lube_keep_arena(I, r.arena);  /* (its functions last as long as the program) */
+    else arena_free(r.arena);            /* LCOV_EXCL_LINE: a damaged image */
+    if (r.strs != sbuf) free(r.strs);
+    if (r.objs != obuf) free(r.objs);
+    if (r.kinds != kbuf) free(r.kinds);
     return d;
 }
 

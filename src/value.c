@@ -385,7 +385,7 @@ void list_reserve(ObjList *l, size_t n) {
     if (n <= l->capacity) return;
     if (n > LUBE_MAX_ITEMS) lube_out_of_memory();
     size_t cap = l->capacity * 2;
-    while (cap < n) cap *= 2;
+    if (cap < n) cap = n;
     if (l->items == l->inline_items) {
         l->items = lube_block_alloc(cap * sizeof(Value));
         if (l->count) memcpy(l->items, l->inline_items, l->count * sizeof(Value));
@@ -667,6 +667,41 @@ void map_fill(ObjMap *m, ObjString **keys, const Value *values, size_t n) {
     m->used = m->count = n;
 }
 
+void lube_builtin_put(Interp *I, LubeStaticKey *sk, const char *name, Value v) {
+    if (!lube_name_used(name)) return;
+    ObjString *s = (ObjString *)(void *)sk;
+    if (!s->obj.rc) {
+        size_t len = strlen(name);
+        s->obj.rc = (size_t)1 << 30;
+        s->obj.type = OBJ_STRING;
+        s->obj.pool = 0;
+        s->length = s->capacity = len;
+        s->hash = 0;
+        s->hashed = 0;
+        memcpy(s->chars, name, len + 1);
+        (void)string_hash(s);
+    }
+    size_t e = I->strings->used++;
+    size_t slot = map_find_free(I->strings, s->hash);
+    I->strings->index[slot] = (int32_t)e;
+    map_ctrl_set(I->strings, slot, MAP_TAG(s->hash));
+    s->obj.rc += 3;
+    I->strings->entries[e].key = OBJ_VAL(s);
+    I->strings->entries[e].value = BOOL_VAL(1);
+    I->globals->entries[e].key = OBJ_VAL(s);
+    I->globals->entries[e].value = retain(v);
+    I->constants->entries[e].key = OBJ_VAL(s);
+    I->constants->entries[e].value = NUM_VAL(ORIGIN_BUILTIN);
+}
+
+void lube_builtins_finish(Interp *I) {
+    size_t n = I->strings->used, ibytes = MAP_INDEX_BYTES(I->strings->index_cap);
+    I->strings->count = I->globals->used = I->globals->count = I->constants->used = I->constants->count = n;
+    memcpy(I->globals->index, I->strings->index, ibytes);
+    memcpy(I->constants->index, I->strings->index, ibytes);
+    I->epoch += (uint64_t)n;
+}
+
 Value *map_find(ObjMap *m, Value key) {
     if (IS_SSTR(key)) return map_find_sstr(m, key);
     long slot = map_probe(m, key, hash_value(key));
@@ -814,6 +849,23 @@ ObjFunction *new_function(FuncDecl *decl, int ncaptures) {
     return f;
 }
 
+ObjNative *lube_static_native(ObjNative *n, const char *name, NativeFn fn, int min, int max, int changes_first,
+                              unsigned char fast_op) {
+    n->obj.rc = (size_t)1 << 30;
+    n->obj.type = OBJ_NATIVE;
+    n->obj.pool = 0;
+    n->name = name;
+    n->fn = fn;
+    n->min_args = min;
+    n->max_args = max;
+    n->changes_first = changes_first;
+    n->fast_op = fast_op;
+    n->plugin_fn = NULL;
+    n->cell = NULL;
+    n->od = NULL;
+    return n;
+}
+
 ObjNative *new_native(const char *name, NativeFn fn, int min, int max, int changes_first) {
     ObjNative *n = (ObjNative *)alloc_object(sizeof(ObjNative), OBJ_NATIVE);
     n->name = name;
@@ -880,10 +932,12 @@ const char *tag_name(int tag) { return TYPE_NAMES[tag]; }
 
 /* "Map" or "Map[Object, String]" (built once per combination). */
 static const char *map_name(int ktype, int vtype) {
-    static LUBE_THREAD_LOCAL char names[TT_COUNT][TT_COUNT][48];
+    static LUBE_THREAD_LOCAL char bufs[4][48];
+    static LUBE_THREAD_LOCAL int next = 0;
     if (ktype == TT_ANY) return "Map";
-    char *s = names[ktype][vtype];
-    if (!s[0]) snprintf(s, sizeof names[0][0], "Map[%s, %s]", TYPE_NAMES[ktype], TYPE_NAMES[vtype]);
+    char *s = bufs[next];
+    next = (next + 1) % 4;
+    snprintf(s, sizeof bufs[0], "Map[%s, %s]", TYPE_NAMES[ktype], TYPE_NAMES[vtype]);
     return s;
 }
 

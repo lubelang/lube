@@ -1,0 +1,10 @@
+#strict
+
+fn StrictCounter(start: Number) component {
+  mut count = start
+  fn add(k: Number) { count += k }
+  fn current() { return count }
+  fn twice() => count * 2
+  imut tag = "v:{count}"
+  return {count: count, tag: tag, twice: twice}
+}

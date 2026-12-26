@@ -1894,6 +1894,11 @@ typedef struct {
     int nlights;
     int fog_on;
     float fog_r, fog_g, fog_b, fog_near, fog_far;
+    int shadow_size;
+    int shadow_on;
+    float shadow_bias;
+    float *shadow_buf;
+    M4 shadow_vp;
     ClipVert *scratch;
     size_t scratch_cap;
 } RendererObj;
@@ -1901,6 +1906,7 @@ typedef struct {
 static void renderer_release(void *data) {
     RendererObj *r = (RendererObj *)data;
     free(r->depth);
+    free(r->shadow_buf);
     free(r->scratch);
 }
 
@@ -2139,10 +2145,45 @@ FN(m_ren_clear_fog) {
     return lube->retain(argv[0]);
 }
 
-/* Evaluates ambient + diffuse + Blinn-Phong specular lighting at a world-space point & normal. */
-static void shade_point(const RendererObj *r, V3 wp, V3 wn, V3 cam_pos, float spec_str, float shininess,
-                        float *lr, float *lg, float *lb) {
+/* 2x2 Percentage-Closer Filtering (PCF) shadow map visibility in [0..1] (1 = lit, 0 = shadowed). */
+static float sample_shadow_pcf(const RendererObj *r, V3 wp) {
+    double cx, cy, cz, cw;
+    m4_mul_vec4(&r->shadow_vp, wp.x, wp.y, wp.z, 1.0, &cx, &cy, &cz, &cw);
+    double iw = fabs(cw) > 1e-12 ? 1.0 / cw : 1.0;
+    double nx = cx * iw, ny = cy * iw, nz = cz * iw;
+    if (nx < -1.0 || nx > 1.0 || ny < -1.0 || ny > 1.0 || nz < -1.0 || nz > 1.0)
+        return 1.0f;
+    int sz = r->shadow_size;
+    float fx = (float)((nx + 1.0) * 0.5 * (double)sz) - 0.5f;
+    float fy = (float)((1.0 - ny) * 0.5 * (double)sz) - 0.5f;
+    float lz = (float)((nz + 1.0) * 0.5) - r->shadow_bias;
+    int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+    float tx = fx - (float)x0, ty = fy - (float)y0;
+    int ix0 = x0 < 0 ? 0 : (x0 >= sz ? sz - 1 : x0);
+    int ix1 = (x0 + 1) < 0 ? 0 : ((x0 + 1) >= sz ? sz - 1 : (x0 + 1));
+    int iy0 = y0 < 0 ? 0 : (y0 >= sz ? sz - 1 : y0);
+    int iy1 = (y0 + 1) < 0 ? 0 : ((y0 + 1) >= sz ? sz - 1 : (y0 + 1));
+    float s00 = lz <= r->shadow_buf[(size_t)iy0 * (size_t)sz + (size_t)ix0] ? 1.0f : 0.0f;
+    float s10 = lz <= r->shadow_buf[(size_t)iy0 * (size_t)sz + (size_t)ix1] ? 1.0f : 0.0f;
+    float s01 = lz <= r->shadow_buf[(size_t)iy1 * (size_t)sz + (size_t)ix0] ? 1.0f : 0.0f;
+    float s11 = lz <= r->shadow_buf[(size_t)iy1 * (size_t)sz + (size_t)ix1] ? 1.0f : 0.0f;
+    return s00 * (1.0f - tx) * (1.0f - ty) + s10 * tx * (1.0f - ty) +
+           s01 * (1.0f - tx) * ty + s11 * tx * ty;
+}
+
+typedef struct {
+    float spec_str;
+    float shininess;
+    float sss;
+    float sss_r, sss_g, sss_b;
+    int use_shadows;
+} ShadeParams;
+
+/* Evaluates ambient + diffuse (+ optional subsurface skin wrap) and separate Blinn-Phong specular. */
+static void shade_point(const RendererObj *r, V3 wp, V3 wn, V3 cam_pos, const ShadeParams *sp,
+                        float *dr, float *dg, float *db, float *sr, float *sg, float *sb) {
     float tr = r->amb_r, tg = r->amb_g, tb = r->amb_b;
+    float tsr = 0.0f, tsg = 0.0f, tsb = 0.0f;
     V3 view_dir = v3_norm(v3_sub(cam_pos, wp));
     for (int i = 0; i < r->nlights; i++) {
         const Light3D *l = &r->lights[i];
@@ -2157,25 +2198,42 @@ static void shade_point(const RendererObj *r, V3 wp, V3 wn, V3 cam_pos, float sp
             atten = t * t;
         } else {
             ldir = l->v;
+            if (i == 0 && sp->use_shadows && r->shadow_on) {
+                V3 sp_pt = v3_add(wp, v3_scale(wn, (double)r->shadow_bias * 3.5));
+                atten *= sample_shadow_pcf(r, sp_pt);
+            }
         }
         double ndotl = v3_dot(wn, ldir);
-        if (ndotl > 0.0) {
+        if (sp->sss > 0.0f) {
+            float core = ndotl > 0.0 ? (float)ndotl : 0.0f;
+            float wrap_v = ((float)ndotl + sp->sss) / (1.0f + sp->sss);
+            if (wrap_v < 0.0f) wrap_v = 0.0f;
+            float back = ndotl < 0.0 ? (float)(-ndotl) * 0.18f * sp->sss : 0.0f;
+            float scat = (wrap_v > core ? (wrap_v - core) : 0.0f) + back;
+            /* Subsurface scatter partially bleeds even into soft shadow penumbra */
+            float sss_atten = atten * 0.7f + 0.3f * (l->point ? atten : 1.0f);
+            tr += l->r * (core * atten + scat * sp->sss_r * sss_atten);
+            tg += l->g * (core * atten + scat * sp->sss_g * sss_atten);
+            tb += l->b * (core * atten + scat * sp->sss_b * sss_atten);
+        } else if (ndotl > 0.0) {
             float diff_k = (float)ndotl * atten;
-            float spec_k = 0.0f;
-            if (spec_str > 0.0f) {
-                V3 h = v3_norm(v3_add(ldir, view_dir));
-                double ndoth = v3_dot(wn, h);
-                if (ndoth > 0.0) spec_k = spec_str * (float)pow(ndoth, (double)shininess) * atten;
+            tr += l->r * diff_k;
+            tg += l->g * diff_k;
+            tb += l->b * diff_k;
+        }
+        if (ndotl > 0.0 && sp->spec_str > 0.0f && atten > 0.0f) {
+            V3 h = v3_norm(v3_add(ldir, view_dir));
+            double ndoth = v3_dot(wn, h);
+            if (ndoth > 0.0) {
+                float spec_k = sp->spec_str * (float)pow(ndoth, (double)sp->shininess) * atten;
+                tsr += l->r * spec_k;
+                tsg += l->g * spec_k;
+                tsb += l->b * spec_k;
             }
-            float tot = diff_k + spec_k;
-            tr += l->r * tot;
-            tg += l->g * tot;
-            tb += l->b * tot;
         }
     }
-    *lr = tr;
-    *lg = tg;
-    *lb = tb;
+    *dr = tr; *dg = tg; *db = tb;
+    *sr = tsr; *sg = tsg; *sb = tsb;
 }
 
 /* Signed distance to each of the 6 homogeneous frustum clip planes (>= 0 means inside). */
@@ -2345,11 +2403,71 @@ static int draw_clipped_line(RendererObj *r, uint32_t *fb, int w, int h,
 typedef struct {
     const uint32_t *tex;
     int tw, th;
+    const uint32_t *norm_tex;
+    int ntw, nth;
+    float norm_str;
+    const uint32_t *spec_tex;
+    int stw, sth;
     int bilinear;
     int clamp_uv;
     int depth_test;
     int depth_write;
+    int phong;
+    int two_sided;
+    V3 cam_pos;
+    ShadeParams sp;
 } RasterOpts;
+
+/* Depth-only triangle rasterizer for directional shadow map pass. */
+static void raster_shadow_tri(float *sbuf, int sw, const ClipVert *v0, const ClipVert *v1, const ClipVert *v2) {
+    float iw0 = 1.0f / v0->cw, iw1 = 1.0f / v1->cw, iw2 = 1.0f / v2->cw;
+    float x0 = (v0->cx * iw0 + 1.0f) * 0.5f * (float)sw;
+    float y0 = (1.0f - v0->cy * iw0) * 0.5f * (float)sw;
+    float z0 = (v0->cz * iw0 + 1.0f) * 0.5f;
+    float x1 = (v1->cx * iw1 + 1.0f) * 0.5f * (float)sw;
+    float y1 = (1.0f - v1->cy * iw1) * 0.5f * (float)sw;
+    float z1 = (v1->cz * iw1 + 1.0f) * 0.5f;
+    float x2 = (v2->cx * iw2 + 1.0f) * 0.5f * (float)sw;
+    float y2 = (1.0f - v2->cy * iw2) * 0.5f * (float)sw;
+    float z2 = (v2->cz * iw2 + 1.0f) * 0.5f;
+
+    float area = (x2 - x0) * (y1 - y0) - (y2 - y0) * (x1 - x0);
+    if (area <= 1e-6f) return;
+    float inv_area = 1.0f / area;
+
+    int min_x = (int)floorf(x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2));
+    int max_x = (int)ceilf(x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2));
+    int min_y = (int)floorf(y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2));
+    int max_y = (int)ceilf(y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2));
+    if (min_x < 0) min_x = 0;
+    if (min_y < 0) min_y = 0;
+    if (max_x >= sw) max_x = sw - 1;
+    if (max_y >= sw) max_y = sw - 1;
+    if (min_x > max_x || min_y > max_y) return;
+
+    float dx12 = y2 - y1, dy12 = x1 - x2;
+    float dx20 = y0 - y2, dy20 = x2 - x0;
+    float dx01 = y1 - y0, dy01 = x0 - x1;
+    float sx0 = (float)min_x + 0.5f, sy0 = (float)min_y + 0.5f;
+    float w0_row = (x1 - x2) * (sy0 - y2) - (y1 - y2) * (sx0 - x2);
+    float w1_row = (x2 - x0) * (sy0 - y0) - (y2 - y0) * (sx0 - x0);
+    float w2_row = (x0 - x1) * (sy0 - y1) - (y0 - y1) * (sx0 - x1);
+
+    for (int py = min_y; py <= max_y; py++) {
+        float e0 = w0_row, e1 = w1_row, e2 = w2_row;
+        size_t row_off = (size_t)py * (size_t)sw;
+        for (int px = min_x; px <= max_x; px++) {
+            if (e0 >= -1e-5f && e1 >= -1e-5f && e2 >= -1e-5f) {
+                float b0 = e0 * inv_area, b1 = e1 * inv_area, b2 = 1.0f - b0 - b1;
+                float z = b0 * z0 + b1 * z1 + b2 * z2;
+                size_t idx = row_off + (size_t)px;
+                if (z < sbuf[idx]) sbuf[idx] = z;
+            }
+            e0 += dx12; e1 += dx20; e2 += dx01;
+        }
+        w0_row += dy12; w1_row += dy20; w2_row += dy01;
+    }
+}
 
 /* Perspective-correct barycentric triangle rasterizer. Expects screen-CCW (front-facing, area2 < 0) vertices. */
 static void raster_tri(RendererObj *r, uint32_t *fb, int w, int h,
@@ -2396,6 +2514,30 @@ static void raster_tri(RendererObj *r, uint32_t *fb, int w, int h,
     float u2w = v2->u * iw2, v2w = v2->v * iw2;
     float d0w = v0->dist * iw0, d1w = v1->dist * iw1, d2w = v2->dist * iw2;
 
+    float wx0w = v0->wx * iw0, wy0w = v0->wy * iw0, wz0w = v0->wz * iw0;
+    float wx1w = v1->wx * iw1, wy1w = v1->wy * iw1, wz1w = v1->wz * iw1;
+    float wx2w = v2->wx * iw2, wy2w = v2->wy * iw2, wz2w = v2->wz * iw2;
+    float nx0w = v0->nx * iw0, ny0w = v0->ny * iw0, nz0w = v0->nz * iw0;
+    float nx1w = v1->nx * iw1, ny1w = v1->ny * iw1, nz1w = v1->nz * iw1;
+    float nx2w = v2->nx * iw2, ny2w = v2->ny * iw2, nz2w = v2->nz * iw2;
+
+    V3 tri_t = v3(1.0, 0.0, 0.0);
+    double tbn_sign = 1.0;
+    if (opt->phong && opt->norm_tex) {
+        V3 dp1 = v3(v1->wx - v0->wx, v1->wy - v0->wy, v1->wz - v0->wz);
+        V3 dp2 = v3(v2->wx - v0->wx, v2->wy - v0->wy, v2->wz - v0->wz);
+        double du1 = v1->u - v0->u, dv1 = v1->v - v0->v;
+        double du2 = v2->u - v0->u, dv2 = v2->v - v0->v;
+        double det = du1 * dv2 - du2 * dv1;
+        if (fabs(det) > 1e-9) {
+            double id = 1.0 / det;
+            tri_t = v3_norm(v3_scale(v3_sub(v3_scale(dp1, dv2), v3_scale(dp2, dv1)), id));
+            V3 tri_b = v3_norm(v3_scale(v3_sub(v3_scale(dp2, du1), v3_scale(dp1, du2)), id));
+            V3 n0 = v3(v0->nx, v0->ny, v0->nz);
+            if (v3_dot(v3_cross(n0, tri_t), tri_b) < 0.0) tbn_sign = -1.0;
+        }
+    }
+
     float dx12 = y2 - y1, dy12 = x1 - x2;
     float dx20 = y0 - y2, dy20 = x2 - x0;
     float dx01 = y1 - y0, dy01 = x0 - x1;
@@ -2423,9 +2565,9 @@ static void raster_tri(RendererObj *r, uint32_t *fb, int w, int h,
                     float cg = (b0 * g0w + b1 * g1w + b2 * g2w) * w_corr;
                     float cb = (b0 * b0w + b1 * b1w + b2 * b2w) * w_corr;
                     float ca = (b0 * a0w + b1 * a1w + b2 * a2w) * w_corr;
+                    float tu = (b0 * u0w + b1 * u1w + b2 * u2w) * w_corr;
+                    float tv = (b0 * v0w + b1 * v1w + b2 * v2w) * w_corr;
                     if (opt->tex) {
-                        float tu = (b0 * u0w + b1 * u1w + b2 * u2w) * w_corr;
-                        float tv = (b0 * v0w + b1 * v1w + b2 * v2w) * w_corr;
                         float tr, tg, tb, ta;
                         sample_texture(opt->tex, opt->tw, opt->th, tu, tv, opt->bilinear, opt->clamp_uv,
                                        &tr, &tg, &tb, &ta);
@@ -2433,6 +2575,44 @@ static void raster_tri(RendererObj *r, uint32_t *fb, int w, int h,
                         cg *= tg;
                         cb *= tb;
                         ca *= ta;
+                    }
+                    if (opt->phong && ca > 0.0f) {
+                        V3 wp = v3((b0 * wx0w + b1 * wx1w + b2 * wx2w) * w_corr,
+                                   (b0 * wy0w + b1 * wy1w + b2 * wy2w) * w_corr,
+                                   (b0 * wz0w + b1 * wz1w + b2 * wz2w) * w_corr);
+                        V3 wn = v3_norm(v3((b0 * nx0w + b1 * nx1w + b2 * nx2w) * w_corr,
+                                           (b0 * ny0w + b1 * ny1w + b2 * ny2w) * w_corr,
+                                           (b0 * nz0w + b1 * nz1w + b2 * nz2w) * w_corr));
+                        if (opt->two_sided && v3_dot(wn, v3_sub(opt->cam_pos, wp)) < 0.0)
+                            wn = v3_scale(wn, -1.0);
+                        if (opt->norm_tex) {
+                            float nr, ng, nb, na;
+                            sample_texture(opt->norm_tex, opt->ntw, opt->nth, tu, tv, opt->bilinear, opt->clamp_uv,
+                                           &nr, &ng, &nb, &na);
+                            (void)na;
+                            double mx = (double)((nr * 2.0f - 1.0f) * opt->norm_str);
+                            double my = (double)((ng * 2.0f - 1.0f) * opt->norm_str);
+                            double mz = (double)(nb * 2.0f - 1.0f);
+                            V3 tp = v3_sub(tri_t, v3_scale(wn, v3_dot(wn, tri_t)));
+                            tp = v3_dot(tp, tp) > 1e-12 ? v3_norm(tp) : v3(1.0, 0.0, 0.0);
+                            V3 bp = v3_scale(v3_cross(wn, tp), tbn_sign);
+                            wn = v3_norm(v3(tp.x * mx + bp.x * my + wn.x * mz,
+                                            tp.y * mx + bp.y * my + wn.y * mz,
+                                            tp.z * mx + bp.z * my + wn.z * mz));
+                        }
+                        ShadeParams psp = opt->sp;
+                        if (opt->spec_tex) {
+                            float smr, smg, smb, sma;
+                            sample_texture(opt->spec_tex, opt->stw, opt->sth, tu, tv, opt->bilinear, opt->clamp_uv,
+                                           &smr, &smg, &smb, &sma);
+                            (void)smg; (void)smb; (void)sma;
+                            psp.spec_str *= smr;
+                        }
+                        float dr, dg, db, sr, sg, sb;
+                        shade_point(r, wp, wn, opt->cam_pos, &psp, &dr, &dg, &db, &sr, &sg, &sb);
+                        cr = cr * dr + sr;
+                        cg = cg * dg + sg;
+                        cb = cb * db + sb;
                     }
                     if (r->fog_on) {
                         float dist = (b0 * d0w + b1 * d1w + b2 * d2w) * w_corr;
@@ -2461,8 +2641,103 @@ static void raster_tri(RendererObj *r, uint32_t *fb, int w, int h,
     }
 }
 
-enum { MODE_LIT = 0, MODE_FLAT = 1, MODE_UNLIT = 2, MODE_WIRE = 3 };
+enum { MODE_LIT = 0, MODE_FLAT = 1, MODE_UNLIT = 2, MODE_WIRE = 3, MODE_PHONG = 4 };
 enum { CULL_BACK = 0, CULL_FRONT = 1, CULL_NONE = 2 };
+
+FN(m_ren_begin_shadow) {
+    RendererObj *r = (RendererObj *)lube->foreign(argv[0], RendererType);
+    V3 dir, center = v3(0.0, 0.0, 0.0);
+    double radius = 2.0, dsize = 512.0, bias = 0.004;
+    LubeValue err;
+    if (!get_vec3(vm, argv[1], "Renderer.begin_shadow_pass() dir", &dir, &err)) return err;
+    if (argc >= 3 && !get_vec3(vm, argv[2], "Renderer.begin_shadow_pass() center", &center, &err)) return err;
+    if (argc >= 4 && !get_num(vm, argv[3], "Renderer.begin_shadow_pass() radius", &radius, &err)) return err;
+    if (argc >= 5 && !get_num(vm, argv[4], "Renderer.begin_shadow_pass() size", &dsize, &err)) return err;
+    if (argc == 6 && !get_num(vm, argv[5], "Renderer.begin_shadow_pass() bias", &bias, &err)) return err;
+    if (v3_len(dir) < 1e-18)
+        return lube->error(vm, "Renderer.begin_shadow_pass(): light direction must be non-zero");
+    if (!(radius > 0.0))
+        return lube->error(vm, "Renderer.begin_shadow_pass(): radius must be > 0");
+    if (!(dsize >= 16.0 && dsize <= 4096.0 && dsize == floor(dsize)))
+        return lube->error(vm, "Renderer.begin_shadow_pass(): size must be an integer in 16..4096");
+    if (!(bias >= 0.0))
+        return lube->error(vm, "Renderer.begin_shadow_pass(): bias must be >= 0");
+    int isz = (int)dsize;
+    size_t n = (size_t)isz * (size_t)isz;
+    if (r->shadow_size != isz || !r->shadow_buf) {
+        free(r->shadow_buf);
+        r->shadow_size = isz;
+        r->shadow_buf = (float *)malloc(n * sizeof(float));
+        if (!r->shadow_buf) abort();  /* LCOV_EXCL_LINE */
+    }
+    for (size_t i = 0; i < n; i++) r->shadow_buf[i] = 1.0f;
+    V3 ld = v3_norm(dir);
+    V3 eye = v3_add(center, v3_scale(ld, radius * 2.0));
+    M4 lv = m4_look_at(eye, center, v3(0.0, 1.0, 0.0));
+    M4 lp = m4_ortho(-radius, radius, -radius, radius, 0.05, radius * 4.0);
+    r->shadow_vp = m4_mul(lp, lv);
+    r->shadow_bias = (float)bias;
+    r->shadow_on = 1;
+    return lube->retain(argv[0]);
+}
+
+FN(m_ren_draw_shadow) {
+    RendererObj *r = (RendererObj *)lube->foreign(argv[0], RendererType);
+    if (!r->shadow_on)
+        return lube->error(vm, "Renderer.draw_shadow(): call begin_shadow_pass() before draw_shadow()");
+    const MeshObj *mesh = (const MeshObj *)lube->foreign(argv[1], MeshType);
+    if (!mesh) return lube->error(vm, "Renderer.draw_shadow() expects a Mesh, got %s", lube->type_name(argv[1]));
+    M4 model = m4_identity();
+    if (argc == 3) {
+        const M4 *xf = (const M4 *)lube->foreign(argv[2], Mat4Type);
+        if (!xf) return lube->error(vm, "Renderer.draw_shadow() transform must be a Mat4");
+        model = *xf;
+    }
+    if (mesh->nverts > r->scratch_cap) {
+        r->scratch_cap = mesh->nverts;
+        r->scratch = (ClipVert *)realloc(r->scratch, r->scratch_cap * sizeof(ClipVert));
+        if (!r->scratch) abort();  /* LCOV_EXCL_LINE */
+    }
+    M4 mvp = m4_mul(r->shadow_vp, model);
+    ClipVert *tv = r->scratch;
+    for (size_t i = 0; i < mesh->nverts; i++) {
+        const Vert3D *sv = &mesh->verts[i];
+        double cx, cy, cz, cw;
+        m4_mul_vec4(&mvp, sv->px, sv->py, sv->pz, 1.0, &cx, &cy, &cz, &cw);
+        memset(&tv[i], 0, sizeof(ClipVert));
+        tv[i].cx = (float)cx; tv[i].cy = (float)cy; tv[i].cz = (float)cz; tv[i].cw = (float)cw;
+    }
+    ClipVert buf_a[16], buf_b[16];
+    for (size_t t = 0; t < mesh->ntris; t++) {
+        buf_a[0] = tv[mesh->idx[t * 3 + 0]];
+        buf_a[1] = tv[mesh->idx[t * 3 + 1]];
+        buf_a[2] = tv[mesh->idx[t * 3 + 2]];
+        int n = 3;
+        ClipVert *src = buf_a, *dst = buf_b;
+        for (int p = 0; p < 6 && n >= 3; p++) {
+            n = clip_poly_plane(src, n, p, dst);
+            ClipVert *tmp = src; src = dst; dst = tmp;
+        }
+        for (int k = 1; k + 1 < n; k++) {
+            const ClipVert *v0 = &src[0], *v1 = &src[k], *v2 = &src[k + 1];
+            float x0 = v0->cx / v0->cw, y0 = -v0->cy / v0->cw;
+            float x1 = v1->cx / v1->cw, y1 = -v1->cy / v1->cw;
+            float x2 = v2->cx / v2->cw, y2 = -v2->cy / v2->cw;
+            float area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+            if (area2 < 0.0f) raster_shadow_tri(r->shadow_buf, r->shadow_size, v0, v1, v2);
+            else if (area2 > 0.0f) raster_shadow_tri(r->shadow_buf, r->shadow_size, v0, v2, v1);
+        }
+    }
+    return lube->retain(argv[0]);
+}
+
+FN(m_ren_clear_shadows) {
+    (void)vm;
+    (void)argc;
+    RendererObj *r = (RendererObj *)lube->foreign(argv[0], RendererType);
+    r->shadow_on = 0;
+    return lube->retain(argv[0]);
+}
 
 FN(m_ren_draw_mesh) {
     RendererObj *r = (RendererObj *)lube->foreign(argv[0], RendererType);
@@ -2479,11 +2754,18 @@ FN(m_ren_draw_mesh) {
     uint32_t tint_col = 0xFFFFFFFFu;
     int mode = MODE_LIT;
     int cull = CULL_BACK;
-    float spec_str = 0.25f, shininess = 32.0f;
     RasterOpts ropt;
     memset(&ropt, 0, sizeof ropt);
     ropt.depth_test = 1;
     ropt.depth_write = 1;
+    ropt.norm_str = 1.0f;
+    ropt.sp.spec_str = 0.25f;
+    ropt.sp.shininess = 32.0f;
+    ropt.sp.sss = 0.0f;
+    ropt.sp.sss_r = 0.90f;
+    ropt.sp.sss_g = 0.24f;
+    ropt.sp.sss_b = 0.14f;
+    ropt.sp.use_shadows = 1;
 
     if (argc == 5) {
         if (lube->kind(argv[4]) != LUBE_OBJECT)
@@ -2500,6 +2782,19 @@ FN(m_ren_draw_mesh) {
             if (!gfx_api->get_image(val, &ropt.tex, &ropt.tw, &ropt.th))
                 return lube->error(vm, "draw_mesh(): texture must be a gfx.Image");
         }
+        if (lube->object_get(vm, argv[4], "normal_map", &val)) {
+            if (!gfx_api->get_image(val, &ropt.norm_tex, &ropt.ntw, &ropt.nth))
+                return lube->error(vm, "draw_mesh(): normal_map must be a gfx.Image");
+        }
+        if (lube->object_get(vm, argv[4], "normal_strength", &val)) {
+            double ns;
+            if (!get_num(vm, val, "draw_mesh() normal_strength", &ns, &err)) return err;
+            ropt.norm_str = (float)ns;
+        }
+        if (lube->object_get(vm, argv[4], "specular_map", &val)) {
+            if (!gfx_api->get_image(val, &ropt.spec_tex, &ropt.stw, &ropt.sth))
+                return lube->error(vm, "draw_mesh(): specular_map must be a gfx.Image");
+        }
         if (lube->object_get(vm, argv[4], "bilinear", &val)) {
             if (lube->kind(val) != LUBE_BOOL) return lube->error(vm, "draw_mesh(): bilinear must be a Bool");
             ropt.bilinear = lube->truthy(val);
@@ -2514,10 +2809,11 @@ FN(m_ren_draw_mesh) {
             const char *ms = lube->str(val, NULL);
             if (!ms) return lube->error(vm, "draw_mesh(): mode must be a str");
             if (!strcmp(ms, "lit")) mode = MODE_LIT;
+            else if (!strcmp(ms, "phong")) mode = MODE_PHONG;
             else if (!strcmp(ms, "flat")) mode = MODE_FLAT;
             else if (!strcmp(ms, "unlit")) mode = MODE_UNLIT;
             else if (!strcmp(ms, "wireframe")) mode = MODE_WIRE;
-            else return lube->error(vm, "draw_mesh(): mode must be \"lit\", \"flat\", \"unlit\", or \"wireframe\"");
+            else return lube->error(vm, "draw_mesh(): mode must be \"lit\", \"phong\", \"flat\", \"unlit\", or \"wireframe\"");
         }
         if (lube->object_get(vm, argv[4], "cull", &val)) {
             const char *cs = lube->str(val, NULL);
@@ -2538,15 +2834,35 @@ FN(m_ren_draw_mesh) {
         if (lube->object_get(vm, argv[4], "specular", &val)) {
             double sp;
             if (!get_num(vm, val, "draw_mesh() specular", &sp, &err)) return err;
-            spec_str = (float)(sp < 0.0 ? 0.0 : sp);
+            ropt.sp.spec_str = (float)(sp < 0.0 ? 0.0 : sp);
         }
         if (lube->object_get(vm, argv[4], "shininess", &val)) {
             double sh;
             if (!get_num(vm, val, "draw_mesh() shininess", &sh, &err)) return err;
             if (!(sh > 0.0)) return lube->error(vm, "draw_mesh(): shininess must be > 0");
-            shininess = (float)sh;
+            ropt.sp.shininess = (float)sh;
+        }
+        if (lube->object_get(vm, argv[4], "sss", &val)) {
+            double sss_v;
+            if (!get_num(vm, val, "draw_mesh() sss", &sss_v, &err)) return err;
+            ropt.sp.sss = (float)(sss_v < 0.0 ? 0.0 : (sss_v > 1.0 ? 1.0 : sss_v));
+        }
+        if (lube->object_get(vm, argv[4], "sss_color", &val)) {
+            uint32_t sc;
+            if (!get_color(vm, val, "draw_mesh() sss_color", &sc, &err)) return err;
+            float sa;
+            unpack_argb(sc, &ropt.sp.sss_r, &ropt.sp.sss_g, &ropt.sp.sss_b, &sa);
+            (void)sa;
+        }
+        if (lube->object_get(vm, argv[4], "receive_shadows", &val)) {
+            if (lube->kind(val) != LUBE_BOOL) return lube->error(vm, "draw_mesh(): receive_shadows must be a Bool");
+            ropt.sp.use_shadows = lube->truthy(val);
         }
     }
+
+    ropt.phong = (mode == MODE_PHONG);
+    ropt.two_sided = (cull == CULL_NONE);
+    ropt.cam_pos = cam->pos;
 
     ensure_depth(r, w, h);
 
@@ -2589,11 +2905,11 @@ FN(m_ren_draw_mesh) {
         dv->dist = r->fog_on ? (float)v3_len(v3_sub(wp, cam->pos)) : 0.0f;
         float vr = sv->r * tr, vg = sv->g * tg, vb = sv->b * tb, va = sv->a * ta;
         if (mode == MODE_LIT) {
-            float lr, lg, lb;
-            shade_point(r, wp, wn, cam->pos, spec_str, shininess, &lr, &lg, &lb);
-            vr *= lr;
-            vg *= lg;
-            vb *= lb;
+            float dr, dg, db, sr, sg, sb;
+            shade_point(r, wp, wn, cam->pos, &ropt.sp, &dr, &dg, &db, &sr, &sg, &sb);
+            vr *= (dr + sr);
+            vg *= (dg + sg);
+            vb *= (db + sb);
         }
         dv->r = vr;
         dv->g = vg;
@@ -2628,8 +2944,9 @@ FN(m_ren_draw_mesh) {
             V3 centroid = v3_scale(v3_add(v3_add(p0, p1), p2), 1.0 / 3.0);
             if (cull == CULL_NONE && v3_dot(fn, v3_sub(cam->pos, centroid)) < 0.0)
                 fn = v3_scale(fn, -1.0);
-            float lr, lg, lb;
-            shade_point(r, centroid, fn, cam->pos, spec_str, shininess, &lr, &lg, &lb);
+            float dr, dg, db, sr, sg, sb;
+            shade_point(r, centroid, fn, cam->pos, &ropt.sp, &dr, &dg, &db, &sr, &sg, &sb);
+            float lr = dr + sr, lg = dg + sg, lb = db + sb;
             for (int k = 0; k < 3; k++) {
                 tri[k].r *= lr;
                 tri[k].g *= lg;
@@ -2819,6 +3136,9 @@ LUBE_PLUGIN(gfx3d) {
     api->method(RendererType, "add_point_light", m_ren_add_point_light, 2, 5);
     api->method(RendererType, "set_fog", m_ren_set_fog, 4, 4);
     api->method(RendererType, "clear_fog", m_ren_clear_fog, 1, 1);
+    api->method(RendererType, "begin_shadow_pass", m_ren_begin_shadow, 2, 6);
+    api->method(RendererType, "draw_shadow", m_ren_draw_shadow, 2, 3);
+    api->method(RendererType, "clear_shadows", m_ren_clear_shadows, 1, 1);
     api->method(RendererType, "draw_mesh", m_ren_draw_mesh, 4, 5);
     api->method(RendererType, "draw_line_3d", m_ren_draw_line_3d, 6, 7);
 

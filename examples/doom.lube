@@ -1,0 +1,1583 @@
+// ============================================================================
+// LUBE DOOM — "Knee-Deep in C99"
+// A playable 3D first-person shooter built entirely on Lube's built-in
+// software 3D rasterizer (`gfx3d`), 2D canvas (`gfx`), and synth (`audio`).
+//
+// Run:
+//   ./lube examples/doom.lube
+//
+// Controls:
+//   W / S or Up / Down    Move forward / backward
+//   A / D                 Strafe left / right
+//   Left / Right or Mouse Turn camera (press M to toggle mouse-look)
+//   Space or Left Click   Fire weapon
+//   1 / 2 / 3             Pistol / Shotgun / Plasma Rifle
+//   E                     Open sliding UAC doors & activate Exit Switch
+//   Shift                 Sprint
+//   Tab                   Toggle DOOM Automap overlay
+//   R                     Restart mission
+//   Escape                Quit
+// ============================================================================
+
+import gfx.*
+import gfx3d.*
+import audio
+
+// Headless smoke-test flag: `./lube examples/doom.lube --test` runs 45 simulated frames.
+mut test_frames = 0
+mut shot_path = ""
+for i in 0..len(args) {
+  if args[i] == "--test" { test_frames = 45 }
+  if args[i] == "--screenshot" and i + 1 < len(args) {
+    shot_path = args[i + 1]
+    if test_frames == 0 { test_frames = 28 }
+  }
+}
+
+imut W = 320
+imut H = 200
+imut BAR_Y = 170
+imut CX = 160
+imut CY = 92
+imut CELL = 2.0
+imut WALL_H = 2.2
+
+// ============================================================================
+// 1. Procedural Retro Synth Sound Effects (zero external WAV assets needed)
+// ============================================================================
+mut audio_ok = true
+fn make_sfx(dur, gen) {
+  if !audio_ok { return false }
+  imut rate = 22050
+  imut n = int(dur * rate)
+  mut s = Number[]
+  for i in 0..n {
+    imut t = i / rate
+    imut env = 1.0 - (i / n)
+    mut v = gen(t, env, i)
+    if v > 1.0 { v = 1.0 }
+    if v < -1.0 { v = -1.0 }
+    s.push(v)
+  }
+  try {
+    return audio.Sound(s, rate)
+  } catch _ {
+    audio_ok = false
+    return false
+  }
+}
+
+fn play_sfx(snd, vol = 0.5) {
+  if audio_ok and type(snd) != "Bool" {
+    try { snd.play(vol) } catch _ { audio_ok = false }
+  }
+}
+
+imut sfx_pistol = make_sfx(0.14, fn(t, env, _) {
+  return (sin(2 * PI * (260 - 170 * t * 6) * t) * 0.55 + (random() * 2 - 1) * 0.45) * env * env
+})
+imut sfx_shotgun = make_sfx(0.32, fn(t, env, _) {
+  imut boom = sin(2 * PI * (115 - 65 * t * 2.5) * t) * 0.65
+  imut crack = (random() * 2 - 1) * 0.70 * env
+  return (boom + crack) * env
+})
+imut sfx_plasma = make_sfx(0.13, fn(t, env, _) {
+  imut freq = 880 - 560 * (t / 0.13)
+  return (sin(2 * PI * freq * t) * 0.7 + sin(2 * PI * freq * 1.5 * t) * 0.3) * env
+})
+imut sfx_explode = make_sfx(0.42, fn(t, env, _) {
+  return (sin(2 * PI * (72 - 35 * t) * t) * 0.6 + (random() * 2 - 1) * 0.75) * env * env
+})
+imut sfx_hurt = make_sfx(0.18, fn(t, env, _) {
+  return (sin(2 * PI * (150 - 60 * t * 4) * t) * 0.7 + (random() * 2 - 1) * 0.3) * env
+})
+imut sfx_demon = make_sfx(0.24, fn(t, env, _) {
+  return (sin(2 * PI * (95 + sin(t * 55) * 18) * t) * 0.75 + (random() * 2 - 1) * 0.25) * env
+})
+imut sfx_door = make_sfx(0.28, fn(t, env, _) {
+  return (sin(2 * PI * (68 + t * 40) * t) * 0.5 + (random() * 2 - 1) * 0.18) * (0.4 + 0.6 * env)
+})
+imut sfx_pickup = make_sfx(0.16, fn(t, env, _) {
+  imut f = t < 0.08 and 523 or 784
+  return sin(2 * PI * f * t) * env * 0.65
+})
+
+// ============================================================================
+// 2. Procedural Pixel-Art DOOM Textures & Demon Billboard Sprites
+// ============================================================================
+fn hash2(x, y) {
+  imut v = sin(x * 127.1 + y * 311.7) * 43758.5453
+  return v - floor(v)
+}
+
+fn make_brick_tex() {
+  mut im = image(32, 32)
+  for y in 0..32 {
+    imut row = int(y / 8)
+    imut off = (row % 2) * 8
+    for x in 0..32 {
+      imut mortar = (y % 8 == 0) or ((x + off) % 16 == 0)
+      imut n = int(hash2(x, y) * 26) - 13
+      if mortar {
+        im.set_pixel(x, y, rgb(58 + n, 52 + n, 48 + n))
+      } else {
+        imut shade = ((row * 7 + int((x + off) / 16) * 13) % 22) - 11
+        im.set_pixel(x, y, rgb(155 + shade + n, 104 + shade + n, 84 + shade + n))
+      }
+    }
+  }
+  return im
+}
+
+fn make_tech_tex() {
+  mut im = image(32, 32)
+  for y in 0..32 {
+    for x in 0..32 {
+      imut n = int(hash2(x, y) * 18) - 9
+      mut r = 104 + n
+      mut g = 114 + n
+      mut b = 128 + n
+      if x == 0 or x == 31 or y == 0 or y == 31 or y == 16 {
+        r = 50; g = 56; b = 66
+      } else if y >= 26 and y <= 29 {
+        // Hazard yellow/black stripes
+        if ((x + y) / 3) % 2 < 1 {
+          r = 235; g = 185; b = 35
+        } else {
+          r = 32; g = 32; b = 36
+        }
+      } else if (x == 3 or x == 28) and (y == 3 or y == 13 or y == 19) {
+        r = 185; g = 195; b = 210
+      } else if x >= 11 and x <= 20 and y >= 5 and y <= 11 {
+        // Glowing UAC terminal screen
+        r = 25; g = 165 + (y % 2) * 55; b = 95
+      }
+      im.set_pixel(x, y, rgb(r, g, b))
+    }
+  }
+  return im
+}
+
+fn make_door_tex(locked) {
+  mut im = image(32, 32)
+  for y in 0..32 {
+    for x in 0..32 {
+      imut n = int(hash2(x, y) * 14) - 7
+      mut r = 92 + n
+      mut g = 94 + n
+      mut b = 98 + n
+      if x < 3 or x > 28 or y < 2 or y > 29 or x == 15 or x == 16 {
+        r = 45; g = 46; b = 50
+      } else if y >= 13 and y <= 18 {
+        if locked {
+          r = 210; g = 35; b = 35
+        } else {
+          r = 55; g = 170; b = 210
+        }
+      }
+      im.set_pixel(x, y, rgb(r, g, b))
+    }
+  }
+  return im
+}
+
+fn make_exit_tex() {
+  mut im = image(32, 32, rgb(65, 30, 30))
+  im.rect(1, 1, 30, 30, rgb(140, 50, 45))
+  im.fill_rect(8, 8, 16, 16, rgb(30, 30, 35))
+  im.fill_rect(11, 11, 10, 10, rgb(245, 55, 40))
+  im.rect(10, 10, 12, 12, rgb(255, 210, 90))
+  im.text("EX", 10, 12, rgb(255, 255, 240))
+  return im
+}
+
+fn make_floor_tex() {
+  mut im = image(32, 32)
+  for y in 0..32 {
+    for x in 0..32 {
+      imut n = int(hash2(x, y) * 20) - 10
+      imut grid = (x % 16 == 0) or (y % 16 == 0)
+      if grid {
+        im.set_pixel(x, y, rgb(46 + n, 50 + n, 58 + n))
+      } else {
+        im.set_pixel(x, y, rgb(78 + n, 84 + n, 94 + n))
+      }
+    }
+  }
+  return im
+}
+
+fn make_slime_tex() {
+  mut im = image(32, 32)
+  for y in 0..32 {
+    for x in 0..32 {
+      imut w = sin(x * 0.4) + cos(y * 0.4)
+      imut g = 135 + int(w * 35) + int(hash2(x, y) * 25)
+      im.set_pixel(x, y, rgb(30, g, 35))
+    }
+  }
+  return im
+}
+
+fn make_ceil_tex() {
+  mut im = image(32, 32)
+  for y in 0..32 {
+    for x in 0..32 {
+      imut n = int(hash2(x, y) * 12) - 6
+      if x >= 12 and x <= 19 and y >= 12 and y <= 19 {
+        im.set_pixel(x, y, rgb(215, 220, 200))
+      } else {
+        im.set_pixel(x, y, rgb(38 + n, 40 + n, 48 + n))
+      }
+    }
+  }
+  return im
+}
+
+fn make_barrel_tex() {
+  mut im = image(16, 16)
+  for y in 0..16 {
+    for x in 0..16 {
+      if y <= 2 or y == 7 or y >= 14 {
+        im.set_pixel(x, y, rgb(55, 65, 55))
+      } else if y <= 4 and (x % 4 < 2) {
+        im.set_pixel(x, y, rgb(90, 245, 70))
+      } else {
+        im.set_pixel(x, y, rgb(70, 115, 65))
+      }
+    }
+  }
+  return im
+}
+
+// Demon sprites (24x28 with alpha=0 transparent background for Z-buffered cutout!)
+fn make_demon_sprite(kind, step, hurt) {
+  mut im = image(24, 28, color("transparent"))
+  imut leg_shift = step == 1 and 1 or -1
+  if kind == 0 {
+    // ZOMBIE TROOPER
+    imut armor_c = hurt and rgb(255, 240, 220) or rgb(75, 115, 70)
+    imut skin_c = hurt and rgb(255, 255, 255) or rgb(185, 145, 115)
+    imut pants_c = hurt and rgb(240, 200, 200) or rgb(95, 75, 55)
+    // Head + green hair + red eyes
+    im.fill_rect(9, 2, 6, 6, skin_c)
+    im.fill_rect(9, 1, 6, 2, rgb(60, 150, 55))
+    im.set_pixel(10, 4, rgb(255, 30, 30))
+    im.set_pixel(13, 4, rgb(255, 30, 30))
+    // Torso armor + rifle
+    im.fill_rect(7, 8, 10, 9, armor_c)
+    im.fill_rect(5, 9, 2, 7, skin_c)
+    im.fill_rect(17, 9, 2, 7, skin_c)
+    im.fill_rect(6, 12, 13, 3, rgb(45, 48, 55))
+    if step == 2 {
+      im.fill_circle(12, 13, 3, rgb(255, 230, 90))
+    }
+    // Boots & legs
+    im.fill_rect(8, 17, 3, 8 + leg_shift, pants_c)
+    im.fill_rect(13, 17, 3, 8 - leg_shift, pants_c)
+    im.fill_rect(8, 24, 3, 3, rgb(40, 35, 30))
+    im.fill_rect(13, 24, 3, 3, rgb(40, 35, 30))
+  } else if kind == 1 {
+    // DOOM IMP (spiky brown demon with glowing claws/fireball)
+    imut body_c = hurt and rgb(255, 235, 210) or rgb(135, 78, 46)
+    imut dark_c = hurt and rgb(255, 200, 180) or rgb(95, 52, 30)
+    im.fill_circle(12, 5, 4, body_c)
+    im.set_pixel(10, 4, rgb(255, 220, 40))
+    im.set_pixel(14, 4, rgb(255, 220, 40))
+    // Shoulder spikes
+    im.fill_triangle(5, 9, 7, 5, 9, 9, rgb(225, 215, 195))
+    im.fill_triangle(15, 9, 17, 5, 19, 9, rgb(225, 215, 195))
+    // Muscular torso & arms
+    im.fill_rect(7, 8, 10, 10, body_c)
+    im.fill_rect(9, 10, 6, 6, dark_c)
+    im.fill_rect(4, 9, 3, 8, body_c)
+    im.fill_rect(17, 9, 3, 8, body_c)
+    if step == 2 {
+      im.fill_circle(19, 12, 3, rgb(255, 140, 30))
+      im.fill_circle(19, 12, 1, rgb(255, 255, 180))
+    }
+    im.fill_rect(8, 18, 3, 8 - leg_shift, body_c)
+    im.fill_rect(13, 18, 3, 8 + leg_shift, body_c)
+  } else {
+    // CACODEMON (floating crimson horned sphere, glowing green eye & blue jaws!)
+    imut shell_c = hurt and rgb(255, 235, 235) or rgb(195, 35, 42)
+    imut rim_c = hurt and rgb(255, 200, 200) or rgb(130, 18, 28)
+    im.fill_circle(12, 13, 9, rim_c)
+    im.fill_circle(12, 12, 8, shell_c)
+    // Horns
+    im.fill_triangle(5, 6, 7, 1, 9, 6, rgb(230, 220, 200))
+    im.fill_triangle(15, 6, 17, 1, 19, 6, rgb(230, 220, 200))
+    im.fill_triangle(10, 5, 12, 1, 14, 5, rgb(230, 220, 200))
+    // Single green cyclops eye
+    im.fill_circle(12, 9, 3, rgb(90, 245, 85))
+    im.set_pixel(12, 9, rgb(20, 60, 20))
+    // Grinning blue plasma maw + white fangs
+    im.fill_rect(7, 14, 10, 5, rgb(35, 70, 195))
+    for fx in [8, 11, 14, 16] {
+      im.set_pixel(fx, 14, rgb(245, 245, 245))
+      im.set_pixel(fx, 18, rgb(245, 245, 245))
+    }
+    if step == 2 {
+      im.fill_circle(12, 16, 3, rgb(130, 220, 255))
+    }
+  }
+  return im
+}
+
+fn make_corpse_sprite(kind) {
+  mut im = image(24, 28, color("transparent"))
+  imut c = kind == 0 and rgb(90, 105, 65) or (kind == 1 and rgb(115, 60, 35) or rgb(155, 25, 30))
+  im.fill_rect(4, 22, 16, 5, rgb(140, 20, 20))
+  im.fill_rect(6, 20, 12, 5, c)
+  im.fill_rect(8, 24, 9, 3, rgb(180, 25, 25))
+  return im
+}
+
+imut tex_brick = make_brick_tex()
+imut tex_tech = make_tech_tex()
+imut tex_door = make_door_tex(false)
+imut tex_locked = make_door_tex(true)
+imut tex_exit = make_exit_tex()
+imut tex_floor = make_floor_tex()
+imut tex_slime = make_slime_tex()
+imut tex_ceil = make_ceil_tex()
+imut tex_barrel = make_barrel_tex()
+
+// Sprite table: sprites[kind][0=walkA, 1=walkB, 2=attack, 3=hurt, 4=corpse]
+mut demon_sprites = []
+for k in 0..3 {
+  demon_sprites.push([
+    make_demon_sprite(k, 0, false),
+    make_demon_sprite(k, 1, false),
+    make_demon_sprite(k, 2, false),
+    make_demon_sprite(k, 0, true),
+    make_corpse_sprite(k)
+  ])
+}
+
+// Billboard quad mesh centered horizontally on X in [-0.5, 0.5], standing Y in [0, 1]
+imut sprite_quad = Mesh([
+  [-0.5, 0.0, 0.0, 0, 0, 1, 0, 1],
+  [ 0.5, 0.0, 0.0, 0, 0, 1, 1, 1],
+  [ 0.5, 1.0, 0.0, 0, 0, 1, 1, 0],
+  [-0.5, 1.0, 0.0, 0, 0, 1, 0, 0]
+], [0, 1, 2, 0, 2, 3])
+
+imut door_box = cube(1.0)
+imut barrel_mesh = cylinder(0.32, 0.85, 12, true)
+imut pickup_box = cube(0.45)
+imut orb_mesh = sphere(0.16, 8, 6)
+
+// ============================================================================
+// 3. Dungeon Map & Batched Static 3D Level Mesh Builder
+// ============================================================================
+// Legend:
+//   '#' Stone brick wall     'T' UAC Tech steel wall   'X' Exit switch wall
+//   '.' Open floor           '~' Toxic acid slime      'S' Player spawn
+//   'D' Hydraulic UAC door   'L' Red-Key Security door
+//   '1' Zombie Trooper       '2' Imp                   '3' Cacodemon
+//   'B' Explosive barrel     'H' Medkit (+25 HP)       'A' Combat Armor (+50)
+//   'M' Ammo crate           'P' Plasma Rifle pickup   'K' Red Keycard
+imut MAP_ROWS = [
+  "TTTTTTTTTTTTTTTT",
+  "T......1...T..KT",
+  "T.S..B...2.D.2.T",
+  "T....T..H..T...T",
+  "TTTTTDTTTTTTT.TT",
+  "T..1.......#...T",
+  "T.M..B...2.#.A.T",
+  "T..........D...T",
+  "####D###########",
+  "#..~~~..B..#...#",
+  "#.2~~~P..1.#.H.#",
+  "#..~~~.....#...#",
+  "#######..#######",
+  "#..B...3.....M.#",
+  "#.A....1..2....#",
+  "#######LL#######",
+  "#......3.......#",
+  "#..H.......B...#",
+  "#######XX#######"
+]
+
+imut MAP_H = len(MAP_ROWS)
+imut MAP_W = len(MAP_ROWS[0])
+
+fn tile_at(gx, gz) {
+  if gx < 0 or gx >= MAP_W or gz < 0 or gz >= MAP_H { return "#" }
+  return MAP_ROWS[gz].slice(gx, gx + 1)
+}
+
+fn is_wall_tile(ch) {
+  return ch == "#" or ch == "T" or ch == "X"
+}
+
+fn push_quad(&verts, &idxs, v0, v1, v2, v3) {
+  imut base = len(verts)
+  verts.push(v0)
+  verts.push(v1)
+  verts.push(v2)
+  verts.push(v3)
+  idxs.push(base + 0); idxs.push(base + 1); idxs.push(base + 2)
+  idxs.push(base + 0); idxs.push(base + 2); idxs.push(base + 3)
+}
+
+fn make_batch(verts, idxs) {
+  if len(verts) == 0 {
+    // Dummy tiny degenerate mesh if unused
+    return Mesh([[0, -99, 0], [0, -99, 0], [0, -99, 0]])
+  }
+  return Mesh(verts, idxs)
+}
+
+fn build_level_meshes() {
+  mut brick_v = []; mut brick_i = []
+  mut tech_v = [];  mut tech_i = []
+  mut exit_v = [];  mut exit_i = []
+  mut floor_v = []; mut floor_i = []
+  mut slime_v = []; mut slime_i = []
+  mut ceil_v = [];  mut ceil_i = []
+
+  for gz in 0..MAP_H {
+    for gx in 0..MAP_W {
+      imut ch = tile_at(gx, gz)
+      if is_wall_tile(ch) { continue }
+
+      imut x0 = gx * CELL
+      imut x1 = (gx + 1) * CELL
+      imut z0 = gz * CELL
+      imut z1 = (gz + 1) * CELL
+
+      // Subdivide floor & ceiling 2x2 per cell for smooth dynamic point-light falloff & crisp tiling
+      imut xm = (x0 + x1) * 0.5
+      imut zm = (z0 + z1) * 0.5
+      imut ym = WALL_H * 0.5
+      for sz_i in 0..2 {
+        imut fz0 = sz_i == 0 and z0 or zm
+        imut fz1 = sz_i == 0 and zm or z1
+        for sx_i in 0..2 {
+          imut fx0 = sx_i == 0 and x0 or xm
+          imut fx1 = sx_i == 0 and xm or x1
+          if ch == "~" {
+            push_quad(&slime_v, &slime_i,
+              [fx0, 0, fz0, 0, 1, 0, 0, 0],
+              [fx0, 0, fz1, 0, 1, 0, 0, 1],
+              [fx1, 0, fz1, 0, 1, 0, 1, 1],
+              [fx1, 0, fz0, 0, 1, 0, 1, 0])
+          } else {
+            push_quad(&floor_v, &floor_i,
+              [fx0, 0, fz0, 0, 1, 0, 0, 0],
+              [fx0, 0, fz1, 0, 1, 0, 0, 1],
+              [fx1, 0, fz1, 0, 1, 0, 1, 1],
+              [fx1, 0, fz0, 0, 1, 0, 1, 0])
+          }
+          push_quad(&ceil_v, &ceil_i,
+            [fx0, WALL_H, fz1, 0, -1, 0, 0, 0],
+            [fx0, WALL_H, fz0, 0, -1, 0, 0, 1],
+            [fx1, WALL_H, fz0, 0, -1, 0, 1, 1],
+            [fx1, WALL_H, fz1, 0, -1, 0, 1, 0])
+        }
+      }
+
+      // 4 Neighboring walls (subdivided 2x2 so torch & muzzle-flash point lights glow smoothly on walls!)
+      imut wn = tile_at(gx, gz - 1)
+      if is_wall_tile(wn) {
+        for sy_i in 0..2 {
+          imut wy0 = sy_i == 0 and 0.0 or ym
+          imut wy1 = sy_i == 0 and ym or WALL_H
+          for sx_i in 0..2 {
+            imut wx0 = sx_i == 0 and x0 or xm
+            imut wx1 = sx_i == 0 and xm or x1
+            imut q0 = [wx0, wy0, z0, 0, 0, 1, 0, 1]
+            imut q1 = [wx1, wy0, z0, 0, 0, 1, 1, 1]
+            imut q2 = [wx1, wy1, z0, 0, 0, 1, 1, 0]
+            imut q3 = [wx0, wy1, z0, 0, 0, 1, 0, 0]
+            if wn == "T" { push_quad(&tech_v, &tech_i, q0, q1, q2, q3) }
+            else if wn == "X" { push_quad(&exit_v, &exit_i, q0, q1, q2, q3) }
+            else { push_quad(&brick_v, &brick_i, q0, q1, q2, q3) }
+          }
+        }
+      }
+
+      imut ws = tile_at(gx, gz + 1)
+      if is_wall_tile(ws) {
+        for sy_i in 0..2 {
+          imut wy0 = sy_i == 0 and 0.0 or ym
+          imut wy1 = sy_i == 0 and ym or WALL_H
+          for sx_i in 0..2 {
+            imut wx0 = sx_i == 0 and x1 or xm
+            imut wx1 = sx_i == 0 and xm or x0
+            imut q0 = [wx0, wy0, z1, 0, 0, -1, 0, 1]
+            imut q1 = [wx1, wy0, z1, 0, 0, -1, 1, 1]
+            imut q2 = [wx1, wy1, z1, 0, 0, -1, 1, 0]
+            imut q3 = [wx0, wy1, z1, 0, 0, -1, 0, 0]
+            if ws == "T" { push_quad(&tech_v, &tech_i, q0, q1, q2, q3) }
+            else if ws == "X" { push_quad(&exit_v, &exit_i, q0, q1, q2, q3) }
+            else { push_quad(&brick_v, &brick_i, q0, q1, q2, q3) }
+          }
+        }
+      }
+
+      imut ww = tile_at(gx - 1, gz)
+      if is_wall_tile(ww) {
+        for sy_i in 0..2 {
+          imut wy0 = sy_i == 0 and 0.0 or ym
+          imut wy1 = sy_i == 0 and ym or WALL_H
+          for sz_i in 0..2 {
+            imut wz0 = sz_i == 0 and z1 or zm
+            imut wz1 = sz_i == 0 and zm or z0
+            imut q0 = [x0, wy0, wz0, 1, 0, 0, 0, 1]
+            imut q1 = [x0, wy0, wz1, 1, 0, 0, 1, 1]
+            imut q2 = [x0, wy1, wz1, 1, 0, 0, 1, 0]
+            imut q3 = [x0, wy1, wz0, 1, 0, 0, 0, 0]
+            if ww == "T" { push_quad(&tech_v, &tech_i, q0, q1, q2, q3) }
+            else if ww == "X" { push_quad(&exit_v, &exit_i, q0, q1, q2, q3) }
+            else { push_quad(&brick_v, &brick_i, q0, q1, q2, q3) }
+          }
+        }
+      }
+
+      imut we = tile_at(gx + 1, gz)
+      if is_wall_tile(we) {
+        for sy_i in 0..2 {
+          imut wy0 = sy_i == 0 and 0.0 or ym
+          imut wy1 = sy_i == 0 and ym or WALL_H
+          for sz_i in 0..2 {
+            imut wz0 = sz_i == 0 and z0 or zm
+            imut wz1 = sz_i == 0 and zm or z1
+            imut q0 = [x1, wy0, wz0, -1, 0, 0, 0, 1]
+            imut q1 = [x1, wy0, wz1, -1, 0, 0, 1, 1]
+            imut q2 = [x1, wy1, wz1, -1, 0, 0, 1, 0]
+            imut q3 = [x1, wy1, wz0, -1, 0, 0, 0, 0]
+            if we == "T" { push_quad(&tech_v, &tech_i, q0, q1, q2, q3) }
+            else if we == "X" { push_quad(&exit_v, &exit_i, q0, q1, q2, q3) }
+            else { push_quad(&brick_v, &brick_i, q0, q1, q2, q3) }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    brick: make_batch(brick_v, brick_i),
+    tech: make_batch(tech_v, tech_i),
+    exit_m: make_batch(exit_v, exit_i),
+    floor_m: make_batch(floor_v, floor_i),
+    slime: make_batch(slime_v, slime_i),
+    ceil_m: make_batch(ceil_v, ceil_i)
+  }
+}
+
+imut LEVEL = build_level_meshes()
+
+// ============================================================================
+// 4. Game State, Entities, Collision & Raycasting
+// ============================================================================
+mut px = 5.0
+mut pz = 5.0
+mut pyaw = 0.0
+mut bob_phase = 0.0
+mut hp = 100
+mut armor = 25
+mut bullets = 60
+mut shells = 16
+mut cells = 0
+mut has_plasma = false
+mut has_red_key = false
+mut weapon = 2          // 1: Pistol, 2: Shotgun, 3: Plasma Rifle
+mut weapon_cd = 0.0
+mut muzzle_timer = 0.0
+mut hurt_flash = 0.0
+mut pickup_flash = 0.0
+mut banner_text = "FIND THE RED KEYCARD & REACH THE EXIT!"
+mut banner_timer = 3.5
+mut kills = 0
+mut total_enemies = 0
+mut game_state = "playing"   // "playing", "dead", "victory"
+mut show_map = false
+mut mouse_look = false
+mut last_mx = -1.0
+mut elapsed_time = 0.0
+mut face_dir = 0
+mut face_timer = 0.0
+
+mut doors = []
+mut enemies = []
+mut barrels = []
+mut items = []
+mut projectiles = []
+mut blasts = []
+
+fn reset_game() {
+  hp = 100
+  armor = 25
+  bullets = 60
+  shells = 16
+  cells = 20
+  has_plasma = false
+  has_red_key = false
+  weapon = 2
+  weapon_cd = 0.0
+  muzzle_timer = 0.0
+  hurt_flash = 0.0
+  pickup_flash = 0.0
+  banner_text = "KNEE-DEEP IN C99 - FIND THE RED KEY!"
+  banner_timer = 3.5
+  kills = 0
+  total_enemies = 0
+  game_state = "playing"
+  elapsed_time = 0.0
+
+  doors = []
+  enemies = []
+  barrels = []
+  items = []
+  projectiles = []
+  blasts = []
+
+  for gz in 0..MAP_H {
+    for gx in 0..MAP_W {
+      imut ch = tile_at(gx, gz)
+      imut cx = (gx + 0.5) * CELL
+      imut cz = (gz + 0.5) * CELL
+      if ch == "S" {
+        px = cx; pz = cz; pyaw = PI * 0.5
+      } else if ch == "D" or ch == "L" {
+        doors.push({gx: gx, gz: gz, x: cx, z: cz, locked: ch == "L", open_amt: 0.0, state: "closed", timer: 0.0})
+      } else if ch == "1" or ch == "2" or ch == "3" {
+        imut kind = ch == "1" and 0 or (ch == "2" and 1 or 2)
+        imut max_hp = kind == 0 and 35 or (kind == 1 and 65 or 140)
+        enemies.push({
+          kind: kind, x: cx, z: cz, hp: max_hp, alive: true,
+          cd: 0.8 + random() * 0.8, hurt_t: 0.0, atk_t: 0.0, alerted: false
+        })
+        total_enemies += 1
+      } else if ch == "B" {
+        barrels.push({x: cx, z: cz, hp: 25, alive: true})
+      } else if ch == "H" or ch == "A" or ch == "M" or ch == "P" or ch == "K" {
+        items.push({kind: ch, x: cx, z: cz, taken: false})
+      }
+    }
+  }
+}
+
+fn door_blocking_at(gx, gz) {
+  for i in 0..len(doors) {
+    imut d = doors[i]
+    if d.gx == gx and d.gz == gz and d.open_amt < 0.78 {
+      return true
+    }
+  }
+  return false
+}
+
+fn cell_blocked(gx, gz) {
+  imut ch = tile_at(gx, gz)
+  if is_wall_tile(ch) { return true }
+  return door_blocking_at(gx, gz)
+}
+
+fn point_blocked(x, z, rad) {
+  imut gx0 = int(floor((x - rad) / CELL))
+  imut gx1 = int(floor((x + rad) / CELL))
+  imut gz0 = int(floor((z - rad) / CELL))
+  imut gz1 = int(floor((z + rad) / CELL))
+  for gz in gz0..=gz1 {
+    for gx in gx0..=gx1 {
+      if cell_blocked(gx, gz) { return true }
+    }
+  }
+  for i in 0..len(barrels) {
+    if barrels[i].alive {
+      imut dx = x - barrels[i].x
+      imut dz = z - barrels[i].z
+      if dx * dx + dz * dz < (rad + 0.30) * (rad + 0.30) { return true }
+    }
+  }
+  return false
+}
+
+fn has_line_of_sight(x0, z0, x1, z1) {
+  imut dx = x1 - x0
+  imut dz = z1 - z0
+  imut dist = sqrt(dx * dx + dz * dz)
+  imut steps = max(1, int(dist / 0.35))
+  for s in 1..steps {
+    imut t = s / steps
+    imut gx = int(floor((x0 + dx * t) / CELL))
+    imut gz = int(floor((z0 + dz * t) / CELL))
+    if cell_blocked(gx, gz) { return false }
+  }
+  return true
+}
+
+fn hurt_player(dmg) {
+  if game_state != "playing" { return }
+  mut take = dmg
+  if armor > 0 {
+    imut absorbed = min(armor, int(dmg * 0.5))
+    armor -= absorbed
+    take -= absorbed
+  }
+  hp -= max(1, take)
+  hurt_flash = 0.45
+  play_sfx(sfx_hurt, 0.6)
+  if hp <= 0 {
+    hp = 0
+    game_state = "dead"
+    banner_text = "YOU DIED! PRESS R TO RESTART"
+    banner_timer = 999.0
+  }
+}
+
+fn explode_at(ex, ez) {
+  blasts.push({x: ex, z: ez, t: 0.35})
+  play_sfx(sfx_explode, 0.75)
+  // Splash damage to enemies
+  for i in 0..len(enemies) {
+    if enemies[i].alive {
+      imut dx = enemies[i].x - ex
+      imut dz = enemies[i].z - ez
+      imut d = sqrt(dx * dx + dz * dz)
+      if d < 3.4 {
+        mut e = enemies[i]
+        e.hp -= int((1.0 - d / 3.4) * 110)
+        e.hurt_t = 0.22
+        e.alerted = true
+        if e.hp <= 0 {
+          e.alive = false
+          kills += 1
+          play_sfx(sfx_demon, 0.65)
+        }
+        enemies[i] = e
+      }
+    }
+  }
+  // Splash damage to player
+  imut pd = sqrt((px - ex) * (px - ex) + (pz - ez) * (pz - ez))
+  if pd < 3.0 {
+    hurt_player(int((1.0 - pd / 3.0) * 45))
+  }
+}
+
+fn damage_barrel(idx, dmg) {
+  if !barrels[idx].alive { return }
+  mut b = barrels[idx]
+  b.hp -= dmg
+  if b.hp <= 0 {
+    b.alive = false
+    barrels[idx] = b
+    explode_at(b.x, b.z)
+    // Chain reaction on adjacent barrels!
+    for j in 0..len(barrels) {
+      if barrels[j].alive {
+        imut dx = barrels[j].x - b.x
+        imut dz = barrels[j].z - b.z
+        if dx * dx + dz * dz < 9.0 {
+          damage_barrel(j, 30)
+        }
+      }
+    }
+  } else {
+    barrels[idx] = b
+  }
+}
+
+// Hitscan ray from player along angle `ang`
+fn fire_hitscan(ang, dmg, max_range) {
+  imut rx = sin(ang)
+  imut rz = -cos(ang)
+  mut wall_dist = max_range
+  mut step_d = 0.15
+  while step_d < max_range {
+    imut tx = px + rx * step_d
+    imut tz = pz + rz * step_d
+    if cell_blocked(int(floor(tx / CELL)), int(floor(tz / CELL))) {
+      wall_dist = step_d
+      break
+    }
+    step_d += 0.15
+  }
+
+  mut best_kind = 0     // 0: wall/miss, 1: enemy, 2: barrel
+  mut best_idx = -1
+  mut best_d = wall_dist
+
+  for i in 0..len(enemies) {
+    if enemies[i].alive {
+      imut dx = enemies[i].x - px
+      imut dz = enemies[i].z - pz
+      imut along = dx * rx + dz * rz
+      if along > 0.2 and along < best_d {
+        imut perp = abs(dx * (-rz) + dz * rx)
+        imut hit_r = enemies[i].kind == 2 and 0.62 or 0.45
+        if perp < hit_r {
+          best_d = along
+          best_kind = 1
+          best_idx = i
+        }
+      }
+    }
+  }
+
+  for i in 0..len(barrels) {
+    if barrels[i].alive {
+      imut dx = barrels[i].x - px
+      imut dz = barrels[i].z - pz
+      imut along = dx * rx + dz * rz
+      if along > 0.2 and along < best_d {
+        imut perp = abs(dx * (-rz) + dz * rx)
+        if perp < 0.38 {
+          best_d = along
+          best_kind = 2
+          best_idx = i
+        }
+      }
+    }
+  }
+
+  if best_kind == 1 {
+    mut e = enemies[best_idx]
+    e.hp -= dmg
+    e.hurt_t = 0.18
+    e.alerted = true
+    if e.hp <= 0 {
+      e.alive = false
+      kills += 1
+      play_sfx(sfx_demon, 0.65)
+    }
+    enemies[best_idx] = e
+  } else if best_kind == 2 {
+    damage_barrel(best_idx, dmg)
+  }
+}
+
+fn try_fire() {
+  if weapon_cd > 0.0 or game_state != "playing" { return }
+  if weapon == 1 {
+    if bullets <= 0 {
+      banner_text = "OUT OF BULLETS!"
+      banner_timer = 1.2
+      return
+    }
+    bullets -= 1
+    weapon_cd = 0.22
+    muzzle_timer = 0.09
+    play_sfx(sfx_pistol, 0.5)
+    fire_hitscan(pyaw + (random() - 0.5) * 0.02, 20, 26.0)
+  } else if weapon == 2 {
+    if shells <= 0 {
+      if bullets > 0 {
+        weapon = 1
+        banner_text = "NO SHELLS - SWITCHED TO PISTOL"
+        banner_timer = 1.5
+      }
+      return
+    }
+    shells -= 1
+    weapon_cd = 0.62
+    muzzle_timer = 0.14
+    play_sfx(sfx_shotgun, 0.7)
+    // 6-pellet horizontal shotgun spread!
+    for p in 0..6 {
+      imut spread = ((p / 5.0) - 0.5) * 0.16 + (random() - 0.5) * 0.03
+      fire_hitscan(pyaw + spread, 15, 20.0)
+    }
+  } else if weapon == 3 {
+    if cells <= 0 {
+      weapon = shells > 0 and 2 or 1
+      banner_text = "NO CELLS!"
+      banner_timer = 1.2
+      return
+    }
+    cells -= 1
+    weapon_cd = 0.13
+    muzzle_timer = 0.07
+    play_sfx(sfx_plasma, 0.45)
+    imut rx = sin(pyaw)
+    imut rz = -cos(pyaw)
+    projectiles.push({
+      x: px + rx * 0.55, y: 0.92, z: pz + rz * 0.55,
+      vx: rx * 13.0, vz: rz * 13.0,
+      from_player: true, dmg: 28, col: rgb(90, 230, 255), life: 2.5
+    })
+  }
+}
+
+fn try_interact() {
+  if game_state != "playing" { return }
+  imut look_x = px + sin(pyaw) * 1.6
+  imut look_z = pz - cos(pyaw) * 1.6
+  imut tx = int(floor(look_x / CELL))
+  imut tz = int(floor(look_z / CELL))
+
+  // Exit Switch check!
+  if tile_at(tx, tz) == "X" {
+    game_state = "victory"
+    banner_text = "SECTOR CLEARED! PRESS R TO PLAY AGAIN"
+    banner_timer = 999.0
+    play_sfx(sfx_pickup, 0.8)
+    return
+  }
+
+  // Nearby UAC doors
+  for i in 0..len(doors) {
+    mut d = doors[i]
+    imut dist = sqrt((px - d.x) * (px - d.x) + (pz - d.z) * (pz - d.z))
+    if dist < 2.6 {
+      if d.locked and !has_red_key {
+        banner_text = "ACCESS DENIED - RED KEYCARD REQUIRED!"
+        banner_timer = 2.0
+        play_sfx(sfx_hurt, 0.35)
+        return
+      }
+      if d.state != "opening" and d.state != "open" {
+        if d.locked {
+          banner_text = "RED SECURITY DOOR UNLOCKED!"
+          banner_timer = 2.0
+        }
+        d.state = "opening"
+        doors[i] = d
+        play_sfx(sfx_door, 0.55)
+      }
+    }
+  }
+}
+
+// ============================================================================
+// 5. Per-Frame Simulation Update (Doors, Pickups, Projectiles, Demon AI)
+// ============================================================================
+mut slime_tick = 0.0
+
+fn update_world(dt) {
+  elapsed_time += dt
+  if weapon_cd > 0.0 { weapon_cd = max(0.0, weapon_cd - dt) }
+  if muzzle_timer > 0.0 { muzzle_timer = max(0.0, muzzle_timer - dt) }
+  if hurt_flash > 0.0 { hurt_flash = max(0.0, hurt_flash - dt) }
+  if pickup_flash > 0.0 { pickup_flash = max(0.0, pickup_flash - dt) }
+  if banner_timer > 0.0 { banner_timer = max(0.0, banner_timer - dt) }
+
+  face_timer -= dt
+  if face_timer <= 0.0 {
+    face_dir = random_int(-1, 1)
+    face_timer = 0.7 + random() * 1.1
+  }
+
+  // Toxic slime floor hazard
+  if tile_at(int(floor(px / CELL)), int(floor(pz / CELL))) == "~" {
+    slime_tick += dt
+    if slime_tick >= 0.65 {
+      slime_tick = 0.0
+      hurt_player(6)
+    }
+  } else {
+    slime_tick = 0.0
+  }
+
+  // Doors animation
+  for i in 0..len(doors) {
+    mut d = doors[i]
+    if d.state == "opening" {
+      d.open_amt += dt * 1.8
+      if d.open_amt >= 1.0 {
+        d.open_amt = 1.0
+        d.state = "open"
+        d.timer = 4.0
+      }
+    } else if d.state == "open" {
+      d.timer -= dt
+      imut pdist = sqrt((px - d.x) * (px - d.x) + (pz - d.z) * (pz - d.z))
+      if d.timer <= 0.0 and pdist > 1.6 {
+        d.state = "closing"
+        play_sfx(sfx_door, 0.4)
+      }
+    } else if d.state == "closing" {
+      d.open_amt -= dt * 1.5
+      if d.open_amt <= 0.0 {
+        d.open_amt = 0.0
+        d.state = "closed"
+      }
+    }
+    doors[i] = d
+  }
+
+  // Item pickups
+  for i in 0..len(items) {
+    if !items[i].taken {
+      imut dx = px - items[i].x
+      imut dz = pz - items[i].z
+      if dx * dx + dz * dz < 0.75 * 0.75 {
+        mut it = items[i]
+        mut grab = true
+        if it.kind == "H" {
+          if hp >= 100 { grab = false }
+          else { hp = min(100, hp + 25); banner_text = "PICKED UP MEDKIT (+25 HP)" }
+        } else if it.kind == "A" {
+          armor = min(100, armor + 50)
+          banner_text = "PICKED UP COMBAT ARMOR (+50%)"
+        } else if it.kind == "M" {
+          bullets += 25; shells += 8; cells += 15
+          banner_text = "PICKED UP UAC AMMO CRATE!"
+        } else if it.kind == "P" {
+          has_plasma = true; cells += 40; weapon = 3
+          banner_text = "ACQUIRED PLASMA RIFLE! (KEY 3)"
+        } else if it.kind == "K" {
+          has_red_key = true
+          banner_text = "ACQUIRED RED SECURITY KEYCARD!"
+        }
+        if grab {
+          it.taken = true
+          items[i] = it
+          pickup_flash = 0.3
+          banner_timer = 2.4
+          play_sfx(sfx_pickup, 0.65)
+        }
+      }
+    }
+  }
+
+  // Projectiles (player plasma bolts & demon fireballs)
+  mut alive_proj = []
+  for i in 0..len(projectiles) {
+    mut p = projectiles[i]
+    p.x += p.vx * dt
+    p.z += p.vz * dt
+    p.life -= dt
+    mut hit = p.life <= 0.0 or cell_blocked(int(floor(p.x / CELL)), int(floor(p.z / CELL)))
+    if !hit and p.from_player {
+      for ei in 0..len(enemies) {
+        if enemies[ei].alive {
+          imut dx = enemies[ei].x - p.x
+          imut dz = enemies[ei].z - p.z
+          if dx * dx + dz * dz < 0.55 * 0.55 {
+            mut e = enemies[ei]
+            e.hp -= p.dmg
+            e.hurt_t = 0.16
+            e.alerted = true
+            if e.hp <= 0 {
+              e.alive = false
+              kills += 1
+              play_sfx(sfx_demon, 0.65)
+            }
+            enemies[ei] = e
+            hit = true
+            break
+          }
+        }
+      }
+      if !hit {
+        for bi in 0..len(barrels) {
+          if barrels[bi].alive {
+            imut dx = barrels[bi].x - p.x
+            imut dz = barrels[bi].z - p.z
+            if dx * dx + dz * dz < 0.45 * 0.45 {
+              damage_barrel(bi, p.dmg)
+              hit = true
+              break
+            }
+          }
+        }
+      }
+    } else if !hit and !p.from_player {
+      imut dx = px - p.x
+      imut dz = pz - p.z
+      if dx * dx + dz * dz < 0.48 * 0.48 {
+        hurt_player(p.dmg)
+        hit = true
+      }
+    }
+    if !hit { alive_proj.push(p) }
+  }
+  projectiles = alive_proj
+
+  // Explosion flashes decay
+  mut alive_blasts = []
+  for i in 0..len(blasts) {
+    mut b = blasts[i]
+    b.t -= dt
+    if b.t > 0.0 { alive_blasts.push(b) }
+  }
+  blasts = alive_blasts
+
+  // Demon AI
+  for i in 0..len(enemies) {
+    if !enemies[i].alive { continue }
+    mut e = enemies[i]
+    if e.hurt_t > 0.0 { e.hurt_t = max(0.0, e.hurt_t - dt) }
+    if e.atk_t > 0.0 { e.atk_t = max(0.0, e.atk_t - dt) }
+
+    imut dx = px - e.x
+    imut dz = pz - e.z
+    imut dist = sqrt(dx * dx + dz * dz)
+    imut los = dist < 14.0 and has_line_of_sight(e.x, e.z, px, pz)
+    if los or dist < 3.5 {
+      if !e.alerted {
+        e.alerted = true
+        play_sfx(sfx_demon, 0.35)
+      }
+    }
+
+    if e.alerted and game_state == "playing" {
+      imut spd = e.kind == 0 and 1.65 or (e.kind == 1 and 2.15 or 1.85)
+      if dist > 2.3 {
+        imut nx = e.x + (dx / dist) * spd * dt
+        imut nz = e.z + (dz / dist) * spd * dt
+        if !point_blocked(nx, e.z, 0.34) { e.x = nx }
+        if !point_blocked(e.x, nz, 0.34) { e.z = nz }
+      }
+      e.cd -= dt
+      if e.cd <= 0.0 and los {
+        e.atk_t = 0.28
+        if e.kind == 0 {
+          // Trooper rifle shot
+          e.cd = 1.35 + random() * 0.5
+          play_sfx(sfx_pistol, 0.3)
+          if random() < 0.62 { hurt_player(8) }
+        } else if e.kind == 1 {
+          // Imp fireball
+          e.cd = 1.55 + random() * 0.5
+          projectiles.push({
+            x: e.x, y: 0.95, z: e.z,
+            vx: (dx / dist) * 6.8, vz: (dz / dist) * 6.8,
+            from_player: false, dmg: 14, col: rgb(255, 130, 30), life: 3.2
+          })
+        } else {
+          // Cacodemon twin plasma orb!
+          e.cd = 1.25 + random() * 0.4
+          projectiles.push({
+            x: e.x, y: 1.15, z: e.z,
+            vx: (dx / dist) * 8.4, vz: (dz / dist) * 8.4,
+            from_player: false, dmg: 18, col: rgb(210, 90, 255), life: 3.2
+          })
+        }
+      }
+    }
+    enemies[i] = e
+  }
+}
+
+// ============================================================================
+// 6. 2D DOOM Viewmodel Weapon, Automap, and Classic Status Bar HUD
+// ============================================================================
+fn draw_weapon_hud(win) {
+  imut bob_x = int(sin(bob_phase) * 5)
+  imut bob_y = int(abs(cos(bob_phase)) * 4)
+  imut kick = int(weapon_cd * 18)
+  imut wx = CX + bob_x
+  imut wy = BAR_Y + bob_y + kick
+
+  // Star-shaped DOOM muzzle flash burst
+  if muzzle_timer > 0.0 {
+    imut mcol = weapon == 3 and rgb(110, 235, 255) or rgb(255, 200, 65)
+    win.fill_triangle(wx - 18, wy - 36, wx + 18, wy - 36, wx, wy - 56, mcol)
+    win.fill_triangle(wx - 14, wy - 48, wx + 14, wy - 48, wx, wy - 26, mcol)
+    win.fill_circle(wx, wy - 38, 8, rgb(255, 255, 235))
+  }
+
+  if weapon == 1 {
+    // Detailed foreshortened Pistol + gloved marine hand
+    win.fill_rect(wx - 7, wy - 14, 14, 14, rgb(105, 72, 48))
+    win.fill_rect(wx - 5, wy - 30, 10, 18, rgb(78, 84, 96))
+    win.fill_rect(wx - 3, wy - 36, 6, 8, rgb(48, 52, 60))
+    win.fill_rect(wx - 1, wy - 35, 2, 16, rgb(140, 150, 165))
+  } else if weapon == 2 {
+    // Classic foreshortened Pump-Action Shotgun
+    win.fill_triangle(wx - 12, wy, wx + 12, wy, wx + 5, wy - 24, rgb(92, 54, 28))
+    win.fill_triangle(wx - 12, wy, wx - 5, wy - 24, wx + 5, wy - 24, rgb(115, 68, 36))
+    // Ribbed wooden pump forend
+    win.fill_rect(wx - 7, wy - 26, 14, 9, rgb(135, 82, 42))
+    win.line(wx - 7, wy - 23, wx + 6, wy - 23, rgb(75, 44, 22))
+    win.line(wx - 7, wy - 20, wx + 6, wy - 20, rgb(75, 44, 22))
+    // Steel barrel & top highlight rib
+    win.fill_rect(wx - 4, wy - 42, 8, 18, rgb(56, 60, 68))
+    win.fill_rect(wx - 2, wy - 42, 4, 18, rgb(110, 118, 132))
+    win.fill_rect(wx - 1, wy - 44, 2, 3, rgb(175, 185, 195))
+  } else {
+    // UAC Plasma Rifle with pulsing energy coils
+    win.fill_rect(wx - 12, wy - 18, 24, 18, rgb(95, 102, 115))
+    win.fill_rect(wx - 9, wy - 32, 18, 16, rgb(68, 76, 90))
+    win.fill_rect(wx - 6, wy - 40, 12, 9, rgb(48, 55, 68))
+    imut glow = 165 + int(sin(elapsed_time * 14) * 60)
+    win.fill_rect(wx - 5, wy - 37, 10, 4, rgb(70, glow, 255))
+    win.fill_rect(wx - 7, wy - 27, 14, 3, rgb(70, glow, 255))
+    win.fill_rect(wx - 7, wy - 21, 14, 3, rgb(70, glow, 255))
+  }
+}
+
+fn draw_doomguy_face(win, fx, fy) {
+  win.fill_rect(fx, fy, 24, 24, rgb(32, 32, 36))
+  win.rect(fx, fy, 24, 24, rgb(95, 98, 106))
+  imut skin = hp > 35 and rgb(215, 165, 130) or rgb(185, 125, 105)
+  // Hair & head
+  win.fill_rect(fx + 5, fy + 3, 14, 4, rgb(90, 55, 30))
+  win.fill_rect(fx + 5, fy + 6, 14, 15, skin)
+  if hp <= 0 {
+    // Dead X-eyes
+    win.line(fx + 7, fy + 10, fx + 10, fy + 13, rgb(40, 10, 10))
+    win.line(fx + 10, fy + 10, fx + 7, fy + 13, rgb(40, 10, 10))
+    win.line(fx + 14, fy + 10, fx + 17, fy + 13, rgb(40, 10, 10))
+    win.line(fx + 17, fy + 10, fx + 14, fy + 13, rgb(40, 10, 10))
+    win.fill_rect(fx + 9, fy + 17, 6, 3, rgb(140, 20, 20))
+    return
+  }
+  // Eyes glancing left / center / right (or fierce red/gold when firing!)
+  imut ex = face_dir
+  win.fill_rect(fx + 7, fy + 10, 4, 3, rgb(245, 245, 245))
+  win.fill_rect(fx + 13, fy + 10, 4, 3, rgb(245, 245, 245))
+  imut pupil = muzzle_timer > 0.0 and rgb(220, 50, 30) or rgb(35, 55, 80)
+  win.fill_rect(fx + 8 + ex, fy + 11, 2, 2, pupil)
+  win.fill_rect(fx + 14 + ex, fy + 11, 2, 2, pupil)
+  // Blood bruises at low HP
+  if hp < 65 {
+    win.fill_rect(fx + 6, fy + 14, 3, 4, rgb(175, 25, 25))
+  }
+  if hp < 35 {
+    win.fill_rect(fx + 14, fy + 7, 4, 3, rgb(185, 20, 20))
+    win.fill_rect(fx + 11, fy + 18, 3, 3, rgb(185, 20, 20))
+  }
+  // Gritted teeth / grin when firing or victory
+  if muzzle_timer > 0.0 or game_state == "victory" {
+    win.fill_rect(fx + 8, fy + 16, 8, 3, rgb(245, 245, 230))
+  } else {
+    win.fill_rect(fx + 9, fy + 17, 6, 2, rgb(120, 75, 60))
+  }
+}
+
+fn draw_status_bar(win) {
+  win.fill_rect(0, BAR_Y, W, H - BAR_Y, rgb(54, 56, 62))
+  win.line(0, BAR_Y, W - 1, BAR_Y, rgb(120, 125, 135))
+  win.line(0, BAR_Y + 1, W - 1, BAR_Y + 1, rgb(30, 32, 36))
+
+  // AMMO panel
+  mut ammo_n = bullets
+  if weapon == 2 { ammo_n = shells }
+  if weapon == 3 { ammo_n = cells }
+  win.text("AMMO", 10, BAR_Y + 4, rgb(170, 175, 185))
+  win.text("{ammo_n}", 12, BAR_Y + 15, rgb(245, 205, 65))
+
+  // HEALTH panel
+  win.line(62, BAR_Y + 2, 62, H - 2, rgb(32, 34, 38))
+  win.text("HEALTH", 70, BAR_Y + 4, rgb(170, 175, 185))
+  imut hcol = hp > 35 and rgb(235, 65, 55) or rgb(255, 30, 30)
+  win.text("{hp}%", 74, BAR_Y + 15, hcol)
+
+  // Center DOOMGUY mugshot
+  draw_doomguy_face(win, 148, BAR_Y + 3)
+
+  // ARMOR panel
+  win.line(182, BAR_Y + 2, 182, H - 2, rgb(32, 34, 38))
+  win.text("ARMOR", 190, BAR_Y + 4, rgb(170, 175, 185))
+  win.text("{armor}%", 194, BAR_Y + 15, rgb(95, 215, 115))
+
+  // ARMS & KEYCARD panel
+  win.line(240, BAR_Y + 2, 240, H - 2, rgb(32, 34, 38))
+  win.text("1", 246, BAR_Y + 4, weapon == 1 and rgb(255, 230, 70) or rgb(140, 145, 155))
+  win.text("2", 258, BAR_Y + 4, weapon == 2 and rgb(255, 230, 70) or rgb(140, 145, 155))
+  imut c3 = weapon == 3 and rgb(100, 235, 255) or (has_plasma and rgb(140, 145, 155) or rgb(75, 78, 84))
+  win.text("3", 270, BAR_Y + 4, c3)
+
+  if has_red_key {
+    win.fill_rect(286, BAR_Y + 4, 24, 9, rgb(220, 35, 35))
+    win.rect(286, BAR_Y + 4, 24, 9, rgb(255, 190, 180))
+    win.text("KEY", 289, BAR_Y + 4, rgb(255, 255, 255))
+  } else {
+    win.rect(286, BAR_Y + 4, 24, 9, rgb(85, 88, 95))
+  }
+  win.text("K:{kills}/{total_enemies}", 246, BAR_Y + 16, rgb(210, 215, 225))
+}
+
+fn draw_automap(win) {
+  imut sc = 5
+  imut ox = W - MAP_W * sc - 6
+  imut oy = 6
+  win.fill_rect(ox - 3, oy - 3, MAP_W * sc + 6, MAP_H * sc + 6, rgba(10, 12, 16, 210))
+  win.rect(ox - 3, oy - 3, MAP_W * sc + 6, MAP_H * sc + 6, rgb(180, 50, 40))
+
+  for gz in 0..MAP_H {
+    for gx in 0..MAP_W {
+      imut ch = tile_at(gx, gz)
+      if ch == "#" or ch == "T" {
+        win.fill_rect(ox + gx * sc, oy + gz * sc, sc, sc, rgb(150, 45, 35))
+      } else if ch == "X" {
+        win.fill_rect(ox + gx * sc, oy + gz * sc, sc, sc, rgb(255, 220, 60))
+      } else if ch == "~" {
+        win.fill_rect(ox + gx * sc, oy + gz * sc, sc, sc, rgb(40, 145, 45))
+      }
+    }
+  }
+  for i in 0..len(doors) {
+    imut d = doors[i]
+    imut dc = d.locked and rgb(255, 40, 40) or rgb(70, 190, 240)
+    win.fill_rect(ox + d.gx * sc, oy + d.gz * sc, sc, sc, dc)
+  }
+  for i in 0..len(enemies) {
+    if enemies[i].alive {
+      imut ex = ox + int((enemies[i].x / CELL) * sc)
+      imut ez = oy + int((enemies[i].z / CELL) * sc)
+      win.fill_rect(ex - 1, ez - 1, 2, 2, rgb(255, 90, 30))
+    }
+  }
+  imut mpx = ox + int((px / CELL) * sc)
+  imut mpz = oy + int((pz / CELL) * sc)
+  win.fill_circle(mpx, mpz, 2, rgb(90, 255, 110))
+  win.line(mpx, mpz, mpx + int(sin(pyaw) * 6), mpz - int(cos(pyaw) * 6), rgb(90, 255, 110))
+}
+
+// ============================================================================
+// 7. Main 3D Render & Game Loop
+// ============================================================================
+reset_game()
+
+imut win = window(W, H, "LUBE DOOM - Knee-Deep in C99", 3)
+imut ren = Renderer(W, H)
+ren.set_fog(rgb(24, 16, 26), 7.5, 23.0)
+imut cam = Camera({fov: 1.12, near: 0.12, far: 28.0})
+
+mut frames_run = 0
+mut prev_t = now()
+
+while win.is_open() {
+  imut cur_t = now()
+  mut dt = cur_t - prev_t
+  prev_t = cur_t
+  if dt <= 0.0 or dt > 0.08 { dt = 1.0 / 60.0 }
+
+  for e in win.events() {
+    if e.kind == "key_down" {
+      if e.key == "escape" { win.close() }
+      if e.key == "tab" { show_map = !show_map }
+      if e.key == "m" {
+        mouse_look = !mouse_look
+        win.show_cursor(!mouse_look)
+        last_mx = -1.0
+      }
+      if e.key == "1" { weapon = 1 }
+      if e.key == "2" { weapon = 2 }
+      if e.key == "3" and has_plasma { weapon = 3 }
+      if e.key == "e" { try_interact() }
+      if e.key == "r" { reset_game() }
+      if e.key == "space" { try_fire() }
+    }
+    if e.kind == "mouse_down" and e.button == 1 {
+      try_fire()
+    }
+    if e.kind == "mouse_move" and mouse_look {
+      if last_mx >= 0.0 {
+        pyaw += (e.x - last_mx) * 0.012
+      }
+      last_mx = e.x
+    }
+  }
+
+  // Continuous movement & turning (Keyboard + Gamepad 0)
+  if game_state == "playing" {
+    imut turn_spd = 2.4
+    if win.key_down("left") { pyaw -= turn_spd * dt }
+    if win.key_down("right") { pyaw += turn_spd * dt }
+
+    mut fwd_in = 0.0
+    mut str_in = 0.0
+    if win.key_down("w") or win.key_down("up") { fwd_in += 1.0 }
+    if win.key_down("s") or win.key_down("down") { fwd_in -= 1.0 }
+    if win.key_down("d") { str_in += 1.0 }
+    if win.key_down("a") { str_in -= 1.0 }
+
+    if len(win.pads()) > 0 {
+      imut pad = win.pad(0)
+      fwd_in -= pad.left_y
+      str_in += pad.left_x
+      pyaw += pad.right_x * turn_spd * dt
+      if pad.right_trigger > 0.5 or pad.a { try_fire() }
+      if pad.x { try_interact() }
+    }
+
+    if win.key_down("space") or win.mouse().left {
+      try_fire()
+    }
+
+    // Automated inputs during `--test` headless verification mode
+    if test_frames > 0 {
+      fwd_in = 0.65
+      pyaw += sin(frames_run * 0.15) * 0.015
+      if frames_run == 12 or frames_run == 27 { try_fire() }
+      if frames_run == 20 { try_interact(); show_map = true }
+    }
+
+    imut move_spd = win.key_down("shift") and 6.2 or 4.3
+    imut fx = sin(pyaw)
+    imut fz = -cos(pyaw)
+    imut rx = cos(pyaw)
+    imut rz = sin(pyaw)
+    mut vx = fx * fwd_in + rx * str_in
+    mut vz = fz * fwd_in + rz * str_in
+    imut vlen = sqrt(vx * vx + vz * vz)
+    if vlen > 0.001 {
+      if vlen > 1.0 { vx /= vlen; vz /= vlen }
+      bob_phase += dt * 10.5
+      imut nx = px + vx * move_spd * dt
+      imut nz = pz + vz * move_spd * dt
+      if !point_blocked(nx, pz, 0.36) { px = nx }
+      if !point_blocked(px, nz, 0.36) { pz = nz }
+    }
+  }
+
+  update_world(dt)
+
+  // Configure camera with subtle DOOM view-bob
+  imut eye_y = 1.05 + sin(bob_phase * 2.0) * 0.035
+  cam.look_at([px, eye_y, pz], [px + sin(pyaw), eye_y, pz - cos(pyaw)], [0, 1, 0])
+
+  // Dynamic 3D lighting: torchlight around player + weapon muzzle flash + plasma/explosion lights!
+  ren.set_ambient(0.38, 0.34, 0.38)
+  ren.set_light([0.35, 0.95, 0.45], 0.60, rgb(235, 225, 240))
+  ren.add_point_light([px, 1.25, pz], 0.95, rgb(255, 225, 185), 11.5)
+  if muzzle_timer > 0.0 {
+    imut mcol = weapon == 3 and rgb(80, 220, 255) or rgb(255, 195, 80)
+    ren.add_point_light([px + sin(pyaw) * 0.6, 1.1, pz - cos(pyaw) * 0.6], 1.5, mcol, 11.0)
+  }
+  for i in 0..min(3, len(projectiles)) {
+    imut p = projectiles[i]
+    ren.add_point_light([p.x, p.y, p.z], 1.1, p.col, 6.0)
+  }
+  for i in 0..min(2, len(blasts)) {
+    imut b = blasts[i]
+    ren.add_point_light([b.x, 1.0, b.z], 1.8, rgb(255, 140, 40), 9.0)
+  }
+
+  // Clear framebuffer & Z-buffer, then draw batched 3D dungeon geometry
+  ren.clear(win, rgb(14, 12, 18))
+  ren.draw_mesh(win, LEVEL.floor_m, cam, {texture: tex_floor, specular: 0.08})
+  ren.draw_mesh(win, LEVEL.slime, cam, {texture: tex_slime, mode: "unlit"})
+  ren.draw_mesh(win, LEVEL.ceil_m, cam, {texture: tex_ceil, specular: 0.05})
+  ren.draw_mesh(win, LEVEL.brick, cam, {texture: tex_brick, specular: 0.10})
+  ren.draw_mesh(win, LEVEL.tech, cam, {texture: tex_tech, specular: 0.30, shininess: 24})
+  ren.draw_mesh(win, LEVEL.exit_m, cam, {texture: tex_exit, mode: "unlit"})
+
+  // Sliding 3D UAC Doors
+  for i in 0..len(doors) {
+    imut d = doors[i]
+    if d.open_amt < 0.99 {
+      imut dy = (0.5 + d.open_amt * 0.92) * WALL_H
+      // Thin door along corridor axis
+      imut ns_wall = is_wall_tile(tile_at(d.gx, d.gz - 1)) and is_wall_tile(tile_at(d.gx, d.gz + 1))
+      imut sx = ns_wall and 0.35 or CELL
+      imut sz = ns_wall and CELL or 0.35
+      ren.draw_mesh(win, door_box, cam, {
+        transform: trs([d.x, dy, d.z], [0, 0, 0], [sx, WALL_H, sz]),
+        texture: d.locked and tex_locked or tex_door
+      })
+    }
+  }
+
+  // Explosive 3D Nukage Barrels
+  for i in 0..len(barrels) {
+    if barrels[i].alive {
+      ren.draw_mesh(win, barrel_mesh, cam, {
+        transform: translate(barrels[i].x, 0.425, barrels[i].z),
+        texture: tex_barrel
+      })
+    }
+  }
+
+  // Spinning 3D Pickups (Medkits, Armor, Ammo, Plasma Rifle, Red Keycard)
+  for i in 0..len(items) {
+    if !items[i].taken {
+      imut it = items[i]
+      imut bob = 0.35 + sin(elapsed_time * 3.5 + i) * 0.08
+      mut col = rgb(240, 240, 240)
+      if it.kind == "H" { col = rgb(245, 75, 75) }
+      else if it.kind == "A" { col = rgb(75, 225, 105) }
+      else if it.kind == "M" { col = rgb(225, 185, 65) }
+      else if it.kind == "P" { col = rgb(80, 225, 255) }
+      else if it.kind == "K" { col = rgb(255, 35, 45) }
+      ren.draw_mesh(win, pickup_box, cam, {
+        transform: trs([it.x, bob, it.z], [0.3, elapsed_time * 2.4 + i, 0], 1.0),
+        color: col,
+        mode: it.kind == "K" and "unlit" or "lit"
+      })
+    }
+  }
+
+  // Z-Buffered Alpha-Cutout Demon Billboards (always face camera horizontally!)
+  for i in 0..len(enemies) {
+    imut e = enemies[i]
+    imut ang = atan2(px - e.x, pz - e.z)
+    mut frame = int(elapsed_time * 4.5 + i) % 2
+    if !e.alive { frame = 4 }
+    else if e.hurt_t > 0.0 { frame = 3 }
+    else if e.atk_t > 0.0 { frame = 2 }
+    imut sc_w = e.kind == 2 and 1.55 or 1.25
+    imut sc_h = e.kind == 2 and 1.55 or 1.45
+    imut ey = (e.kind == 2 and e.alive) and (0.35 + sin(elapsed_time * 3.0 + i) * 0.12) or 0.0
+    ren.draw_mesh(win, sprite_quad, cam, {
+      transform: trs([e.x, ey, e.z], [0, ang, 0], [sc_w, sc_h, 1.0]),
+      texture: demon_sprites[e.kind][frame],
+      cull: "none",
+      specular: 0.0
+    })
+  }
+
+  // Glowing 3D Projectiles & Barrel Explosions
+  for i in 0..len(projectiles) {
+    imut p = projectiles[i]
+    ren.draw_mesh(win, orb_mesh, cam, {
+      transform: translate(p.x, p.y, p.z),
+      color: p.col,
+      mode: "unlit"
+    })
+  }
+  for i in 0..len(blasts) {
+    imut b = blasts[i]
+    imut rad = (0.40 - b.t) * 8.0
+    ren.draw_mesh(win, orb_mesh, cam, {
+      transform: trs([b.x, 0.7, b.z], [0, 0, 0], rad),
+      color: rgba(255, 165, 40, 200),
+      mode: "unlit"
+    })
+  }
+
+  // Crosshair, Viewmodel Weapon, Screen Flashes, Automap, Banner & Status Bar
+  win.line(CX - 4, CY, CX - 2, CY, rgb(90, 255, 110))
+  win.line(CX + 2, CY, CX + 4, CY, rgb(90, 255, 110))
+  win.line(CX, CY - 4, CX, CY - 2, rgb(90, 255, 110))
+  win.line(CX, CY + 2, CX, CY + 4, rgb(90, 255, 110))
+
+  draw_weapon_hud(win)
+
+  if hurt_flash > 0.0 {
+    win.fill_rect(0, 0, W, BAR_Y, rgba(220, 20, 20, int(min(1.0, hurt_flash * 2.2) * 115)))
+  }
+  if pickup_flash > 0.0 {
+    win.fill_rect(0, 0, W, BAR_Y, rgba(255, 220, 90, int(min(1.0, pickup_flash * 3.0) * 75)))
+  }
+
+  if show_map { draw_automap(win) }
+
+  if banner_timer > 0.0 {
+    win.fill_rect(4, 4, len(banner_text) * 6 + 6, 12, rgba(10, 12, 18, 185))
+    imut bcol = game_state == "dead" and rgb(255, 70, 70) or (game_state == "victory" and rgb(120, 255, 130) or rgb(255, 220, 95))
+    win.text(banner_text, 7, 5, bcol)
+  }
+
+  if game_state == "victory" {
+    win.fill_rect(46, 56, 228, 52, rgba(12, 18, 24, 220))
+    win.rect(46, 56, 228, 52, rgb(110, 245, 130))
+    win.text("UAC HANGAR CLEARED!", 100, 64, rgb(120, 255, 130))
+    win.text("KILLS: {kills} / {total_enemies}   TIME: {int(elapsed_time)}s", 74, 80, rgb(235, 240, 245))
+    win.text("PRESS R TO PLAY AGAIN", 94, 94, rgb(255, 220, 90))
+  } else if game_state == "dead" {
+    win.fill_rect(64, 64, 192, 38, rgba(35, 8, 8, 220))
+    win.rect(64, 64, 192, 38, rgb(235, 50, 50))
+    win.text("MARINE DOWN!", 124, 72, rgb(255, 80, 80))
+    win.text("PRESS R TO RESTART", 106, 86, rgb(245, 220, 190))
+  }
+
+  draw_status_bar(win)
+  win.present()
+
+  frames_run += 1
+  if test_frames > 0 and frames_run >= test_frames {
+    if len(shot_path) > 0 { win.save_png(shot_path) }
+    win.close()
+  }
+}

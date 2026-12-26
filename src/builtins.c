@@ -19,7 +19,7 @@
 #include <string.h>
 #include <time.h>
 
-#define NATIVE(name) static Value name(Interp *I, int argc, Value *argv)
+#define NATIVE(name) LUBE_UNUSED static Value name(Interp *I, int argc, Value *argv)
 #define FNAME (__func__ + 2)  /* "n_split" -> "split" */
 
 static Value type_error(Interp *I, const char *fn, int i, const char *expected, Value got) {
@@ -175,8 +175,9 @@ static void split_at_byte(ObjList *out, const char *s, size_t n, unsigned char c
  * ==================================================================== */
 
 static void write_values(int argc, Value *argv, int newline) {
+    char buf[512];
     StrBuf sb;
-    sb_init(&sb);
+    sb_init_on(&sb, buf, sizeof buf);
     for (int i = 0; i < argc; i++) {
         if (i) sb_putc(&sb, ' ');
         append_value(&sb, argv[i], 0);
@@ -510,13 +511,18 @@ static int sort_before(Interp *I, Value cmp, Value b, Value a) {
  * radix sort: what the merge sort below makes, faster on many). Each one's
  * key orders like the Number; -0 has 0's, and the zeros get back their signs
  * in their first order (as a stable sort leaves them). 0 when there is a nan. */
-static int radix_numbers(ObjList *src, ObjList *out, uint64_t *k, uint64_t *t) {
+static int radix_numbers(ObjList *src, ObjList *out) {
     size_t n = src->count;
+    list_reserve(out, n);
+    /* out->items holds n * sizeof(Value) >= 16 * n bytes, enough for both n-element uint64_t ping-pong buffers! */
+    uint64_t *base = (uint64_t *)(void *)out->items;
+    uint64_t *k = base, *t = base + n;
     unsigned char *signs = NULL;
     size_t zeros = 0, (*count)[2048] = xmalloc(6 * sizeof *count);
     memset(count, 0, 6 * sizeof *count);
+    const Value * restrict items = src->items;
     for (size_t i = 0; i < n; i++) {
-        double x = src->items[i].as.number;
+        double x = items[i].as.number;
         if (LUBE_UNLIKELY(x != x)) {
             free(signs);
             free(count);
@@ -555,29 +561,31 @@ static int radix_numbers(ObjList *src, ObjList *out, uint64_t *k, uint64_t *t) {
         k = t;
         t = swap;
     }
-    list_reserve(out, n);
-    size_t z = 0;
-    for (size_t i = 0; i < n; i++) {
-        uint64_t b = k[i] >> 63 ? k[i] & 0x7fffffffffffffffull : ~k[i];
+    Value * restrict dst = out->items;
+    int fwd = (k != base);
+    for (size_t s = 0; s < n; s++) {
+        size_t i = fwd ? s : n - 1 - s;
+        uint64_t ki = k[i];
+        uint64_t b = ki >> 63 ? ki & 0x7fffffffffffffffull : ~ki;
         double d;
         memcpy(&d, &b, sizeof d);
-        if (LUBE_UNLIKELY(d == 0) && signs[z++]) d = -0.0;
-        out->items[i] = NUM_VAL(d);
+        dst[i] = NUM_VAL(d);
+    }
+    if (LUBE_UNLIKELY(signs != NULL)) {
+        size_t z = 0;
+        for (size_t i = 0; i < n && z < zeros; i++)
+            if (dst[i].as.number == 0 && signs[z++]) dst[i] = NUM_VAL(-0.0);
+        free(signs);
     }
     out->count = n;
-    free(signs);
     free(count);
     return 1;
 }
 
 static int sort_numbers(Interp *I, ObjList *src, ObjList *out) {
     size_t n = src->count;
+    if (n >= 64 && radix_numbers(src, out)) return 0;
     double *a = xmalloc(sizeof(double) * (n ? n : 1)), *tmp = xmalloc(sizeof(double) * (n ? n : 1));
-    if (n >= 64 && radix_numbers(src, out, (uint64_t *)(void *)a, (uint64_t *)(void *)tmp)) {
-        free(a);
-        free(tmp);
-        return 0;
-    }
     for (size_t i = 0; i < n; i++) a[i] = src->items[i].as.number;
     int failed = 0;
     for (size_t width = 1; width < n && !failed; width *= 2) {
@@ -794,7 +802,8 @@ NATIVE(n_sort) {
         return r;
     }
     size_t n = src->count, numbers = IS_NIL(cmp);
-    for (size_t i = 0; i < n && numbers; i++) numbers = IS_NUM(src->items[i]);
+    if (numbers && src->elem != TT_NUMBER)
+        for (size_t i = 0; i < n && numbers; i++) numbers = IS_NUM(src->items[i]);
     if (numbers) {  /* the common case, without a comparison call for each pair */
         ObjList *out = new_list();
         out->elem = src->elem;
@@ -1537,6 +1546,10 @@ NATIVE(n_round) {
 /* xorshift64* pseudo random generator */
 static double next_random(Interp *I) {
     uint64_t x = I->rng;
+    if (!x) {
+        x = (uint64_t)time(NULL) ^ ((uint64_t)(uintptr_t)I << 16) ^ 0x9E3779B97F4A7C15ULL;
+        x = x ? x : 1;
+    }
     x ^= x >> 12;
     x ^= x << 25;
     x ^= x >> 27;
@@ -1717,26 +1730,26 @@ NATIVE(n_assert) {
     return lube_error(I, "assertion failed");
 }
 
-static Value n_band(Interp *I, int argc, Value *argv) { (void)argc; return int_bitwise(I, T_AMP, argv[0], argv[1]); }
-static Value n_bor(Interp *I, int argc, Value *argv) { (void)argc; return int_bor(I, argv[0], argv[1]); }
-static Value n_bxor(Interp *I, int argc, Value *argv) { (void)argc; return int_bitwise(I, T_CARET, argv[0], argv[1]); }
-static Value n_bnot(Interp *I, int argc, Value *argv) { (void)argc; return int_bnot(I, argv[0]); }
-static Value n_shl(Interp *I, int argc, Value *argv) { (void)argc; return int_bitwise(I, T_SHL, argv[0], argv[1]); }
-static Value n_shr(Interp *I, int argc, Value *argv) { (void)argc; return int_bitwise(I, T_SHR, argv[0], argv[1]); }
-static Value n_rotl(Interp *I, int argc, Value *argv) { (void)argc; return int_rotate(I, 1, argv[0], argv[1]); }
-static Value n_rotr(Interp *I, int argc, Value *argv) { (void)argc; return int_rotate(I, 0, argv[0], argv[1]); }
-static Value n_clz(Interp *I, int argc, Value *argv) { (void)argc; return int_bitcount(I, 0, argv[0]); }
-static Value n_ctz(Interp *I, int argc, Value *argv) { (void)argc; return int_bitcount(I, 1, argv[0]); }
-static Value n_popcount(Interp *I, int argc, Value *argv) { (void)argc; return int_bitcount(I, 2, argv[0]); }
-static Value n_bswap(Interp *I, int argc, Value *argv) { (void)argc; return int_bitcount(I, 3, argv[0]); }
-static Value n_wrapping_add(Interp *I, int argc, Value *argv) { (void)argc; return int_wrap_op(I, T_PLUS, argv[0], argv[1]); }
-static Value n_wrapping_sub(Interp *I, int argc, Value *argv) { (void)argc; return int_wrap_op(I, T_MINUS, argv[0], argv[1]); }
-static Value n_wrapping_mul(Interp *I, int argc, Value *argv) { (void)argc; return int_wrap_op(I, T_STAR, argv[0], argv[1]); }
-static Value n_wrapping_neg(Interp *I, int argc, Value *argv) { (void)argc; return int_wrap_neg(I, argv[0]); }
-static Value n_saturating_add(Interp *I, int argc, Value *argv) { (void)argc; return int_sat_op(I, T_PLUS, argv[0], argv[1]); }
-static Value n_saturating_sub(Interp *I, int argc, Value *argv) { (void)argc; return int_sat_op(I, T_MINUS, argv[0], argv[1]); }
-static Value n_saturating_mul(Interp *I, int argc, Value *argv) { (void)argc; return int_sat_op(I, T_STAR, argv[0], argv[1]); }
-static Value n_bit_cast_f32(Interp *I, int argc, Value *argv) {
+NATIVE(n_band) { (void)argc; return int_bitwise(I, T_AMP, argv[0], argv[1]); }
+NATIVE(n_bor) { (void)argc; return int_bor(I, argv[0], argv[1]); }
+NATIVE(n_bxor) { (void)argc; return int_bitwise(I, T_CARET, argv[0], argv[1]); }
+NATIVE(n_bnot) { (void)argc; return int_bnot(I, argv[0]); }
+NATIVE(n_shl) { (void)argc; return int_bitwise(I, T_SHL, argv[0], argv[1]); }
+NATIVE(n_shr) { (void)argc; return int_bitwise(I, T_SHR, argv[0], argv[1]); }
+NATIVE(n_rotl) { (void)argc; return int_rotate(I, 1, argv[0], argv[1]); }
+NATIVE(n_rotr) { (void)argc; return int_rotate(I, 0, argv[0], argv[1]); }
+NATIVE(n_clz) { (void)argc; return int_bitcount(I, 0, argv[0]); }
+NATIVE(n_ctz) { (void)argc; return int_bitcount(I, 1, argv[0]); }
+NATIVE(n_popcount) { (void)argc; return int_bitcount(I, 2, argv[0]); }
+NATIVE(n_bswap) { (void)argc; return int_bitcount(I, 3, argv[0]); }
+NATIVE(n_wrapping_add) { (void)argc; return int_wrap_op(I, T_PLUS, argv[0], argv[1]); }
+NATIVE(n_wrapping_sub) { (void)argc; return int_wrap_op(I, T_MINUS, argv[0], argv[1]); }
+NATIVE(n_wrapping_mul) { (void)argc; return int_wrap_op(I, T_STAR, argv[0], argv[1]); }
+NATIVE(n_wrapping_neg) { (void)argc; return int_wrap_neg(I, argv[0]); }
+NATIVE(n_saturating_add) { (void)argc; return int_sat_op(I, T_PLUS, argv[0], argv[1]); }
+NATIVE(n_saturating_sub) { (void)argc; return int_sat_op(I, T_MINUS, argv[0], argv[1]); }
+NATIVE(n_saturating_mul) { (void)argc; return int_sat_op(I, T_STAR, argv[0], argv[1]); }
+NATIVE(n_bit_cast_f32) {
     (void)argc;
     Value u = int_convert(I, argv[0], IK_U32);
     if (IS_ERR(u)) return u;
@@ -1745,7 +1758,7 @@ static Value n_bit_cast_f32(Interp *I, int argc, Value *argv) {
     memcpy(&f, &bits, sizeof f);
     return NUM_VAL((double)f);
 }
-static Value n_bit_cast_u32(Interp *I, int argc, Value *argv) {
+NATIVE(n_bit_cast_u32) {
     (void)argc;
     if (!IS_NUMERIC(argv[0])) return lube_error(I, "bit_cast_u32() expects a Number, got %s", a_type(argv[0]));
     float f = (float)numeric_value(argv[0]);
@@ -1753,7 +1766,7 @@ static Value n_bit_cast_u32(Interp *I, int argc, Value *argv) {
     memcpy(&bits, &f, sizeof bits);
     return UINT_VAL(IK_U32, (uint64_t)bits);
 }
-static Value n_bit_cast_f64(Interp *I, int argc, Value *argv) {
+NATIVE(n_bit_cast_f64) {
     (void)argc;
     Value u = int_convert(I, argv[0], IK_U64);
     if (IS_ERR(u)) return u;
@@ -1761,7 +1774,7 @@ static Value n_bit_cast_f64(Interp *I, int argc, Value *argv) {
     memcpy(&d, &u.as.u, sizeof d);
     return NUM_VAL(d);
 }
-static Value n_bit_cast_u64(Interp *I, int argc, Value *argv) {
+NATIVE(n_bit_cast_u64) {
     (void)argc;
     if (!IS_NUMERIC(argv[0])) return lube_error(I, "bit_cast_u64() expects a Number, got %s", a_type(argv[0]));
     double d = numeric_value(argv[0]);
@@ -1770,149 +1783,177 @@ static Value n_bit_cast_u64(Interp *I, int argc, Value *argv) {
     return UINT_VAL(IK_U64, bits);
 }
 
-static const struct {
-    const char *name;
-    NativeFn fn;
-    int min, max;
-    int changes_first;
-} BUILTINS[] = {
-    /* input / output */
-    LUBE_BUILTIN(print, n_print, 0, -1, 0)
-    LUBE_BUILTIN(write, n_write, 0, -1, 0)
-    LUBE_BUILTIN(input, n_input, 0, 1, 0)
-    LUBE_BUILTIN(read_file, n_read_file, 1, 1, 0)
-    LUBE_BUILTIN(write_file, n_write_file, 2, 2, 0)
-    LUBE_BUILTIN(append_file, n_append_file, 2, 2, 0)
-    LUBE_BUILTIN(exit, n_exit, 0, 1, 0)
-    LUBE_BUILTIN(clock, n_clock, 0, 0, 0)
-    LUBE_BUILTIN(time, n_time, 0, 0, 0)
-    /* types */
-    LUBE_BUILTIN(type, n_type, 1, 1, 0)
-    LUBE_BUILTIN(str, n_str, 1, 1, 0)
-    LUBE_BUILTIN(repr, n_repr, 1, 1, 0)
-    LUBE_BUILTIN(num, n_num, 1, 2, 0)
-    LUBE_BUILTIN(int, n_int, 1, 2, 0)
-    LUBE_BUILTIN(bool, n_bool, 1, 1, 0)
-    LUBE_BUILTIN(String, n_String, 0, 1, 0)
-    LUBE_BUILTIN(Number, n_Number, 0, 2, 0)
-    LUBE_BUILTIN(Bool, n_Bool, 0, 1, 0)
-    LUBE_BUILTIN(Object, n_Object, 0, 1, 0)
-    LUBE_BUILTIN(Map, n_Map, 0, 1, 0)
-    LUBE_BUILTIN(List, n_List, 0, 1, 0)
-    LUBE_BUILTIN(Function, n_Function, 1, 1, 0)
-    LUBE_BUILTIN(Range, n_range, 1, 3, 0)
-    LUBE_BUILTIN(int8, n_int8, 0, 1, 0)
-    LUBE_BUILTIN(int16, n_int16, 0, 1, 0)
-    LUBE_BUILTIN(int32, n_int32, 0, 1, 0)
-    LUBE_BUILTIN(int64, n_int64, 0, 1, 0)
-    LUBE_BUILTIN(uint8, n_uint8, 0, 1, 0)
-    LUBE_BUILTIN(uint16, n_uint16, 0, 1, 0)
-    LUBE_BUILTIN(uint32, n_uint32, 0, 1, 0)
-    LUBE_BUILTIN(uint64, n_uint64, 0, 1, 0)
-    /* changing collections in place (first argument taken with &) */
-    LUBE_BUILTIN(push, n_push, 2, -1, 2)  /* (2: the VM appends one value to a local List itself, as n_push does) */
-    LUBE_BUILTIN(pop, n_pop, 1, 1, 1)
-    LUBE_BUILTIN(insert, n_insert, 3, 3, 1)
-    LUBE_BUILTIN(remove, n_remove, 2, 2, 1)
-    LUBE_BUILTIN(delete, n_delete, 2, 2, 1)
-    LUBE_BUILTIN(clear, n_clear, 1, 1, 1)
-    /* collections */
-    LUBE_BUILTIN(len, n_len, 1, 1, 0)
-    LUBE_BUILTIN(slice, n_slice, 1, 3, 0)
-    LUBE_BUILTIN(reverse, n_reverse, 1, 1, 0)
-    LUBE_BUILTIN(sort, n_sort, 1, 2, 0)
-    LUBE_BUILTIN(contains, n_contains, 2, 2, 0)
-    LUBE_BUILTIN(index_of, n_index_of, 2, 2, 0)
-    LUBE_BUILTIN(join, n_join, 1, 2, 0)
-    LUBE_BUILTIN(keys, n_keys, 1, 1, 0)
-    LUBE_BUILTIN(values, n_values, 1, 1, 0)
-    LUBE_BUILTIN(items, n_items, 1, 1, 0)
-    LUBE_BUILTIN(has, n_has, 2, 2, 0)
-    LUBE_BUILTIN(get, n_get, 2, 3, 0)
-    LUBE_BUILTIN(list, n_list, 0, 1, 0)
-    LUBE_BUILTIN(range, n_range, 1, 3, 0)
-    LUBE_BUILTIN(map, n_map, 2, 2, 0)
-    LUBE_BUILTIN(filter, n_filter, 2, 2, 0)
-    LUBE_BUILTIN(each, n_each, 2, 2, 0)
-    LUBE_BUILTIN(reduce, n_reduce, 2, 3, 0)
-    LUBE_BUILTIN(find, n_find, 2, 3, 0)
-    LUBE_BUILTIN(find_index, n_find_index, 2, 2, 0)
-    LUBE_BUILTIN(any, n_any, 1, 2, 0)
-    LUBE_BUILTIN(all, n_all, 1, 2, 0)
-    LUBE_BUILTIN(sum, n_sum, 1, 1, 0)
-    LUBE_BUILTIN(min, n_min, 1, -1, 0)
-    LUBE_BUILTIN(max, n_max, 1, -1, 0)
-    LUBE_BUILTIN(zip, n_zip, 2, 2, 0)
-    /* strings */
-    LUBE_BUILTIN(upper, n_upper, 1, 1, 0)
-    LUBE_BUILTIN(lower, n_lower, 1, 1, 0)
-    LUBE_BUILTIN(trim, n_trim, 1, 1, 0)
-    LUBE_BUILTIN(split, n_split, 1, 2, 0)
-    LUBE_BUILTIN(replace, n_replace, 3, 3, 0)
-    LUBE_BUILTIN(starts_with, n_starts_with, 2, 2, 0)
-    LUBE_BUILTIN(ends_with, n_ends_with, 2, 2, 0)
-    LUBE_BUILTIN(chars, n_chars, 1, 1, 0)
-    LUBE_BUILTIN(ord, n_ord, 1, 1, 0)
-    LUBE_BUILTIN(chr, n_chr, 1, 1, 0)
-    LUBE_BUILTIN(pad_left, n_pad_left, 2, 3, 0)
-    LUBE_BUILTIN(pad_right, n_pad_right, 2, 3, 0)
-    LUBE_BUILTIN(fixed, n_fixed, 1, 2, 0)
-    /* math */
-    LUBE_BUILTIN(abs, n_abs, 1, 1, 0)
-    LUBE_BUILTIN(floor, n_floor, 1, 1, 0)
-    LUBE_BUILTIN(ceil, n_ceil, 1, 1, 0)
-    LUBE_BUILTIN(round, n_round, 1, 2, 0)
-    LUBE_BUILTIN(sqrt, n_sqrt, 1, 1, 0)
-    LUBE_BUILTIN(pow, n_pow, 2, 2, 0)
-    LUBE_BUILTIN(sin, n_sin, 1, 1, 0)
-    LUBE_BUILTIN(cos, n_cos, 1, 1, 0)
-    LUBE_BUILTIN(tan, n_tan, 1, 1, 0)
-    LUBE_BUILTIN(atan2, n_atan2, 2, 2, 0)
-    LUBE_BUILTIN(log, n_log, 1, 2, 0)
-    LUBE_BUILTIN(exp, n_exp, 1, 1, 0)
-    LUBE_BUILTIN(random, n_random, 0, 0, 0)
-    LUBE_BUILTIN(random_int, n_random_int, 2, 2, 0)
-    LUBE_BUILTIN(seed, n_seed, 1, 1, 0)
-    LUBE_BUILTIN(choice, n_choice, 1, 1, 0)
-    LUBE_BUILTIN(shuffle, n_shuffle, 1, 1, 0)
-    /* bitwise, wrapping, saturating, float bitcasts */
-    LUBE_BUILTIN(band, n_band, 2, 2, 0)
-    LUBE_BUILTIN(bor, n_bor, 2, 2, 0)
-    LUBE_BUILTIN(bxor, n_bxor, 2, 2, 0)
-    LUBE_BUILTIN(bnot, n_bnot, 1, 1, 0)
-    LUBE_BUILTIN(shl, n_shl, 2, 2, 0)
-    LUBE_BUILTIN(shr, n_shr, 2, 2, 0)
-    LUBE_BUILTIN(rotl, n_rotl, 2, 2, 0)
-    LUBE_BUILTIN(rotr, n_rotr, 2, 2, 0)
-    LUBE_BUILTIN(clz, n_clz, 1, 1, 0)
-    LUBE_BUILTIN(ctz, n_ctz, 1, 1, 0)
-    LUBE_BUILTIN(popcount, n_popcount, 1, 1, 0)
-    LUBE_BUILTIN(bswap, n_bswap, 1, 1, 0)
-    LUBE_BUILTIN(wrapping_add, n_wrapping_add, 2, 2, 0)
-    LUBE_BUILTIN(wrapping_sub, n_wrapping_sub, 2, 2, 0)
-    LUBE_BUILTIN(wrapping_mul, n_wrapping_mul, 2, 2, 0)
-    LUBE_BUILTIN(wrapping_neg, n_wrapping_neg, 1, 1, 0)
-    LUBE_BUILTIN(saturating_add, n_saturating_add, 2, 2, 0)
-    LUBE_BUILTIN(saturating_sub, n_saturating_sub, 2, 2, 0)
-    LUBE_BUILTIN(saturating_mul, n_saturating_mul, 2, 2, 0)
-    LUBE_BUILTIN(bit_cast_f32, n_bit_cast_f32, 1, 1, 0)
-    LUBE_BUILTIN(bit_cast_u32, n_bit_cast_u32, 1, 1, 0)
-    LUBE_BUILTIN(bit_cast_f64, n_bit_cast_f64, 1, 1, 0)
-    LUBE_BUILTIN(bit_cast_u64, n_bit_cast_u64, 1, 1, 0)
-    /* misc */
-    LUBE_BUILTIN(assert, n_assert, 1, 2, 0)
+#define LUBE_CORE_BUILTINS \
+    /* input / output */ \
+    LUBE_BUILTIN(print, n_print, 0, -1, 0) \
+    LUBE_BUILTIN(write, n_write, 0, -1, 0) \
+    LUBE_BUILTIN(input, n_input, 0, 1, 0) \
+    LUBE_BUILTIN(read_file, n_read_file, 1, 1, 0) \
+    LUBE_BUILTIN(write_file, n_write_file, 2, 2, 0) \
+    LUBE_BUILTIN(append_file, n_append_file, 2, 2, 0) \
+    LUBE_BUILTIN(exit, n_exit, 0, 1, 0) \
+    LUBE_BUILTIN(clock, n_clock, 0, 0, 0) \
+    LUBE_BUILTIN(time, n_time, 0, 0, 0) \
+    /* types */ \
+    LUBE_BUILTIN(type, n_type, 1, 1, 0) \
+    LUBE_BUILTIN(str, n_str, 1, 1, 0) \
+    LUBE_BUILTIN(repr, n_repr, 1, 1, 0) \
+    LUBE_BUILTIN(num, n_num, 1, 2, 0) \
+    LUBE_BUILTIN(int, n_int, 1, 2, 0) \
+    LUBE_BUILTIN(bool, n_bool, 1, 1, 0) \
+    LUBE_BUILTIN(String, n_String, 0, 1, 0) \
+    LUBE_BUILTIN(Number, n_Number, 0, 2, 0) \
+    LUBE_BUILTIN(Bool, n_Bool, 0, 1, 0) \
+    LUBE_BUILTIN(Object, n_Object, 0, 1, 0) \
+    LUBE_BUILTIN(Map, n_Map, 0, 1, 0) \
+    LUBE_BUILTIN(List, n_List, 0, 1, 0) \
+    LUBE_BUILTIN(Function, n_Function, 1, 1, 0) \
+    LUBE_BUILTIN(Range, n_range, 1, 3, 0) \
+    LUBE_BUILTIN(int8, n_int8, 0, 1, 0) \
+    LUBE_BUILTIN(int16, n_int16, 0, 1, 0) \
+    LUBE_BUILTIN(int32, n_int32, 0, 1, 0) \
+    LUBE_BUILTIN(int64, n_int64, 0, 1, 0) \
+    LUBE_BUILTIN(uint8, n_uint8, 0, 1, 0) \
+    LUBE_BUILTIN(uint16, n_uint16, 0, 1, 0) \
+    LUBE_BUILTIN(uint32, n_uint32, 0, 1, 0) \
+    LUBE_BUILTIN(uint64, n_uint64, 0, 1, 0) \
+    /* changing collections in place (first argument taken with &) */ \
+    LUBE_BUILTIN(push, n_push, 2, -1, 2) \
+    LUBE_BUILTIN(pop, n_pop, 1, 1, 1) \
+    LUBE_BUILTIN(insert, n_insert, 3, 3, 1) \
+    LUBE_BUILTIN(remove, n_remove, 2, 2, 1) \
+    LUBE_BUILTIN(delete, n_delete, 2, 2, 1) \
+    LUBE_BUILTIN(clear, n_clear, 1, 1, 1) \
+    /* collections */ \
+    LUBE_BUILTIN(len, n_len, 1, 1, 0) \
+    LUBE_BUILTIN(slice, n_slice, 1, 3, 0) \
+    LUBE_BUILTIN(reverse, n_reverse, 1, 1, 0) \
+    LUBE_BUILTIN(sort, n_sort, 1, 2, 0) \
+    LUBE_BUILTIN(contains, n_contains, 2, 2, 0) \
+    LUBE_BUILTIN(index_of, n_index_of, 2, 2, 0) \
+    LUBE_BUILTIN(join, n_join, 1, 2, 0) \
+    LUBE_BUILTIN(keys, n_keys, 1, 1, 0) \
+    LUBE_BUILTIN(values, n_values, 1, 1, 0) \
+    LUBE_BUILTIN(items, n_items, 1, 1, 0) \
+    LUBE_BUILTIN(has, n_has, 2, 2, 0) \
+    LUBE_BUILTIN(get, n_get, 2, 3, 0) \
+    LUBE_BUILTIN(list, n_list, 0, 1, 0) \
+    LUBE_BUILTIN(range, n_range, 1, 3, 0) \
+    LUBE_BUILTIN(map, n_map, 2, 2, 0) \
+    LUBE_BUILTIN(filter, n_filter, 2, 2, 0) \
+    LUBE_BUILTIN(each, n_each, 2, 2, 0) \
+    LUBE_BUILTIN(reduce, n_reduce, 2, 3, 0) \
+    LUBE_BUILTIN(find, n_find, 2, 3, 0) \
+    LUBE_BUILTIN(find_index, n_find_index, 2, 2, 0) \
+    LUBE_BUILTIN(any, n_any, 1, 2, 0) \
+    LUBE_BUILTIN(all, n_all, 1, 2, 0) \
+    LUBE_BUILTIN(sum, n_sum, 1, 1, 0) \
+    LUBE_BUILTIN(min, n_min, 1, -1, 0) \
+    LUBE_BUILTIN(max, n_max, 1, -1, 0) \
+    LUBE_BUILTIN(zip, n_zip, 2, 2, 0) \
+    /* strings */ \
+    LUBE_BUILTIN(upper, n_upper, 1, 1, 0) \
+    LUBE_BUILTIN(lower, n_lower, 1, 1, 0) \
+    LUBE_BUILTIN(trim, n_trim, 1, 1, 0) \
+    LUBE_BUILTIN(split, n_split, 1, 2, 0) \
+    LUBE_BUILTIN(replace, n_replace, 3, 3, 0) \
+    LUBE_BUILTIN(starts_with, n_starts_with, 2, 2, 0) \
+    LUBE_BUILTIN(ends_with, n_ends_with, 2, 2, 0) \
+    LUBE_BUILTIN(chars, n_chars, 1, 1, 0) \
+    LUBE_BUILTIN(ord, n_ord, 1, 1, 0) \
+    LUBE_BUILTIN(chr, n_chr, 1, 1, 0) \
+    LUBE_BUILTIN(pad_left, n_pad_left, 2, 3, 0) \
+    LUBE_BUILTIN(pad_right, n_pad_right, 2, 3, 0) \
+    LUBE_BUILTIN(fixed, n_fixed, 1, 2, 0) \
+    /* math */ \
+    LUBE_BUILTIN(abs, n_abs, 1, 1, 0) \
+    LUBE_BUILTIN(floor, n_floor, 1, 1, 0) \
+    LUBE_BUILTIN(ceil, n_ceil, 1, 1, 0) \
+    LUBE_BUILTIN(round, n_round, 1, 2, 0) \
+    LUBE_BUILTIN(sqrt, n_sqrt, 1, 1, 0) \
+    LUBE_BUILTIN(pow, n_pow, 2, 2, 0) \
+    LUBE_BUILTIN(sin, n_sin, 1, 1, 0) \
+    LUBE_BUILTIN(cos, n_cos, 1, 1, 0) \
+    LUBE_BUILTIN(tan, n_tan, 1, 1, 0) \
+    LUBE_BUILTIN(atan2, n_atan2, 2, 2, 0) \
+    LUBE_BUILTIN(log, n_log, 1, 2, 0) \
+    LUBE_BUILTIN(exp, n_exp, 1, 1, 0) \
+    LUBE_BUILTIN(random, n_random, 0, 0, 0) \
+    LUBE_BUILTIN(random_int, n_random_int, 2, 2, 0) \
+    LUBE_BUILTIN(seed, n_seed, 1, 1, 0) \
+    LUBE_BUILTIN(choice, n_choice, 1, 1, 0) \
+    LUBE_BUILTIN(shuffle, n_shuffle, 1, 1, 0) \
+    /* bitwise, wrapping, saturating, float bitcasts */ \
+    LUBE_BUILTIN(band, n_band, 2, 2, 0) \
+    LUBE_BUILTIN(bor, n_bor, 2, 2, 0) \
+    LUBE_BUILTIN(bxor, n_bxor, 2, 2, 0) \
+    LUBE_BUILTIN(bnot, n_bnot, 1, 1, 0) \
+    LUBE_BUILTIN(shl, n_shl, 2, 2, 0) \
+    LUBE_BUILTIN(shr, n_shr, 2, 2, 0) \
+    LUBE_BUILTIN(rotl, n_rotl, 2, 2, 0) \
+    LUBE_BUILTIN(rotr, n_rotr, 2, 2, 0) \
+    LUBE_BUILTIN(clz, n_clz, 1, 1, 0) \
+    LUBE_BUILTIN(ctz, n_ctz, 1, 1, 0) \
+    LUBE_BUILTIN(popcount, n_popcount, 1, 1, 0) \
+    LUBE_BUILTIN(bswap, n_bswap, 1, 1, 0) \
+    LUBE_BUILTIN(wrapping_add, n_wrapping_add, 2, 2, 0) \
+    LUBE_BUILTIN(wrapping_sub, n_wrapping_sub, 2, 2, 0) \
+    LUBE_BUILTIN(wrapping_mul, n_wrapping_mul, 2, 2, 0) \
+    LUBE_BUILTIN(wrapping_neg, n_wrapping_neg, 1, 1, 0) \
+    LUBE_BUILTIN(saturating_add, n_saturating_add, 2, 2, 0) \
+    LUBE_BUILTIN(saturating_sub, n_saturating_sub, 2, 2, 0) \
+    LUBE_BUILTIN(saturating_mul, n_saturating_mul, 2, 2, 0) \
+    LUBE_BUILTIN(bit_cast_f32, n_bit_cast_f32, 1, 1, 0) \
+    LUBE_BUILTIN(bit_cast_u32, n_bit_cast_u32, 1, 1, 0) \
+    LUBE_BUILTIN(bit_cast_f64, n_bit_cast_f64, 1, 1, 0) \
+    LUBE_BUILTIN(bit_cast_u64, n_bit_cast_u64, 1, 1, 0) \
+    /* misc */ \
+    LUBE_BUILTIN(assert, n_assert, 1, 2, 0) \
     LUBE_BUILTIN(hot_reload, n_hot_reload, 0, 0, 0)
+
+#ifndef LUBE_SHAKE
+#undef LUBE_BUILTIN
+#define LUBE_BUILTIN(name, fn, mn, mx, cf) \
+    extern const LubeNativeDef lube_bdef_##name; \
+    const LubeNativeDef lube_bdef_##name = {#name, fn, mn, mx, cf};
+LUBE_CORE_BUILTINS
+#undef LUBE_BUILTIN
+#define LUBE_BUILTIN(name, ...) {#name, __VA_ARGS__},
+#endif
+
+static const LubeNativeDef BUILTINS[] = {
+    LUBE_CORE_BUILTINS
     {NULL, NULL, 0, 0, 0}  /* (the end) */
 };
 
+static ObjNative builtin_slots[sizeof BUILTINS / sizeof BUILTINS[0]];
+static LubeStaticKey builtin_keys[(sizeof BUILTINS / sizeof BUILTINS[0]) + 2];
+
 void register_builtins(Interp *I) {
-    for (size_t i = 0; BUILTINS[i].name; i++) {
-        ObjNative *n = new_native(BUILTINS[i].name, BUILTINS[i].fn, BUILTINS[i].min, BUILTINS[i].max,
-                                  BUILTINS[i].changes_first);
-        if (!strcmp(BUILTINS[i].name, "ends_with")) n->fast_op = 1;
-        else if (!strcmp(BUILTINS[i].name, "starts_with")) n->fast_op = 2;
-        lube_define(I, BUILTINS[i].name, OBJ_VAL(n));
+    if (!I->is_main) {
+        for (size_t i = 0; BUILTINS[i].name; i++) {
+            ObjNative *n = new_native(BUILTINS[i].name, BUILTINS[i].fn, BUILTINS[i].min, BUILTINS[i].max,
+                                      BUILTINS[i].changes_first);
+            n->fast_op = !strcmp(BUILTINS[i].name, "ends_with") ? 1 : !strcmp(BUILTINS[i].name, "starts_with") ? 2 : 0;
+            lube_define(I, BUILTINS[i].name, OBJ_VAL(n));
+        }
+        lube_define(I, "PI", NUM_VAL(3.14159265358979323846));
+        lube_define(I, "INF", NUM_VAL(HUGE_VAL));
+        return;
     }
-    lube_define(I, "PI", NUM_VAL(3.14159265358979323846));
-    lube_define(I, "INF", NUM_VAL(HUGE_VAL));
+    size_t i = 0;
+    for (; BUILTINS[i].name; i++) {
+        if (!lube_name_used(BUILTINS[i].name)) continue;
+        ObjNative *n = &builtin_slots[i];
+        if (!n->obj.rc) {
+            unsigned char fop = !strcmp(BUILTINS[i].name, "ends_with") ? 1
+                              : !strcmp(BUILTINS[i].name, "starts_with") ? 2 : 0;
+            lube_static_native(n, BUILTINS[i].name, BUILTINS[i].fn, BUILTINS[i].min, BUILTINS[i].max,
+                               BUILTINS[i].changes_first, fop);
+        }
+        lube_builtin_put(I, &builtin_keys[i], BUILTINS[i].name, OBJ_VAL(n));
+    }
+    i = sizeof BUILTINS / sizeof BUILTINS[0] - 1;
+    lube_builtin_put(I, &builtin_keys[i], "PI", NUM_VAL(3.14159265358979323846));
+    lube_builtin_put(I, &builtin_keys[i + 1], "INF", NUM_VAL(HUGE_VAL));
 }

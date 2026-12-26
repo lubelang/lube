@@ -248,7 +248,9 @@ static void set_slot(Interp *I, int slot, Value v) {
  * interpreter checks this, so deep input gives an error, never a crash. */
 int lube_stack_ok(Interp *I) {
     char here;
-    return (size_t)(I->stack_base - &here) <= I->stack_budget;
+    uintptr_t here_u = (uintptr_t)&here, base_u = (uintptr_t)I->stack_base;
+    size_t used = here_u < base_u ? (size_t)(base_u - here_u) : 0;
+    return used <= I->stack_budget;
 }
 
 /* ======================================================================
@@ -1745,7 +1747,7 @@ Value lube_closure_in(Interp *I, FuncDecl *d, Frame *f) {
     return c;
 }
 
-#define FRAME_CHUNK 256
+#define FRAME_CHUNK 8
 typedef struct FrameChunk {
     Frame frames[FRAME_CHUNK];
 } FrameChunk;
@@ -1820,9 +1822,10 @@ LUBE_INLINE void frame_init(Interp *I, Frame *f, Frame *prev, ObjFunction *fn, F
 #define NATIVE_DEPTH 20000  /* (C stack enough for this many) */
 static int native_left(Interp *I) {
     char here;
+    uintptr_t here_u = (uintptr_t)&here, base_u = (uintptr_t)I->stack_base;
     int left = LUBE_MAX_FRAMES - VM_DEPTH(I);
     if (left > NATIVE_DEPTH) left = NATIVE_DEPTH;
-    size_t used = &here < I->stack_base ? (size_t)(I->stack_base - &here) : 0;
+    size_t used = here_u < base_u ? (size_t)(base_u - here_u) : 0;
     size_t avail = used < I->stack_budget ? I->stack_budget - used : 0;
     int by_stack = (int)(avail / 512);
     return by_stack < left ? by_stack : left;
@@ -2065,7 +2068,7 @@ static Frame *component_enter(Interp *I, ObjComponent *c) {
 /* Where c's block od is in I->fwatch (c's frame on the stack: its blocks are all there). */
 static int component_block_at(Interp *I, ObjComponent *c, const OnDesc *od) {
     int i = I->nfwatch - 1;
-    while (I->fwatch[i].depth != c->depth || I->fwatch[i].od != od) i--;
+    while (i > 0 && (I->fwatch[i].depth != c->depth || I->fwatch[i].od != od)) i--;
     return i;
 }
 
@@ -2568,7 +2571,7 @@ LUBE_NOINLINE static int prep_method(Interp *I, MethodDesc *md, Value obj, Place
         return push_call(I, retain(tm), SELF_VALUE, obj, NULL);
     }
     /* bytes.pack(...): a method of its type (io.c) */
-    if (IS_OBJ(obj) && LUBE_TM(OBJ_TYPE(obj)) && map_get(I->tmethods[OBJ_TYPE(obj) - OBJ_BYTES], OBJ_VAL(name), &tm)) {
+    if (IS_OBJ(obj) && LUBE_TM(OBJ_TYPE(obj)) && map_get(lube_tmethods(I, OBJ_TYPE(obj) - OBJ_BYTES), OBJ_VAL(name), &tm)) {
         if (!AS_NATIVE(tm)->changes_first) {
             if (have_place) place_free(place);
             return push_call(I, retain(tm), SELF_VALUE, obj, NULL);
@@ -2764,7 +2767,13 @@ LUBE_NOINLINE static int class_begin(Interp *I, ClassDesc *cd) {
     return 0;
 }
 
-static void class_end(Interp *I, ClassDesc *cd) {
+static int class_end(Interp *I, ClassDesc *cd) {
+    Value *existing = !IS_CLASS(I->stack[I->sp - 2]) ? map_find(I->globals, OBJ_VAL(cd->key)) : NULL;
+    if (existing && existing->type == VAL_LENT) {
+        pop_to(I, I->sp - 2);
+        lube_error(I, IN_USE, lube_shown(cd->key));
+        return -1;
+    }
     I->epoch++;  /* (a class updated by a hot reload has new methods) */
     ObjClass *c = AS_CLASS(I->stack[I->sp - 1]);
     Value into_val = I->stack[I->sp - 2];
@@ -2800,6 +2809,7 @@ static void class_end(Interp *I, ClassDesc *cd) {
         map_set(I->constants, retain(OBJ_VAL(cd->key)), NUM_VAL(ORIGIN_CLASS));
     }
     pop_to(I, I->sp - 2);
+    return 0;
 }
 
 /* Can the `on` items be watched: is each global a var, and is each field
@@ -3374,7 +3384,7 @@ LUBE_NOINLINE static int vm_unwind(Interp *I) {
         for (int i = 0; i < code->nhandlers && !h; i++)  /* inner tries come first */
             if (at >= code->handlers[i].start && at < code->handlers[i].end) h = &code->handlers[i];
         if (h && !I->exiting) {  /* (exit(), in a host program: no catch stops it) */
-            pop_pending(I, f->pending);
+            pop_pending(I, f->pending + h->pending);
             pop_to(I, f->opbase + h->sp);
             clear_slots(I, h->clear_from, f->proto->nslots - h->clear_from);
             Value err = I->error_val;
@@ -3461,14 +3471,17 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             break;
         }
         case OP_LAZY_GLOBAL: {  /* in a new isolate: made the first time it is used */
-            Value init = POP(), entry;
+            Value init = POP(), entry, key = K(ARG_OF(in));
             int kind = (int)*ip++;
             if (!I->lazy) I->lazy = new_map();
             ObjList *e = new_list();
             list_push(e, init);
             list_push(e, NUM_VAL(kind));
             entry = OBJ_VAL(e);
-            map_set(I->lazy, retain(K(ARG_OF(in))), entry);
+            map_set(I->lazy, retain(key), entry);
+            if (kind == 0) map_delete(I->constants, key, NULL);
+            else map_set(I->constants, retain(key), NUM_VAL(ORIGIN_LET));
+            I->epoch++;
             break;
         }
         case OP_CLEAR:
@@ -4077,7 +4090,7 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             break;
         }
         case OP_CLASS_END:
-            class_end(I, &code->classes[ARG_OF(in)]);
+            if (class_end(I, &code->classes[ARG_OF(in)]) < 0) goto error;
             break;
         case OP_ON: {
             OnDesc *od = code->ons[ARG_OF(in)];
@@ -4621,7 +4634,10 @@ static Value execute(Interp *I) {
  * must be functions: a class is never called this way.) */
 static Value call_value(Interp *I, Value callee, int argc, int base) {
     Value r;
-    if (IS_FUNCTION(callee) && AS_FUNCTION(callee)->decl->native && call_native(I, AS_FUNCTION(callee)->decl, base, argc, &r))
+    int locked = I->this_locked_next;
+    I->this_locked_next = 0;
+    if (IS_FUNCTION(callee) && AS_FUNCTION(callee)->decl->native && !locked &&
+        call_native(I, AS_FUNCTION(callee)->decl, base, argc, &r))
         return r;
     if (IS_FUNCTION(callee)) {  /* (a plain function needs none of enter()'s checks, as in OP_CALL) */
         ObjFunction *fn = AS_FUNCTION(callee);
@@ -4631,8 +4647,7 @@ static Value call_value(Interp *I, Value callee, int argc, int base) {
         if (!f) return ERR_VAL;
         f->entry = 1;
         FRAME_SLOW_RET(f);
-        f->this_locked = I->this_locked_next;  /* lube_call_method: `this` cannot change */
-        I->this_locked_next = 0;
+        f->this_locked = locked;  /* lube_call_method: `this` cannot change */
         return execute(I);
     }
     ObjNative *nf = AS_NATIVE(callee);
@@ -4670,6 +4685,12 @@ static FuncDecl *compile_source(Interp *I, Source *src, const char *name, int mo
     lube_native_attach(I, d, src);
     return d;
 #else
+    FuncDecl *img = lube_image_load(I, src, mode);
+    if (img) {
+        img->name = lube_intern(I, name, strlen(name));
+        lube_native_attach(I, img, src);
+        return img;
+    }
     Arena *arena;
     Node *program = parse_program(I, src, &arena);
     if (!program) return NULL;
@@ -4793,6 +4814,7 @@ int lube_find_package(Interp *I, ObjString *pkg, StrBuf *folder) {
     for (size_t i = 0; i < pkg->length; i++) sb_putc(&rel, pkg->chars[i] == '.' ? '/' : pkg->chars[i]);
     const char *path = getenv("LUBE_PATH");
     const char *root = I->bundle ? NULL : I->root ? I->root : ".";
+    char dir[4096];
     int found = 0;
     for (;;) {
         folder->len = 0;
@@ -4811,7 +4833,6 @@ int lube_find_package(Interp *I, ObjString *pkg, StrBuf *folder) {
         if (I->bundle || !path || !*path) break;  /* next: the folders of LUBE_PATH */
         const char *end = strchr(path, LUBE_PATH_SEP);
         size_t len = end ? (size_t)(end - path) : strlen(path);
-        static LUBE_THREAD_LOCAL char dir[4096];
         snprintf(dir, sizeof dir, "%.*s", (int)len, path);
         lube_slashes(dir);
         root = dir;
@@ -4853,8 +4874,9 @@ ObjMap *lube_package_names(Interp *I, ObjString *pkg, int *bad) {
             StrBuf path;
             sb_init(&path);
             sb_printf(&path, "%s/%s", folder.data, files[i]);
-            size_t len;
+            size_t len = 0;
             char *text = package_text(I, path.data, &len);
+            if (!text) { sb_free(&path); *bad = 1; continue; }  /* LCOV_EXCL_LINE: file vanished mid-scan */
             Source *src = lube_add_source(I, path.data, text, len);
             sb_free(&path);
             Arena *arena;
@@ -4872,7 +4894,13 @@ ObjMap *lube_package_names(Interp *I, ObjString *pkg, int *bad) {
             for (int j = 0; j < stmts->count; j++) {
                 Node *s = stmts->items[j];
                 ObjString *name = s->kind == N_LET ? s->as.let.var.name : s->kind == N_CLASS ? s->as.klass.var.name : NULL;
-                if (name) map_set(names, retain(OBJ_VAL(name)), BOOL_VAL(1));
+                if (!name) continue;
+                Origin origin = s->kind == N_CLASS ? ORIGIN_CLASS : s->as.let.is_fn ? ORIGIN_FN
+                                : s->as.let.is_var ? ORIGIN_VAR : ORIGIN_LET;
+                Value prev;
+                if (map_get(names, OBJ_VAL(name), &prev) && IS_NUM(prev) && (Origin)(int)prev.as.number == ORIGIN_VAR)
+                    origin = ORIGIN_VAR;
+                map_set(names, retain(OBJ_VAL(name)), NUM_VAL(origin));
             }
             arena_free(arena);
         }
@@ -5175,10 +5203,17 @@ void lube_define(Interp *I, const char *name, Value v) {
     I->epoch++;
 }
 
+static Interp main_vm;
+static TypeDesc main_vm_decl[LUBE_STACK_MAX];
+
 Interp *lube_new(char *stack_base) {
     lube_pool_vm_open();
-    Interp *I = lube_pages(sizeof(Interp));  /* (zeroed: most of it is the stack, touched only as deep as it goes) */
-    I->id = lube_next_id();
+    int use_main = 0;
+    uint64_t id = lube_next_id(&use_main);
+    Interp *I = use_main ? &main_vm : (Interp *)lube_pages(sizeof(Interp));
+    I->pool = lube_pool_current();
+    I->id = id;
+    I->is_main = (unsigned char)use_main;
     I->ret_val = NIL_VAL;
     I->error_val = NIL_VAL;
     I->epoch = 1;  /* (zeroed caches are stale) */
@@ -5187,32 +5222,32 @@ Interp *lube_new(char *stack_base) {
     size_t room = lube_stack_room(stack_base);
     size_t margin = room / 8 > 64u * 1024u ? room / 8 : 64u * 1024u;
     I->stack_budget = room > margin ? room - margin : 0;
-    I->rng = (uint64_t)time(NULL) ^ ((uint64_t)(uintptr_t)I << 16) ^ 0x9E3779B97F4A7C15ULL;
-    if (I->rng == 0) I->rng = 1;
+    I->rng = 0;  /* seeded lazily on first random() */
     sb_init(&I->trace);
 
-    I->decl = lube_pages(sizeof(TypeDesc) * LUBE_STACK_MAX);
+    I->decl = use_main ? main_vm_decl : (TypeDesc *)lube_pages(sizeof(TypeDesc) * LUBE_STACK_MAX);
     I->strings = new_map();
     I->globals = new_map();
     I->constants = new_map();
+    size_t ncap = 256;
+    if (lube_used_builtins) {
+        size_t nb = 0;
+        while (lube_used_builtins[nb]) nb++;
+        ncap = nb + 48;
+    }
+    map_reserve(I->strings, ncap);
+    map_reserve(I->globals, ncap);
+    map_reserve(I->constants, ncap);
     I->modules = new_map();
     I->global_type_index = new_map();
-    lube_plugins_start();
     I->classes = new_list();
     I->watch = new_map();
     I->hot_old = new_list();
     I->packages = new_map();
     I->strings->internal = I->globals->internal = I->constants->internal = I->modules->internal = 1;
     I->global_type_index->internal = I->watch->internal = I->packages->internal = 1;
-    for (int c = 0; c < 256; c++) {
-        char ch = (char)c;
-        I->chars[c] = new_string(&ch, 1);
-    }
-    register_builtins(I);
-    register_reflection(I);
-    register_isolates(I);
-    register_io(I);
-    register_money(I);
+    lube_register_stdlib(I);
+    if (I->is_main) lube_builtins_finish(I);
     return I;
 }
 
@@ -5268,8 +5303,7 @@ size_t lube_free(Interp *I) {
     if (I->bundle) release(OBJ_VAL(I->bundle));
     if (I->imports_found) release(OBJ_VAL(I->imports_found));
     free(I->global_types);
-    lube_pages_free(I->decl, sizeof(TypeDesc) * LUBE_STACK_MAX);
-    for (int c = 0; c < 256; c++) release(OBJ_VAL(I->chars[c]));
+    if (I != &main_vm) lube_pages_free(I->decl, sizeof(TypeDesc) * LUBE_STACK_MAX);
     for (int t = 0; t < LUBE_TM_TYPES; t++)
         if (I->tmethods[t]) release(OBJ_VAL(I->tmethods[t]));
     for (int i = 0; i < I->narenas; i++) arena_free(I->arenas[i]);
@@ -5293,7 +5327,12 @@ size_t lube_free(Interp *I) {
     lube_api_unbind(I);
     for (int i = 0; i < I->nloan_pool; i++) free(I->loan_pool[i]);
     free(I->loan_pool);
-    lube_pages_free(I, sizeof(Interp));
+    if (I == &main_vm) {
+        memset(&main_vm, 0, offsetof(Interp, stack));
+        lube_release_main_vm();
+    } else {
+        lube_pages_free(I, sizeof(Interp));
+    }
     size_t alive = lube_live_count();
     lube_pool_vm_close();
     return alive;

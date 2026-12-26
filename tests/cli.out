@@ -2,13 +2,13 @@
 web: serving at http://127.0.0.1:PORT/
 HTTP/1.1 200 OK App(not started)
 --- version
-lube 0.1.0
+lube 0.1.1
 [exit 0]
 --- short version
-lube 0.1.0
+lube 0.1.1
 [exit 0]
 --- help
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -31,7 +31,7 @@ usage:
   lube -h, --help       show this help
 [exit 0]
 --- short help
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -56,7 +56,7 @@ usage:
 --- unknown option
 lube: unknown option '-x'
 
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -79,7 +79,7 @@ usage:
   lube -h, --help       show this help
 [exit 64]
 --- -e without code
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -136,7 +136,7 @@ tests/syntax_error.lube:2:16: syntax error: expected ')' to close the parameter 
 lube: cannot open file 'tests/does-not-exist.lube'
 [exit 66]
 --- check without a file
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -158,6 +158,23 @@ usage:
   lube -v, --version    print the version
   lube -h, --help       show this help
 [exit 64]
+--- check a file in a subfolder with its own package
+[exit 0]
+--- UTF-8 BOM with #strict and CRLF line continuation
+sum=3.234567890123457 ok
+[exit 0]
+--- bare CR escape in string
+TMP/bad_cr.lube:1:9: syntax error: unknown escape sequence '\r'
+[exit 65]
+--- truncated UTF-8 byte inside a number
+TMP/bad_utf8_num.lube:1:13: syntax error: unexpected character '?' in number
+[exit 65]
+--- zero byte in import path
+TMP/nul_import.lube:1:8: syntax error: the import path cannot contain a zero byte
+[exit 65]
+--- build a package from LUBE_PATH that has a relative import
+19 7
+[exit 0]
 --- build with imports
 built TMP/elsewhere/app: 3 files, N bytes
 [exit 0]
@@ -187,7 +204,7 @@ lube: cannot open file 'TMP/none.lube'
 lube: cannot write 'TMP/no/such/dir/app'
 [exit 73]
 --- build with bad options
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -445,7 +462,7 @@ built TMP/small_native: 1 file, N bytes
 modulo by zero
 [exit 0]
 --- build: --fast needs --native
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -468,7 +485,7 @@ usage:
   lube -h, --help       show this help
 [exit 64]
 --- small: an output folder that does not exist
-lube: cannot write 'TMP/no/such/dir/app.native-tmp.keep.h'
+lube: cannot write 'TMP/no/such/dir/app.tmp.N.keep.h'
 [exit 73]
 --- native: --fast (wrapping whole numbers), built
 native: cube, total, spin, mods, half, bad
@@ -550,8 +567,8 @@ ovf1
 bdepth
 [exit 0]
 --- native: systems and sized integers, built
-native: cand_bits, cand_hoist_lists, cand_hoist_recs, cand_resize_no_hoist, pick_frac, half_flag, standalone_half, linear_bounded, bounded_rec, not_bounded_loop, not_bounded_step, not_bounded_other, not_bounded_no_ret, not_bounded_unsafe, not_bounded_nested, sys_nop, crc_step, crc32_bytes, bytes_fwd, sys_rec_sum, sys_all_ints, sys_arith_cmp, sys_builtins, sys_falloff
-not native: cand_bad_bnot (line 376), call_untyped (line 385), rej_bad_lit1 (line 153), rej_bad_lit2 (line 154), rej_bad_lit3 (line 155), rej_bad_lit4 (line 156), rej_bad_lit5 (line 157), rej_bad_lit6 (line 158), rej_bad_lit7 (line 159), rej_bad_lit8 (line 160), rej_obj_expr (line 161), rej_for_slot (line 164), rej_void_expr (line 167), rej_mix_ints (line 168), rej_pow_sys (line 169), rej_pow_signed (line 170), rej_pow_whole (line 171), rej_pow_float (line 172), rej_builtin (line 173), rej_num_bool (line 174), rej_bool_int (line 175), rej_shift_flt (line 176), rej_bool_lt (line 177), rej_flt_shl (line 178), rej_flt_amp (line 179), rej_conv_arity (line 180), rej_bor_flt (line 181), rej_bnot_flt (line 182), rej_rotl_num (line 183), rej_clz_flt (line 184), rej_bswap_num (line 185), rej_wrap_num (line 186), rej_wneg_num (line 187), rej_sat_num (line 188), rej_bcu32_b (line 189), rej_bcu64_b (line 190), rej_str_lit (line 191), rej_global_rd (line 192), rej_bytes_val (line 193), rej_tilde_flt (line 194), rej_not_int (line 195), rej_neg_bool (line 196), rej_and_int1 (line 197), rej_and_int2 (line 198), rej_idx_nonb (line 199), rej_idx_flt (line 200), rej_ufcs_decl (line 201), rej_call_arity (line 202), rej_call_bytes (line 203), rej_caller_of_rej (line 204), rej_unsafe_let (line 205), rej_list_expr (line 206), rej_assign_glob (line 207), rej_assign_bytes (line 208), rej_inner_fn (line 209), rej_if_int (line 210), rej_while_int (line 211), rej_for_bytes (line 212), rej_for_two (line 213), rej_for_flt (line 214), rej_ret_in_void (line 215), rej_try_stmt (line 216), rej_slot_reuse (line 219)
+native: cand_bits, cand_hoist_lists, cand_div_caller, cand_hoist_recs, cand_resize_no_hoist, pick_frac, half_flag, standalone_half, linear_bounded, bounded_rec, not_bounded_loop, not_bounded_step, not_bounded_other, not_bounded_no_ret, not_bounded_unsafe, not_bounded_nested, cand_div_leaf, sum_bounded, sys_nop, crc_step, crc32_bytes, bytes_fwd, sys_rec_sum, sys_all_ints, sys_arith_cmp, sys_builtins, sys_falloff
+not native: cand_bad_bnot (line 377), call_untyped (line 386), rej_bad_lit1 (line 153), rej_bad_lit2 (line 154), rej_bad_lit3 (line 155), rej_bad_lit4 (line 156), rej_bad_lit5 (line 157), rej_bad_lit6 (line 158), rej_bad_lit7 (line 159), rej_bad_lit8 (line 160), rej_obj_expr (line 161), rej_for_slot (line 164), rej_void_expr (line 167), rej_mix_ints (line 168), rej_pow_sys (line 169), rej_pow_signed (line 170), rej_pow_whole (line 171), rej_pow_float (line 172), rej_builtin (line 173), rej_num_bool (line 174), rej_bool_int (line 175), rej_shift_flt (line 176), rej_bool_lt (line 177), rej_flt_shl (line 178), rej_flt_amp (line 179), rej_conv_arity (line 180), rej_bor_flt (line 181), rej_bnot_flt (line 182), rej_rotl_num (line 183), rej_clz_flt (line 184), rej_bswap_num (line 185), rej_wrap_num (line 186), rej_wneg_num (line 187), rej_sat_num (line 188), rej_bcu32_b (line 189), rej_bcu64_b (line 190), rej_str_lit (line 191), rej_global_rd (line 192), rej_bytes_val (line 193), rej_tilde_flt (line 194), rej_not_int (line 195), rej_neg_bool (line 196), rej_and_int1 (line 197), rej_and_int2 (line 198), rej_idx_nonb (line 199), rej_idx_flt (line 200), rej_ufcs_decl (line 201), rej_call_arity (line 202), rej_call_bytes (line 203), rej_caller_of_rej (line 204), rej_unsafe_let (line 205), rej_list_expr (line 206), rej_assign_glob (line 207), rej_assign_bytes (line 208), rej_inner_fn (line 209), rej_if_int (line 210), rej_while_int (line 211), rej_for_bytes (line 212), rej_for_two (line 213), rej_for_flt (line 214), rej_ret_in_void (line 215), rej_try_stmt (line 216), rej_slot_reuse (line 219)
 built TMP/sys_native: 2 files, N bytes
 3421780262 126491095 55
 125
@@ -572,9 +589,10 @@ ovf1
 bdepth
 [exit 0]
 --- native: systems --fast, built
-native: fast_while, fast_u32
+native: shift_all, sum_boxes, fast_while, Box.bump, Box.total, the loop on line 50, the loop on line 53, fast_u32
 built TMP/sys_fast: 1 file, N bytes
 3572462020 11
+aot 7 16 26.00
 [exit 0]
 --- native: nothing can be
 native: none of its functions can be (a plain build)
@@ -590,8 +608,104 @@ lube: --native needs Lube's C sources: set LUBE_SRC to the folder that has lube.
 lube: the C compiler (false) failed
 [exit 70]
 --- native: an output folder that does not exist
-lube: cannot write 'TMP/no/such/dir/app.native-tmp.c'
+lube: cannot write 'TMP/no/such/dir/app.tmp.N.c'
 [exit 73]
+--- native hardening: as a script
+45
+42 17 true
+true true true
+5
+div0: division by zero
+5 -123 41984
+sh64: '<<' count 64 is out of range for 64-bit integer (0..63)
+shneg: '<<' count cannot be negative
+shu64: '>>' count 64 is out of range for 64-bit integer (0..63)
+2 true true
+2284 2851
+1690 2851 2284 2851 2080
+2284 2851
+1690 2851 2284 2851 2080
+10
+0
+shadow_ufcs_err
+int_to_num_err
+i32_to_i64_err
+[exit 0]
+--- native hardening: built (-Werror)
+native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, DivRunner.run, DivRunner.caller, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
+not native: rej_shadow_ufcs (line 139), rej_int_to_num (line 140), rej_i32_to_i64 (line 141)
+built TMP/nh_app: 1 file, N bytes
+45
+42 17 true
+true true true
+5
+div0: division by zero
+5 -123 41984
+sh64: '<<' count 64 is out of range for 64-bit integer (0..63)
+shneg: '<<' count cannot be negative
+shu64: '>>' count 64 is out of range for 64-bit integer (0..63)
+2 true true
+2284 2851
+1690 2851 2284 2851 2080
+2284 2851
+1690 2851 2284 2851 2080
+10
+0
+shadow_ufcs_err
+int_to_num_err
+i32_to_i64_err
+[exit 0]
+--- native hardening: --fast built (-Werror)
+native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, DivRunner.run, DivRunner.caller, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
+not native: rej_shadow_ufcs (line 139), rej_int_to_num (line 140), rej_i32_to_i64 (line 141)
+built TMP/nh_fast: 1 file, N bytes
+45
+42 17 true
+true true true
+5
+div0: division by zero
+5 -123 41984
+sh64: '<<' count 64 is out of range for 64-bit integer (0..63)
+shneg: '<<' count cannot be negative
+shu64: '>>' count 64 is out of range for 64-bit integer (0..63)
+2 true true
+2284 2851
+1690 2851 2284 2851 2080
+2284 2851
+1690 2851 2284 2851 2080
+10
+0
+shadow_ufcs_err
+int_to_num_err
+i32_to_i64_err
+[exit 0]
+--- native hardening: --small --native (-Werror)
+native: the loop on line 23
+small: 2 of N built-ins, 4 of 5 fns and classes
+not native: make_in_unsafe (line 16)
+built TMP/nh_small: 1 file, N bytes
+parameter 't' of takes_typed() is a KeptOnlyInType, so it cannot take a Number
+385 10
+[exit 0]
+--- native hardening: AOT main (-Werror)
+native: bump_box, Box.total, sys_i64_half, sys_u64_inc
+built TMP/nh_aot: 1 file, N bytes
+0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef 15 10 11.00 -4611686018427387904 -5 1005
+[exit 0]
+--- native hardening: AOT main fallback to VM on error
+aot_bail.lube:1: error: division by zero
+    1 | fn boom(x: Number): Number => 10 / x
+traceback (innermost call first):
+  at boom (aot_bail.lube:1)
+  at <script> (aot_bail.lube:2)
+[exit 70]
+--- native hardening: AOT main rejects & aliasing so VM catches it
+aot_alias.lube:6: error: 'b' is passed with & more than once in this call
+    6 | alias(&b, &b)
+[exit 70]
+--- native hardening: 1-file --native with spawn after source removed
+81
+[exit 0]
 --- isolates that fail with nobody joining, and one left waiting at the end
 lube: an isolate running boom() failed: division by zero
 lube: an isolate running boom() failed: division by zero
@@ -610,7 +724,7 @@ lube: an isolate running sq() failed: spawn() cannot run while an isolate is sta
 [3, 5, 7] ["x", "y"]
 [exit 0]
 --- isolates from the REPL
-Lube 0.1.0  (type exit() or press Ctrl-D to quit)
+Lube 0.1.1  (type exit() or press Ctrl-D to quit)
 >>> >>> 81
 >>> 
 [exit 0]
@@ -680,7 +794,7 @@ TMP/pkgs/unresolved/u.lube:3: error: 'break' can only be used inside a loop
     2 | print(Point(1, 2))
 [exit 70]
 --- package imports in the REPL
-Lube 0.1.0  (type exit() or press Ctrl-D to quit)
+Lube 0.1.1  (type exit() or press Ctrl-D to quit)
 >>> >>> Point {x: 1, y: 2}
 >>> 
 [exit 0]
@@ -953,7 +1067,7 @@ a value 20 20 21
 done
 [exit 0]
 --- debugger without a file
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -1018,7 +1132,7 @@ lube: reloaded step.lube
 saw the change: true kept the state: true
 [exit 0]
 --- lube --hot without a file
-Lube 0.1.0 - a small, smooth scripting language
+Lube 0.1.1 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -1041,7 +1155,7 @@ usage:
   lube -h, --help       show this help
 [exit 64]
 --- repl
-Lube 0.1.0  (type exit() or press Ctrl-D to quit)
+Lube 0.1.1  (type exit() or press Ctrl-D to quit)
 >>> >>> 21
 >>> ... ... >>> 40
 >>> "text"
@@ -1059,11 +1173,11 @@ Lube 0.1.0  (type exit() or press Ctrl-D to quit)
 >>> >>> >>> >>> 
 [exit 0]
 --- repl empty input
-Lube 0.1.0  (type exit() or press Ctrl-D to quit)
+Lube 0.1.1  (type exit() or press Ctrl-D to quit)
 >>> 
 [exit 0]
 --- repl line without newline
-Lube 0.1.0  (type exit() or press Ctrl-D to quit)
+Lube 0.1.1  (type exit() or press Ctrl-D to quit)
 >>> 2
 >>> 
 [exit 0]
@@ -1368,6 +1482,10 @@ built TMP/small/app: 1 file, N bytes
   and its plugin greet: plugins/greet.LIB, next to it
 Socket hello, built
 [exit 0]
+--- plugin: fails cleanly when plugins output path is blocked
+lube: cannot copy plugin greet to 'TMP/bad_pdir/plugins/greet.LIB'
+built TMP/bad_pdir/app: 1 file, N bytes
+[exit 73]
 --- ffi: shared library calls, types and errors
 ffi ok
 [exit 0]
@@ -1445,6 +1563,7 @@ through show
 -- two interpreters
 99
 15
+true
 -- a small stack
 on a 256 KB stack: status 1, deep:2: error: stack overflow: too much recursion
 -- closed
@@ -2246,4 +2365,68 @@ program:1:6: syntax error: expected a field name after '.' but found '123'
 program:1:10: syntax error: expected a name after '.' but found '123'
     1 | import a.123
       |          ^
+[exit 65]
+--- non-ASCII letter inside a number
+program:1:13: syntax error: unexpected character 'π' in number
+    1 | imut x = 123π
+      |             ^
+[exit 65]
+--- unicode surrogate escape
+program:1:8: syntax error: invalid unicode escape, expected \u{XXXX}
+    1 | print("\u{D800}")
+      |        ^
+[exit 65]
+--- fn constructor in a class
+program:2:6: syntax error: a constructor is written 'constructor(...)', without 'fn'
+    2 |   fn constructor() {}
+      |      ^
+[exit 65]
+--- super() inside an on block in a constructor
+program:7: error: super(...) calls the parent's constructor, so it can only be used in a constructor
+    7 |     on x { super() }
+[exit 65]
+--- return inside an unsafe expression
+program:2: error: 'return' cannot be used inside an unsafe expression (use an unsafe statement instead)
+    2 |   imut x = unsafe { return 1; 2 }
+[exit 65]
+--- break leaving an unsafe expression
+program:2: error: 'break' cannot be used to leave an unsafe expression
+    2 |   imut x = unsafe { break; 1 }
+[exit 65]
+--- continue leaving an unsafe expression
+program:2: error: 'continue' cannot be used to leave an unsafe expression
+    2 |   imut x = unsafe { continue; 1 }
+[exit 65]
+--- duplicate imut in a component
+program:2: error: 'title' is already declared in this scope
+    2 |   imut title = "other"
+[exit 65]
+--- import package aliased to a type name
+program:1: error: 'Number' is a type name, so it cannot be used as a name here
+    1 | import math as Number
+[exit 65]
+--- import member aliased to a type name
+program:1: error: 'String' is a type name, so it cannot be used as a name here
+    1 | import math.sin as String
+[exit 65]
+--- import package colliding with a declaration
+program:1: error: 'math' is imported, and this file declares a 'math' too
+    1 | import math
+[exit 65]
+--- assigning to an imported package
+program:2: error: cannot change 'math': it was declared with imut (use mut for a variable that changes)
+    2 | math = 1
+[exit 65]
+--- assigning to an imported plugin constant
+program:2: error: cannot change 'pi': it was declared with imut (use mut for a variable that changes)
+    2 | pi = 3
+[exit 65]
+--- assigning to a wildcard-imported plugin function
+program:2: error: cannot change 'sin': it is a function declared with fn
+    2 | sin = 1
+[exit 65]
+--- strict: nested lambda in a component still needs a return type
+program:4:30: syntax error: #strict: this function returns a value, so it needs a return type, like ): Number => (or use a { } body)
+    4 |     imut bad = fn(x: Number) => x + 1
+      |                              ^
 [exit 65]

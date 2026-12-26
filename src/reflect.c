@@ -25,7 +25,7 @@
 
 #include <string.h>
 
-#define NATIVE(name) static Value name(Interp *I, int argc, Value *argv)
+#define NATIVE(name) LUBE_UNUSED static Value name(Interp *I, int argc, Value *argv)
 #define FNAME (__func__ + 2)  /* "n_fields" -> "fields" */
 
 /* The class an argument stands for: a class, or an instance's class. */
@@ -263,12 +263,7 @@ NATIVE(n_globals) {
     return OBJ_VAL(out);
 }
 
-static const struct {
-    const char *name;
-    NativeFn fn;
-    int min, max;
-    int changes_first;
-} REFLECTION[] = {
+static const LubeNativeDef REFLECTION[] = {
     LUBE_BUILTIN(class_of, n_class_of, 1, 1, 0)
     LUBE_BUILTIN(parent_of, n_parent_of, 1, 1, 0)
     LUBE_BUILTIN(fields, n_fields, 1, 1, 0)
@@ -284,8 +279,9 @@ static const struct {
     {NULL, NULL, 0, 0, 0}  /* (the end) */
 };
 
+static ObjNative reflect_slots[sizeof REFLECTION / sizeof REFLECTION[0]];
+static LubeStaticKey reflect_keys[sizeof REFLECTION / sizeof REFLECTION[0]];
+
 void register_reflection(Interp *I) {
-    for (size_t i = 0; REFLECTION[i].name; i++)
-        lube_define(I, REFLECTION[i].name, OBJ_VAL(new_native(REFLECTION[i].name, REFLECTION[i].fn, REFLECTION[i].min,
-                                                              REFLECTION[i].max, REFLECTION[i].changes_first)));
+    lube_define_natives(I, REFLECTION, reflect_slots, reflect_keys);
 }

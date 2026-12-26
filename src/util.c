@@ -2,6 +2,9 @@
  * util.c - small helpers: growable string buffers, checked allocation,
  * reading files, and printing diagnostics that point at the source line.
  */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L  /* write under -std=c99 */
+#endif
 #include "lube.h"
 
 #include <math.h>
@@ -10,6 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 /* Running out of memory stops the program cleanly instead of continuing
  * with a failed allocation. */
@@ -67,7 +73,7 @@ void *arena_alloc(Arena *a, size_t n) {
     if (n > LUBE_MAX_BYTES) lube_out_of_memory();
     n = ALIGN_UP(n ? n : 1);
     if (!a->head || a->head->used + n > a->head->cap) {
-        size_t cap = n > 16384 ? n : 16384;
+        size_t def = a->head ? 16384 : 960 - CHUNK_HEADER, cap = n > def ? n : def;
         Chunk *c = xmalloc(CHUNK_HEADER + cap);
         c->next = a->head;
         c->used = 0;
@@ -259,6 +265,13 @@ char *read_file(const char *path, size_t *length) {
 /* ---------- diagnostics ---------- */
 
 static void std_output(const char *text, size_t len, int is_err) {
+#ifndef _WIN32
+    if (lube_embedded_size) {
+        ssize_t r = write(is_err ? 2 : 1, text, len);
+        (void)r;
+        return;
+    }
+#endif
     if (is_err) fflush(stdout);  /* messages come after the output before them */
     fwrite(text, 1, len, is_err ? stderr : stdout);
 }

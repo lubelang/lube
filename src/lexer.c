@@ -11,6 +11,7 @@
  */
 #include "lube.h"
 
+#include <locale.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -153,21 +154,32 @@ static const char *skip_nested(const char *p, const char *end, int level, int *t
     int depth = 0;
     while (p < end) {
         char c = *p;
-        if (c == '\\') {
-            if (p + 1 >= end) return NULL;
-            p += 2;
-            continue;
-        }
-        if (q == '"') {
-            if (c == '{') { depth++; p++; continue; }
-            if (c == '}' && depth > 0) { depth--; p++; continue; }
-            if (depth > 0 && (c == '"' || c == '\'')) {
-                p = skip_nested(p, end, level + 1, too_deep);
-                if (!p) return NULL;
+        if (depth == 0) {
+            if (c == '\\') {
+                if (p + 1 >= end) return NULL;
+                p += 2;
                 continue;
             }
+            if (q == '"' && c == '{') {
+                depth = 1;
+                p++;
+                continue;
+            }
+            if (c == q) return p + 1;
+            p++;
+            continue;
         }
-        if (c == q && depth == 0) return p + 1;
+        if (c == '#' || (c == '/' && p + 1 < end && p[1] == '/')) {
+            while (p < end && *p != '\n') p++;
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            p = skip_nested(p, end, level + 1, too_deep);
+            if (!p) return NULL;
+            continue;
+        }
+        if (c == '{') depth++;
+        else if (c == '}') depth--;
         p++;
     }
     return NULL;
@@ -213,13 +225,22 @@ static int lex_number(Lexer *L, const char *start, int line, const char *ls) {
         return 0;
     }
     if (p < end && is_ident_start(*p)) {
-        lex_error(L, line, ls, p, "unexpected character '%c' in number", *p);
+        size_t ulen = utf8_seq_len((unsigned char)*p);
+        if (p + ulen > end) ulen = 1;
+        lex_error(L, line, ls, p, "unexpected character '%.*s' in number", (int)ulen, p);
         return 0;
     }
     buf[n] = '\0';
     L->cur = p;
     Token *t = emit(L, T_NUMBER, start, line, ls);
-    t->number = strtod(buf, NULL);
+    if (!str_to_double(buf, n, &t->number)) {
+        char dec = localeconv()->decimal_point[0];
+        if (dec != '.') {
+            for (size_t i = 0; i < n; i++)
+                if (buf[i] == '.') buf[i] = dec;
+        }
+        t->number = strtod(buf, NULL);
+    }
     return 1;
 }
 
@@ -239,6 +260,11 @@ int lex(Source *src, const char *begin, const char *end, int line, const char *l
     if ((size_t)(end - begin) > LUBE_MAX_BYTES) {
         report_error(src, line, 0, "error", "the file is too large");
         return 0;
+    }
+    if (begin == src->text && end - L.cur >= 3 && (unsigned char)L.cur[0] == 0xEF && (unsigned char)L.cur[1] == 0xBB &&
+        (unsigned char)L.cur[2] == 0xBF) {
+        L.cur += 3;
+        L.line_start = L.cur;
     }
 
     for (;;) {

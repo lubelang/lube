@@ -1,0 +1,18 @@
+// --build --native --fast AOT main: >512-byte string literal chunking, records, methods, fixed(), and SysCand calls.
+class Box {
+  mut a = 0
+  mut b = 0
+  constructor(a: Number, b: Number) {
+    this.a = a
+    this.b = b
+  }
+  fn total(extra: Number): Number => this.a + this.b + extra
+}
+
+fn bump_box(&x, k: Number) { x.a += k }
+fn sys_i64_half(x: int64): int64 => x / int64(2)
+fn sys_u64_inc(x: uint64): uint64 => x + uint64(5)
+
+mut one = Box(2, 3)
+bump_box(&one, 4)
+print("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 10 + 5, one.total(1), fixed(one.total(2), 2), sys_i64_half(-9223372036854775808), sys_i64_half(-10), sys_u64_inc(1000))

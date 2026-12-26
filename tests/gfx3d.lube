@@ -547,6 +547,59 @@ assert(ren.draw_mesh(img, cb, rcam, {mode: "wireframe", cull: "back", color: gfx
 assert(ren.draw_mesh(img, cb, rcam, {mode: "wireframe", cull: "front", depth_test: false}) > 0)
 assert(ren.draw_mesh(img, giant, rcam, {mode: "wireframe", cull: "none"}) > 0)
 
+// Per-pixel Phong mode, tangent-space normal_map, specular_map, subsurface scattering (sss), & PCF shadow pass!
+mut nmap = gfx.image(4, 4, gfx.rgb(128, 128, 255))
+nmap.set_pixel(1, 1, gfx.rgb(220, 90, 220))
+nmap.set_pixel(2, 2, gfx.rgb(60, 190, 220))
+mut smap = gfx.image(4, 4, gfx.rgb(255, 255, 255))
+smap.set_pixel(1, 1, gfx.rgb(30, 30, 30))
+
+// Fresh renderer so draw_shadow exercises scratch buffer growth on a high-poly sphere first
+mut sren = gfx3d.Renderer(64, 64)
+sren.set_ambient(0.1)
+sren.set_light([0, 0, 1], 1.0, gfx.rgb(255, 255, 255))
+sren.add_point_light([0.5, 0.5, 2.5], 0.6, gfx.rgb(255, 220, 200), 8.0)
+
+// Cast a shadow from a small occluder at z=1.5 onto quad at z=0 (and outside shadow frustum bounds)
+sren.begin_shadow_pass([0, 0, 1], [0, 0, 0], 1.2, 64, 0.005)
+// Reuse same shadow size to test non-realloc branch too
+sren.begin_shadow_pass([0, 0, 1], [0, 0, 0], 1.2, 64, 0.005)
+sren.draw_shadow(sph, gfx3d.scale(0.35) * gfx3d.translate(0, 0, 4.0))
+sren.draw_shadow(degen)
+sren.draw_shadow(back_tri)
+
+sren.clear(img, gfx.rgb(0, 0, 0))
+// Receiver quad extends outside [-1.2, 1.2] shadow ortho box when scaled by 2.0 -> exercises outside-frustum return 1.0f AND center shadow!
+assert(sren.draw_mesh(img, quad, rcam, {
+    transform: gfx3d.scale(2.0),
+    mode: "phong",
+    texture: tex,
+    normal_map: nmap,
+    normal_strength: 1.25,
+    specular_map: smap,
+    bilinear: true,
+    specular: 0.8,
+    shininess: 64,
+    sss: 0.45,
+    sss_color: gfx.rgb(230, 65, 40),
+    receive_shadows: true
+}) == 2)
+imut shadowed_center = img.pixel(32, 32)
+imut lit_corner = img.pixel(20, 20)
+assert(shadowed_center != lit_corner)
+
+// Mirrored UV triangle (negative UV determinant -> tbn_sign = -1) + degenerate zero-UV triangle + two-sided back-facing phong + sss clamp > 1 & < 0
+imut mir_uv = gfx3d.Mesh([
+    [-1, -1, 0, 0, 0, 1, 1, 1],
+    [ 1, -1, 0, 0, 0, 1, 0, 1],
+    [ 0,  1, 0, 0, 0, 1, 1, 0]
+])
+sren.clear_depth()
+assert(sren.draw_mesh(img, mir_uv, rcam, {mode: "phong", normal_map: nmap, sss: 1.5, receive_shadows: false}) == 1)
+sren.clear_depth()
+assert(sren.draw_mesh(img, back_tri, rcam, {mode: "phong", cull: "none", normal_map: nmap, sss: -0.5}) == 1)
+sren.clear_shadows()
+
 // 3D frustum-clipped line drawing (inside, straddling near/far, clipped out at corner, completely behind, single-point)
 assert(ren.draw_line_3d(img, rcam, [-0.5, -0.5, 0], [0.5, 0.5, 0], gfx.rgb(0, 255, 255), false))
 assert(ren.draw_line_3d(img, rcam, [0, 0, 10], [0, 0, -200], gfx.rgb(255, 0, 255), true))
@@ -606,6 +659,20 @@ must_fail(fn() { ren.set_fog("bad", 1, 5) }, "color")
 must_fail(fn() { ren.set_fog(red, "bad", 5) }, "Number")
 must_fail(fn() { ren.set_fog(red, 1, "bad") }, "Number")
 must_fail(fn() { ren.set_fog(red, 5, 2) }, "0 <= near < far")
+must_fail(fn() { gfx3d.Renderer().draw_shadow(cb) }, "begin_shadow_pass")
+must_fail(fn() { ren.begin_shadow_pass("bad") }, "Vec3")
+must_fail(fn() { ren.begin_shadow_pass([0,0,1], "bad") }, "Vec3")
+must_fail(fn() { ren.begin_shadow_pass([0,0,1], [0,0,0], "bad") }, "Number")
+must_fail(fn() { ren.begin_shadow_pass([0,0,1], [0,0,0], 2, "bad") }, "Number")
+must_fail(fn() { ren.begin_shadow_pass([0,0,1], [0,0,0], 2, 64, "bad") }, "Number")
+must_fail(fn() { ren.begin_shadow_pass([0,0,0]) }, "non-zero")
+must_fail(fn() { ren.begin_shadow_pass([0,0,1], [0,0,0], 0) }, "radius must be > 0")
+must_fail(fn() { ren.begin_shadow_pass([0,0,1], [0,0,0], 2, 8) }, "16..4096")
+must_fail(fn() { ren.begin_shadow_pass([0,0,1], [0,0,0], 2, 64, -1) }, "bias must be >= 0")
+ren.begin_shadow_pass([0, 0, 1])
+must_fail(fn() { ren.draw_shadow("bad") }, "Mesh")
+must_fail(fn() { ren.draw_shadow(cb, "bad") }, "Mat4")
+ren.clear_shadows()
 must_fail(fn() { ren.draw_mesh("bad", cb, rcam) }, "gfx.Window or gfx.Image")
 must_fail(fn() { ren.draw_mesh(img, "bad", rcam) }, "Mesh")
 must_fail(fn() { ren.draw_mesh(img, cb, "bad") }, "Camera")
@@ -613,6 +680,9 @@ must_fail(fn() { ren.draw_mesh(img, cb, rcam, "bad") }, "Object")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {transform: "bad"}) }, "Mat4")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {color: "bad"}) }, "color")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {texture: "bad"}) }, "gfx.Image")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {normal_map: "bad"}) }, "gfx.Image")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {normal_strength: "bad"}) }, "Number")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {specular_map: "bad"}) }, "gfx.Image")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {bilinear: 1}) }, "Bool")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {wrap: "bogus"}) }, "repeat")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {mode: 123}) }, "str")
@@ -624,6 +694,9 @@ must_fail(fn() { ren.draw_mesh(img, cb, rcam, {depth_write: 1}) }, "Bool")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {specular: "bad"}) }, "Number")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {shininess: "bad"}) }, "Number")
 must_fail(fn() { ren.draw_mesh(img, cb, rcam, {shininess: 0}) }, "shininess must be > 0")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {sss: "bad"}) }, "Number")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {sss_color: "bad"}) }, "color")
+must_fail(fn() { ren.draw_mesh(img, cb, rcam, {receive_shadows: 1}) }, "Bool")
 must_fail(fn() { ren.draw_line_3d("bad", rcam, [0,0,0], [1,1,1], red) }, "gfx.Window or gfx.Image")
 must_fail(fn() { ren.draw_line_3d(img, "bad", [0,0,0], [1,1,1], red) }, "Camera")
 must_fail(fn() { ren.draw_line_3d(img, rcam, "bad", [1,1,1], red) }, "Vec3")

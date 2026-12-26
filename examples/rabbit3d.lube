@@ -1,0 +1,568 @@
+// ============================================================================
+// LUBE 3D FIGURE REPRODUCTION #1 — Yakudoo's Animated 3D Rabbit Character
+//
+// Faithful pure-Lube (.lube) reproduction of Karim Maaloul's ("Yakudoo")
+// open-source Three.js 3D character figure from:
+//   - CodePen: "The frantic run of the valorous rabbit" by Karim Maaloul
+//   - Source:  https://github.com/dragonir/threejs-odessey (10-rabbit-craft-go/
+//              src/environment/rabbit.js, MIT License)
+//
+// Every part dimension, hex color palette, THREE.BoxGeometry corner vertex
+// tweak (tapered floppy ears & flared hind paws), Three.js 'XYZ' hierarchical
+// parent-child transform tree (rabbitMesh -> bodyMesh / headMesh -> 26 parts),
+// and trigonometric run() / jump() gait equations are reproduced directly
+// from the original internet JavaScript source using Lube's `gfx3d` plugin,
+// complete with a rolling low-poly forest floor and 2x2 PCF soft shadows.
+//
+// Run interactively:
+//   ./lube examples/rabbit3d.lube
+//
+// Render a high-res PNG frame headlessly:
+//   LUBE_GFX=none ./lube examples/rabbit3d.lube --save rabbit3d.png
+//
+// Controls (interactive window):
+//   Left / Right or A / D   Orbit camera around the running rabbit
+//   Up / Down or W / S      Adjust camera pitch
+//   Space                   Make the rabbit jump!
+//   + / - (or E / Q)        Increase / decrease running speed
+//   R                       Cycle shading (Lit + Soft Shadows / Phong / Wire)
+//   Escape                  Quit
+// ============================================================================
+
+import gfx.*
+import gfx3d.*
+
+mut save_path = ""
+mut test_frames = 0
+
+mut ai = 0
+while ai < len(args) {
+  if args[ai] == "--save" and ai + 1 < len(args) {
+    save_path = args[ai + 1]
+    ai += 2
+  } else if args[ai] == "--frames" and ai + 1 < len(args) {
+    test_frames = int(num(args[ai + 1]))
+    ai += 2
+  } else {
+    ai += 1
+  }
+}
+
+fn clamp(x, lo, hi) {
+  if x < lo { return lo }
+  if x > hi { return hi }
+  return x
+}
+
+fn hex_rgb(hex) {
+  imut r = int(hex / 65536) % 256
+  imut g = int(hex / 256) % 256
+  imut b = int(hex) % 256
+  return rgb(r, g, b)
+}
+
+// Three.js Object3D default Euler order is 'XYZ':
+//   M = T(px, py, pz) * Rx(rx) * Ry(ry) * Rz(rz) * S(sx, sy, sz)
+fn three_mat(pos, rot, scl) {
+  return translate(pos[0], pos[1], pos[2]) *
+         rotate_x(rot[0]) *
+         rotate_y(rot[1]) *
+         rotate_z(rot[2]) *
+         scale(scl[0], scl[1], scl[2])
+}
+
+// ============================================================================
+// 1. Exact THREE.BoxGeometry Builder (Supports Corner Vertex Tweaks 0..7)
+// ============================================================================
+// Classic THREE.BoxGeometry(w, h, d) orders its 8 unique corners as:
+//   0:(+hx,+hy,+hz)  1:(+hx,+hy,-hz)  2:(+hx,-hy,+hz)  3:(+hx,-hy,-hz)
+//   4:(-hx,+hy,-hz)  5:(-hx,+hy,+hz)  6:(-hx,-hy,-hz)  7:(-hx,-hy,+hz)
+fn make_box_corners(w, h, d, tx, ty, tz) {
+  imut hx = w * 0.5
+  imut hy = h * 0.5
+  imut hz = d * 0.5
+  return [
+    [ hx + tx,  hy + ty,  hz + tz],
+    [ hx + tx,  hy + ty, -hz + tz],
+    [ hx + tx, -hy + ty,  hz + tz],
+    [ hx + tx, -hy + ty, -hz + tz],
+    [-hx + tx,  hy + ty, -hz + tz],
+    [-hx + tx,  hy + ty,  hz + tz],
+    [-hx + tx, -hy + ty, -hz + tz],
+    [-hx + tx, -hy + ty,  hz + tz]
+  ]
+}
+
+// Emits 6 crisp flat-shaded quad faces (24 vertices, 12 CCW triangles) from 8 corners
+fn box_from_corners(c) {
+  imut faces = [
+    [0, 2, 3, 1], // +X
+    [4, 6, 7, 5], // -X
+    [4, 5, 0, 1], // +Y
+    [7, 6, 3, 2], // -Y
+    [5, 7, 2, 0], // +Z
+    [1, 3, 6, 4]  // -Z
+  ]
+  mut verts = []
+  mut idxs = []
+  for fi in 0..6 {
+    imut f = faces[fi]
+    imut base = fi * 4
+    verts.push(c[f[0]])
+    verts.push(c[f[1]])
+    verts.push(c[f[2]])
+    verts.push(c[f[3]])
+    idxs.push(base + 0); idxs.push(base + 1); idxs.push(base + 2)
+    idxs.push(base + 0); idxs.push(base + 2); idxs.push(base + 3)
+  }
+  return Mesh(verts, idxs)
+}
+
+fn three_box(w, h, d) {
+  return box_from_corners(make_box_corners(w, h, d, 0.0, 0.0, 0.0))
+}
+
+// ============================================================================
+// 2. Exact Port of Rabbit.generate() from Karim Maaloul's `rabbit.js`
+// ============================================================================
+fn build_rabbit_assets() {
+  // Exact MeshLambertMaterial hex colors from rabbit.js lines 18-50
+  imut mats = {
+    body:     hex_rgb(0x5c6363),
+    tail:     hex_rgb(0xc2bebe),
+    nouse:    hex_rgb(0xed716d),
+    mouth:    hex_rgb(0xd14747),
+    mustache: rgb(22, 22, 25),   // 0x000000 with tiny albedo floor for 3D depth
+    eye:      hex_rgb(0xffffff),
+    iris:     hex_rgb(0x301817),
+    paw:      hex_rgb(0xbf6970)
+  }
+
+  // earGeom: Box(5, 60, 10) translated (0, 5, 0) + exact vertex tweaks (lines 54-61)
+  mut ear_c = make_box_corners(5.0, 60.0, 10.0, 0.0, 5.0, 0.0)
+  ear_c[1] = [ear_c[1][0] + 5.0, ear_c[1][1], ear_c[1][2] - 7.0]
+  ear_c[4] = [ear_c[4][0],       ear_c[4][1], ear_c[4][2] - 7.0]
+  ear_c[5] = [ear_c[5][0] - 5.0, ear_c[5][1], ear_c[5][2] + 1.0]
+
+  // pawGeom: Box(45, 10, 10) + exact hind-paw flare/taper tweaks (lines 69-78)
+  mut paw_c = make_box_corners(45.0, 10.0, 10.0, 0.0, 0.0, 0.0)
+  paw_c[2] = [paw_c[2][0], paw_c[2][1],       paw_c[2][2] - 1.0]
+  paw_c[3] = [paw_c[3][0], paw_c[3][1],       paw_c[3][2] + 1.0]
+  paw_c[4] = [paw_c[4][0], paw_c[4][1] + 3.0, paw_c[4][2] - 3.0]
+  paw_c[5] = [paw_c[5][0], paw_c[5][1] + 3.0, paw_c[5][2] + 3.0]
+  paw_c[6] = [paw_c[6][0], paw_c[6][1],       paw_c[6][2] - 3.0]
+  paw_c[7] = [paw_c[7][0], paw_c[7][1],       paw_c[7][2] + 3.0]
+
+  // tailGeom: Box(23, 23, 23) translated (0, 0, -2) (lines 86-87)
+  imut tail_c = make_box_corners(23.0, 23.0, 23.0, 0.0, 0.0, -2.0)
+
+  return {
+    mats: mats,
+    body:     three_box(50.0, 50.0, 42.0),
+    head:     three_box(44.0, 44.0, 54.0),
+    ear:      box_from_corners(ear_c),
+    eye:      three_box(20.0, 20.0, 8.0),
+    iris:     three_box(8.0, 8.0, 8.0),
+    mouth:    three_box(8.0, 16.0, 4.0),
+    mustache: three_box(0.9, 1.3, 22.0),
+    spot:     three_box(1.6, 1.6, 1.6),
+    leg:      three_box(33.0, 33.0, 10.0),
+    pawB:     box_from_corners(paw_c),
+    pawF:     three_box(20.0, 20.0, 20.0),
+    nouse:    three_box(20.0, 20.0, 15.0),
+    tail:     box_from_corners(tail_c)
+  }
+}
+
+// ============================================================================
+// 3. Exact Kinematic Gait from `Rabbit.prototype.run()` & `jump()` (lines 415-456)
+// ============================================================================
+// Returns a flat list of {mesh, color, xf, shadow} draw items for the 26 parts!
+fn pose_rabbit_parts(rab, cycle_t, jump_phase) {
+  imut t = cycle_t
+  imut amp = 4.0
+  imut disp = 0.2
+
+  // Jump arc overlay (triggered by Space, inspired by Rabbit.prototype.jump())
+  imut jp = sin(jump_phase * PI)
+  imut jump_y = jp * 58.0
+  imut jump_ear = jp * 0.30
+  imut jump_paw_f = -jp * 0.65
+  imut jump_paw_b = jp * 0.65
+  imut jump_tail = jp * 0.85
+
+  // Root group `rabbitMesh`: faces +Z in world space (rotation.y = PI/2),
+  // scaled so 1 Three.js unit = 0.022 world units (ground level y = 0.0).
+  imut S = 0.022
+  imut rab_y = 6.0 + sin(t - PI * 0.5) * amp + jump_y
+  imut rab_rz = 0.2 + sin(t - PI * 0.5) * amp * 0.1 - jp * 0.18
+  // Lift by +33 Three.js units so lowest running hind-paw touches y = 0.0
+  imut m_rabbit = translate(0.0, (rab_y + 27.0) * S, 0.0) *
+                  scale(S, S, S) *
+                  rotate_y(PI * 0.5) *
+                  rotate_z(rab_rz)
+
+  // `bodyMesh` group (lines 425-426)
+  imut m_body = m_rabbit * three_mat(
+    [0.0, 7.0 + sin(t - PI * 0.5) * amp * 0.5, 0.0],
+    [0.0, 0.0, sin(t - PI * 0.5) * amp * 0.1],
+    [1.0, 1.0, 1.0]
+  )
+
+  // `headMesh` group (lines 430-432)
+  imut m_head = m_rabbit * three_mat(
+    [2.0 + sin(t - PI * 0.5) * amp * 0.5, 8.0 + cos(t - PI * 0.5) * amp * 0.7, 0.0],
+    [0.0, 0.0, -0.2 + sin(t + PI) * amp * 0.1],
+    [1.0, 1.0, 1.0]
+  )
+
+  // Dynamic limb/feature angles & positions from `run()` (lines 428-455)
+  imut mouth_rz = PI / 16.0 + cos(t) * amp * 0.05 + jp * 0.35
+  imut ear_l_rz = cos(-PI * 0.5 + t) * (amp * 0.2) * 0.3 + jump_ear
+  imut ear_r_rz = cos(-PI * 0.5 + 0.2 + t) * (amp * 0.3) * 0.3 - jump_ear
+  imut eye_sy   = 0.5 + abs(cos(-PI * 0.25 + t * 0.5)) * 0.6
+  imut tail_rz  = cos(PI * 0.5 + t) * amp * 0.3 + jump_tail
+
+  imut paw_fr_x  = 6.0 - cos(t) * amp * 2.0 - 40.0
+  imut paw_fr_y  = 1.5 + sin(t) * amp - 15.0
+  imut paw_fr_rz = (cos(t) * PI) * 0.25 + jump_paw_f
+
+  imut paw_fl_x  = 6.0 - cos(disp + t) * amp * 2.0 - 40.0
+  imut paw_fl_y  = 1.5 + sin(disp + t) * amp - 15.0
+  imut paw_fl_rz = (cos(t) * PI) * 0.25 + jump_paw_f
+
+  imut paw_b_x   = -cos(PI + t) * amp + 10.0
+  imut paw_b_y   = 1.5 + sin(PI + t) * amp - 30.0
+  imut paw_b_rz  = (cos(t + PI * 1.5) * PI) / 3.0 + jump_paw_b
+
+  imut M = rab.mats
+  mut parts = []
+
+  // --- Children of `bodyMesh` (lines 89, 185-225) ---
+  parts.push({mesh: rab.body, color: M.body, shadow: true,
+    xf: m_body})
+  parts.push({mesh: rab.leg,  color: M.paw,  shadow: true,
+    xf: m_body * three_mat([14.0, -2.0,  25.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.leg,  color: M.paw,  shadow: true,
+    xf: m_body * three_mat([14.0, -2.0, -25.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.pawB, color: M.paw,  shadow: true,
+    xf: m_body * three_mat([paw_b_x, paw_b_y,  25.0], [0.0, 0.0, paw_b_rz], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.pawB, color: M.paw,  shadow: true,
+    xf: m_body * three_mat([paw_b_x, paw_b_y, -25.0], [0.0, 0.0, paw_b_rz], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.pawF, color: M.paw,  shadow: true,
+    xf: m_body * three_mat([paw_fl_x, paw_fl_y,  25.0], [0.0, 0.0, paw_fl_rz], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.pawF, color: M.paw,  shadow: true,
+    xf: m_body * three_mat([paw_fr_x, paw_fr_y, -25.0], [0.0, 0.0, paw_fr_rz], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.tail, color: M.tail, shadow: true,
+    xf: m_body * three_mat([25.0, 23.0, 0.0], [0.0, 0.0, tail_rz], [1.0, 1.0, 1.0])})
+
+  // --- Children of `headMesh` (lines 93-184, 227-249) ---
+  parts.push({mesh: rab.head,  color: M.body,  shadow: true,
+    xf: m_head * three_mat([-30.0, 30.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.nouse, color: M.nouse, shadow: true,
+    xf: m_head * three_mat([-45.0, 45.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.mouth, color: M.mouth, shadow: false,
+    xf: m_head * three_mat([-50.0, 17.0, 0.0], [0.0, 0.0, mouth_rz], [1.0, 1.0, 1.0])})
+
+  // Left & Right Ears (note earL has rotation.y = PI in rabbit.js line 182!)
+  parts.push({mesh: rab.ear, color: M.paw, shadow: true,
+    xf: m_head * three_mat([-9.0,  72.0, -13.0], [0.0, 0.0, ear_r_rz], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.ear, color: M.paw, shadow: true,
+    xf: m_head * three_mat([-19.0, 72.0,  13.0], [0.0, PI,  ear_l_rz], [1.0, 1.0, 1.0])})
+
+  // Eyes & Irises
+  parts.push({mesh: rab.eye,  color: M.eye,  shadow: false,
+    xf: m_head * three_mat([-23.0, 44.0,  25.0], [0.0, 0.0, 0.0], [1.0, eye_sy, 1.0])})
+  parts.push({mesh: rab.eye,  color: M.eye,  shadow: false,
+    xf: m_head * three_mat([-23.0, 44.0, -25.0], [0.0, 0.0, 0.0], [1.0, eye_sy, 1.0])})
+  parts.push({mesh: rab.iris, color: M.iris, shadow: false,
+    xf: m_head * three_mat([-25.0, 40.0,  26.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.iris, color: M.iris, shadow: false,
+    xf: m_head * three_mat([-25.0, 40.0, -26.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+
+  // 6 Whiskers (`mustacheL1..3`, `mustacheR1..3`, lines 122-149)
+  parts.push({mesh: rab.mustache, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-52.0, 13.0,  25.0], [ 0.1, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.mustache, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-52.0, 23.0, -25.0], [ 0.1, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.mustache, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-52.0, 23.0,  25.0], [-0.1, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.mustache, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-52.0, 13.0, -25.0], [-0.1, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.mustache, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-52.0, 18.0,  25.0], [ 0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.mustache, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-52.0, 18.0, -25.0], [ 0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+
+  // 6 Cheek Whisker Spots (`spotL1..3`, `spotR1..3`, lines 151-173)
+  parts.push({mesh: rab.spot, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-46.0, 25.0,  27.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.spot, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-46.0, 25.0, -27.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.spot, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-42.0, 22.0,  27.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.spot, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-42.0, 22.0, -27.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.spot, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-48.0, 18.0,  27.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+  parts.push({mesh: rab.spot, color: M.mustache, shadow: false,
+    xf: m_head * three_mat([-48.0, 18.0, -27.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])})
+
+  return parts
+}
+
+// ============================================================================
+// 4. Rolling Forest Meadow Drum & Low-Poly Trees (from Yakudoo's Forest Scene)
+// ============================================================================
+// Crisp flat-shaded low-poly pine cone for Yakudoo's forest backdrop
+fn make_pine_cone(r, h, segs) {
+  mut verts = []
+  mut idxs = []
+  imut y0 = -h * 0.5
+  imut y1 =  h * 0.5
+  for i in 0..segs {
+    imut a0 = (i / (segs * 1.0)) * PI * 2.0
+    imut a1 = ((i + 1) / (segs * 1.0)) * PI * 2.0
+    imut x0 = cos(a0) * r; imut z0 = sin(a0) * r
+    imut x1 = cos(a1) * r; imut z1 = sin(a1) * r
+    // Side facet (CCW outward)
+    imut sb = len(verts)
+    verts.push([0.0, y1, 0.0])
+    verts.push([x1,  y0, z1])
+    verts.push([x0,  y0, z0])
+    idxs.push(sb); idxs.push(sb + 1); idxs.push(sb + 2)
+    // Bottom cap facet
+    imut cb = len(verts)
+    verts.push([0.0, y0, 0.0])
+    verts.push([x0,  y0, z0])
+    verts.push([x1,  y0, z1])
+    idxs.push(cb); idxs.push(cb + 1); idxs.push(cb + 2)
+  }
+  return Mesh(verts, idxs)
+}
+
+fn build_forest_assets() {
+  // Striped grass meadow texture for the rolling world cylinder
+  imut TW = 96
+  imut TH = 96
+  mut grass_tex = image(TW, TH)
+  for py in 0..TH {
+    for px in 0..TW {
+      imut path_band = abs((px / (TW - 1.0)) - 0.5)
+      imut stripe = ((int(py / 6) + int(px / 8)) % 2 == 0) and 1.0 or 0.0
+      mut r = 116 + int(stripe * 10)
+      mut g = 178 + int(stripe * 12)
+      mut b = 104 + int(stripe * 8)
+      if path_band < 0.14 {
+        // Warm sandy forest trail down the middle under the rabbit's paws
+        r = 198 + int(stripe * 10)
+        g = 176 + int(stripe * 8)
+        b = 132 + int(stripe * 6)
+      }
+      grass_tex.set_pixel(px, py, rgb(r, g, b))
+    }
+  }
+
+  // Rolling cylinder oriented horizontally along X (radius 9.5, top tangent at y = 0.0)
+  imut drum = cylinder(9.5, 16.0, 48).transform(rotate_z(PI * 0.5))
+  imut trunk = cylinder(0.14, 0.75, 8)
+  imut foliage = make_pine_cone(0.68, 1.35, 7)
+  imut stone = sphere(0.16, 7, 5)
+  return {
+    drum: drum,
+    grass_tex: grass_tex,
+    trunk: trunk,
+    foliage: foliage,
+    stone: stone
+  }
+}
+
+fn draw_sky_backdrop(target, w, h) {
+  // Warm pastel storybook sky gradient matching Yakudoo's CodePen palette (#e4e0ba -> #f7d9aa)
+  for y in 0..h {
+    imut t = y / (h - 1.0)
+    imut r = int(182 + t * 65)
+    imut g = int(214 + t * 18)
+    imut b = int(218 - t * 44)
+    target.line(0, y, w - 1, y, rgb(r, g, b))
+  }
+}
+
+fn render_scene(ren, target, cam, rab, env, cycle_t, world_angle, jump_phase, render_mode) {
+  imut w = target.width()
+  imut h = target.height()
+  draw_sky_backdrop(target, w, h)
+  ren.clear_depth(w, h)
+
+  // Golden storybook sunlight + cool sky fill + warm rim light
+  imut sun_dir = [0.58, 0.78, 0.44]
+  ren.set_ambient(0.36, 0.37, 0.40)
+  ren.set_light(sun_dir, 0.86, rgb(255, 248, 232))
+  ren.add_dir_light([-0.65, 0.35, -0.45], 0.28, rgb(185, 215, 255))
+
+  imut parts = pose_rabbit_parts(rab, cycle_t, jump_phase)
+  imut drum_xf = translate(0.0, -9.5, 0.0) * rotate_x(-world_angle)
+
+  // Low-poly pine trees & trail stones bolted around the rolling forest drum
+  mut tree_items = []
+  imut tree_lanes = [-3.2, 3.1, -4.6, 4.4, -2.5, 2.7, -3.9, 3.8]
+  for ti in 0..8 {
+    imut ang = ti * (PI * 0.25) - world_angle + 0.35
+    // Only draw trees on the upper visible hemisphere of the rolling drum
+    if cos(ang) > 0.55 {
+      imut lx = tree_lanes[ti]
+      imut base_xf = translate(0.0, -9.5, 0.0) *
+                     rotate_x(ang) *
+                     translate(lx, 9.5, 0.0)
+      tree_items.push({mesh: env.trunk, color: hex_rgb(0x7a5238),
+        xf: base_xf * translate(0.0, 0.35, 0.0)})
+      tree_items.push({mesh: env.foliage, color: hex_rgb(0x4d8c57),
+        xf: base_xf * translate(0.0, 1.15, 0.0)})
+      tree_items.push({mesh: env.foliage, color: hex_rgb(0x5da165),
+        xf: base_xf * translate(0.0, 1.80, 0.0) * scale(0.76, 0.82, 0.76)})
+    }
+  }
+
+  if render_mode == 2 {
+    ren.clear_shadows()
+    ren.draw_mesh(target, env.drum, cam, {transform: drum_xf, mode: "wireframe", color: rgb(80, 135, 85)})
+    for p in parts {
+      ren.draw_mesh(target, p.mesh, cam, {transform: p.xf, mode: "wireframe", color: p.color})
+    }
+    return
+  }
+
+  // 2x2 PCF Directional Soft Shadow Pass (rabbit & trees cast dynamic shadows!)
+  ren.begin_shadow_pass(sun_dir, [0.0, 0.8, 0.0], 4.8, 384, 0.007)
+  for p in parts {
+    if p.shadow {
+      ren.draw_shadow(p.mesh, p.xf)
+    }
+  }
+  for tr in tree_items {
+    ren.draw_shadow(tr.mesh, tr.xf)
+  }
+
+  imut shade = (render_mode == 1) and "phong" or "lit"
+  imut spec  = (render_mode == 1) and 0.28 or 0.06
+
+  // Draw rolling meadow cylinder receiving the running rabbit's soft shadow
+  ren.draw_mesh(target, env.drum, cam, {
+    transform: drum_xf,
+    mode: "phong",
+    texture: env.grass_tex,
+    bilinear: true,
+    specular: 0.05,
+    shininess: 16,
+    receive_shadows: true
+  })
+
+  // Draw passing forest trees
+  for tr in tree_items {
+    ren.draw_mesh(target, tr.mesh, cam, {
+      transform: tr.xf,
+      mode: shade,
+      color: tr.color,
+      specular: spec,
+      shininess: 24,
+      receive_shadows: true
+    })
+  }
+
+  // Draw all 28 articulated meshes of Yakudoo's 3D Rabbit figure
+  for p in parts {
+    ren.draw_mesh(target, p.mesh, cam, {
+      transform: p.xf,
+      mode: shade,
+      color: p.color,
+      specular: spec,
+      shininess: 32,
+      receive_shadows: p.shadow
+    })
+  }
+}
+
+// ============================================================================
+// 5. Headless PNG Export / Frame Test OR Interactive Animated Window
+// ============================================================================
+imut RABBIT = build_rabbit_assets()
+imut FOREST = build_forest_assets()
+
+if len(save_path) > 0 {
+  imut W = 720
+  imut H = 520
+  mut out_img = image(W, H)
+  mut ren = Renderer(W, H)
+  mut cam = Camera({fov: 0.58, near: 0.1, far: 45.0})
+  // Classic 3/4 side-front hero angle showing full floppy ear tips, whiskers, spots & mid-stride paws!
+  cam.orbit(0.86, 0.17, 7.6, [0.0, 1.45, 0.12])
+  render_scene(ren, out_img, cam, RABBIT, FOREST, 1.15, 0.42, 0.0, 1)
+  out_img.save_png(save_path)
+  print("Saved 3D Rabbit character preview ({W}x{H}) to {save_path}")
+  exit(0)
+}
+
+if test_frames > 0 {
+  mut img = image(320, 240)
+  mut ren = Renderer(320, 240)
+  mut cam = Camera({fov: 0.58, near: 0.1, far: 45.0})
+  cam.orbit(0.88, 0.18, 6.1, [0.0, 1.18, 0.18])
+  for f in 0..test_frames {
+    render_scene(ren, img, cam, RABBIT, FOREST, f * 0.25, f * 0.04, 0.0, 0)
+  }
+  print("Rendered {test_frames} headless rabbit3d frames cleanly.")
+  exit(0)
+}
+
+imut W = 540
+imut H = 390
+imut win = window(W, H, "Lube 3D - Yakudoo Animated Rabbit (Three.js Port)", 2)
+imut ren = Renderer(W, H)
+imut cam = Camera({fov: 0.58, near: 0.1, far: 45.0})
+
+mut cam_yaw = 0.88
+mut cam_pitch = 0.18
+mut run_speed = 9.0
+mut running_cycle = 0.8
+mut world_angle = 0.0
+mut jumping = false
+mut jump_phase = 0.0
+mut render_mode = 0
+imut mode_labels = ["Lambert + Shadows", "Phong Gloss + Shadows", "3D Wireframe"]
+
+while win.is_open() {
+  for e in win.events() {
+    if e.kind == "key_down" {
+      if e.key == "escape" { win.close() }
+      if e.key == "space" and !jumping {
+        jumping = true
+        jump_phase = 0.0
+      }
+      if e.key == "r" { render_mode = (render_mode + 1) % 3 }
+    }
+  }
+  if win.key_down("left") or win.key_down("a") { cam_yaw -= 0.04 }
+  if win.key_down("right") or win.key_down("d") { cam_yaw += 0.04 }
+  if win.key_down("up") or win.key_down("w") { cam_pitch = clamp(cam_pitch + 0.03, -0.10, 0.75) }
+  if win.key_down("down") or win.key_down("s") { cam_pitch = clamp(cam_pitch - 0.03, -0.10, 0.75) }
+  if win.key_down("e") or win.key_down("=") { run_speed = clamp(run_speed + 0.25, 2.0, 22.0) }
+  if win.key_down("q") or win.key_down("-") { run_speed = clamp(run_speed - 0.25, 2.0, 22.0) }
+
+  imut dt = 0.016
+  running_cycle = (running_cycle + dt * run_speed * 0.7) % (PI * 2.0)
+  world_angle = (world_angle + dt * run_speed * 0.09) % (PI * 2.0)
+  if jumping {
+    jump_phase += dt * 1.65
+    if jump_phase >= 1.0 {
+      jump_phase = 0.0
+      jumping = false
+    }
+  }
+
+  cam.orbit(cam_yaw, cam_pitch, 7.6, [0.0, 1.45, 0.12])
+  render_scene(ren, win, cam, RABBIT, FOREST, running_cycle, world_angle, jump_phase, render_mode)
+
+  win.text("Yakudoo 3D Rabbit (Three.js -> .lube)  |  Mode: {mode_labels[render_mode]}", 8, 8, rgb(45, 55, 55))
+  win.text("A/D: orbit  W/S: pitch  Space: jump  Q/E: speed  R: shader", 8, H - 16, rgb(245, 245, 235))
+  win.present()
+}

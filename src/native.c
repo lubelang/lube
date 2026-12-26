@@ -31,10 +31,14 @@
  */
 #include "lube.h"
 
+#include <fenv.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static const LubeNative *build_natives;
+static int build_nnatives;
 
 #ifndef LUBE_RUNTIME  /* (translating to C: not in a program built with --small; its runtime part is at the end) */
 #include <stdarg.h>
@@ -106,6 +110,7 @@ typedef struct {
     int loop;           /* a top-level loop (key @N: the program's statement N): its parameters are the
                            globals it uses (loaded and written back by its wrapper), Numbers by pointer */
     int hint[NATIVE_MAX_PARAMS];     /* a loop's global: Bool or Number when used as a value */
+    int hint_len[NATIVE_MAX_PARAMS]; /* a loop's global record list: initial literal length (1..16), or 0 */
     int written[NATIVE_MAX_PARAMS];  /* ...that it may change */
     int fixed[NATIVE_MAX_PARAMS];    /* ...declared with let */
     int method;         /* a method (key Class.name): parameter 0 is `this`, a record of exactly that class */
@@ -115,6 +120,10 @@ typedef struct {
     int no_alloc;       /* body uses no lists or NT_VAL */
     int jmp_bail;       /* no_alloc and no caller/callee allocates or has records/loops: bails via longjmp */
     int depth_bounded;  /* jmp_bail && ok_int: base case p0 <= B and all calls decrease p0 */
+    int is_leaf;        /* calls no other Lube fn or method: marked always_inline when called, takes constant left=1 */
+    int has_caller;     /* called by at least one other native Cand */
+    int calls_leaf;     /* calls at least one is_leaf fn: checks left <= 1 on entry so leaf gets constant left=1 */
+    int uses_div0;      /* body or callee deferred float division-by-zero to hardware FPSR/MXCSR sticky flags */
 } Cand;
 
 typedef struct {
@@ -129,6 +138,7 @@ typedef struct {
     int base;   /* >=0: index is base + ws; -1: index is ws (or fixed) */
     int fixed;  /* >=0: index is loop-invariant slot; -1: uses ws */
     int ltype;  /* kind==1: NT_LNUM..NT_TLBOOL */
+    int use_hp; /* 1: use restrict Hp_<slot> pointer (innermost loops only) */
 } HoistCheck;
 
 typedef struct {
@@ -147,6 +157,7 @@ typedef struct {
     int nscands;
     ObjMap *declared;   /* every global the program's files declare: key -> how many times */
     ObjMap *vars;       /* the globals that are variables (let and var, not fns): key -> Bool or Number (+ 16: let) */
+    ObjMap *consts;     /* top-level immutable numeric constants declared before any runnable statement */
     ClassInfo *classes; /* the program's classes */
     int nclasses;
     Cand *cur;          /* the fn being translated */
@@ -174,8 +185,14 @@ typedef struct {
     int widened;        /* a slot's type changed in this pass: translate again */
     int failed;
     int has_alloc;      /* this pass used a list or NT_VAL */
+    int uses_nlist;     /* this pass used Lnt/Lbt/Ln/Lb */
+    int uses_bs;        /* this pass used Bs[LUBE_REC_MAX] local record copies */
+    int uses_div0;      /* this pass deferred float y == 0 check into div0_fn */
     int omit_left;      /* translating ni_k_fast without int left */
     int u32_slot;       /* loop counter slot currently narrowed to uint32_t (-1: none) */
+    int u32_for_slot;   /* N_FOR range slot known to fit in uint32_t (-1: none) */
+    int u32_defer_ovf;  /* inside non-negative u32 loop: check accumulator LUBE_OUT once after loop */
+    int u32_defer_div0; /* inside hoisted loop: accumulate div0_fn |= (y == 0) without breaking SIMD */
     HoistCheck hoist[NATIVE_MAX_HOIST];
     int nhoist;         /* hoisted bounds checks active in the current counted loop */
     int line;           /* of the code being translated (failed: where it stopped) */
@@ -275,22 +292,20 @@ static int nonneg(Gen *g, const char *e) {
 
 /* Is whole-number C expression e known to fit in uint32_t (0..UINT32_MAX)? */
 static int is_u32_expr(Gen *g, const char *e) {
-    if (e[0] == 'u' && e[1] >= '0' && e[1] <= '9') {
+    if ((e[0] == 'u' || e[0] == 'i') && e[1] >= '0' && e[1] <= '9') {
         char *end;
         long k = strtol(e + 1, &end, 10);
-        return !*end && k == g->u32_slot;
+        return !*end && (int)k == (e[0] == 'u' ? g->u32_slot : g->u32_for_slot);
     }
     if (e[0] == 't' && e[1] >= '0' && e[1] <= '9') {
         char *end;
         long k = strtol(e + 1, &end, 10);
         return !*end && k < g->tmp && g->tnn[k] == 2;
     }
-    if (e[0] == '(' && e[1] >= '0' && e[1] <= '9') {
-        char *end;
-        unsigned long long v = strtoull(e + 1, &end, 10);
-        return !strcmp(end, "LL)") && v <= UINT32_MAX;
-    }
-    return 0;
+    if (e[0] != '(' || e[1] < '0' || e[1] > '9') return 0;
+    char *end;
+    unsigned long long v = strtoull(e + 1, &end, 10);
+    return !strcmp(end, "LL)") && v <= UINT32_MAX;
 }
 
 static void mark_neg(Gen *g, int slot) {
@@ -397,6 +412,7 @@ static int row_place(Gen *g, Node *n, char *place) {
  * declaration a type: it holds this record kind only.) */
 static void record_copy(Gen *g, int s, int sh, const char *from) {
     int d = g->live[s];
+    g->uses_bs = 1;
     g->dtypes[d] = NT_REC;
     g->dshape[d] = sh;
     sb_printf(g->out, "memcpy(Bs%d, %s, sizeof(%s) * %d);\nBp%d = Bs%d;\n", s, from,
@@ -451,8 +467,13 @@ static void store(Gen *g, int slot, int t, const char *v) {
 
 
 static void number_literal(char *res, double x) {  /* (in parentheses: -x of -2.5 is not --2.5) */
+    if (isnan(x)) { strcpy(res, "(NAN)"); return; }  /* LCOV_EXCL_LINE: defensive; tokens are never NaN */
+    if (!isfinite(x)) {
+        strcpy(res, x < 0 ? "(-HUGE_VAL)" : "(HUGE_VAL)");
+        return;
+    }
     cfmt(res, 64, "(%.17g", x);
-    if (!strpbrk(res, ".en")) strcat(res, ".0");  /* a double, never an int (1/2 is not 0) */
+    if (!strpbrk(res, ".eE")) strcat(res, ".0");  /* a double, never an int (1/2 is not 0) */
     strcat(res, ")");
 }
 
@@ -461,7 +482,7 @@ static int new_vt(Gen *g) { return g->nvt++; }
 
 /* Done with value e: released, when it is this fn's own. */
 static void done_with(Gen *g, const char *e) {
-    if (!strncmp(e, "vt", 2)) sb_printf(g->out, "release(%s);\n%s = NIL_VAL;\n", e, e);
+    if (!strncmp(e, "vt", 2)) sb_printf(g->out, "if (IS_OBJ(%s)) release(%s);\n%s = NIL_VAL;\n", e, e, e);
 }
 
 /* Value e (of type *t, NT_VAL) as a Number or a Bool (want), or the VM
@@ -496,35 +517,45 @@ static int gen_binop(Gen *g, TokenType op, int ta, const char *a, int tb, const 
     } else if (ta == NT_INT && tb == NT_INT && c >= 0) {
         sb_printf(g->out, "int t%d = %s %s %s;\n", t, a, cmp[c], b);
     } else if (ta == NT_INT && tb == NT_INT && (op == T_PLUS || op == T_MINUS)) {  /* exact while within 2^53 */
-        if (g->fast) sb_printf(g->out, "int64_t t%d = (int64_t)((uint64_t)%s %c (uint64_t)%s);\n", t, a, op == T_PLUS ? '+' : '-', b);
-        else sb_printf(g->out, "int64_t t%d = %s %c %s;\nif (LUBE_OUT(t%d)) %s\n", t, a, op == T_PLUS ? '+' : '-', b, t, bail(g));
+        if (g->fast || (op == T_MINUS && nonneg(g, a) && nonneg(g, b)))
+            sb_printf(g->out, "int64_t t%d = (int64_t)((uint64_t)%s %c (uint64_t)%s);\n", t, a, op == T_PLUS ? '+' : '-', b);
+        else sb_printf(g->out, "int64_t t%d = (int64_t)%s %c (int64_t)%s;\nif (LUBE_OUT(t%d)) %s\n", t, a, op == T_PLUS ? '+' : '-', b, t, bail(g));
         g->tnn[t] = op == T_PLUS && nonneg(g, a) && nonneg(g, b);
         cfmt(res, 64, "t%d", t);
         return NT_INT;
     } else if (ta == NT_INT && tb == NT_INT && op == T_STAR && g->fast) {  /* (wrapping; still never -0) */
         sb_printf(g->out, "int64_t t%d = (int64_t)((uint64_t)%s * (uint64_t)%s);\n", t, a, b);
         if (!nonneg(g, a) || !nonneg(g, b))
-            sb_printf(g->out, "if (t%d == 0 && (%s < 0 || %s < 0)) %s\n", t, a, b, bail(g));
+            sb_printf(g->out, "if (LUBE_UNLIKELY(t%d == 0 && ((int64_t)%s < 0 || (int64_t)%s < 0))) %s\n", t, a, b, bail(g));
         g->tnn[t] = nonneg(g, a) && nonneg(g, b);
         cfmt(res, 64, "t%d", t);
         return NT_INT;
-    } else if (ta == NT_INT && tb == NT_INT && op == T_STAR) {  /* (as a double: exact when it fits; never -0) */
-        sb_printf(g->out, "double m%d = (double)%s * (double)%s;\n", t, a, b);
-        sb_printf(g->out, "if (m%d > LUBE_BIGD || m%d < -LUBE_BIGD || (m%d == 0 && (%s < 0 || %s < 0))) %s\n", t, t,
-                  t, a, b, bail(g));
-        sb_printf(g->out, "int64_t t%d = (int64_t)m%d;\n", t, t);
+    } else if (ta == NT_INT && tb == NT_INT && op == T_STAR) {  /* (checked 64-bit integer multiply within 2^53; never -0) */
+        sb_printf(g->out, "int64_t t%d;\nif (LUBE_UNLIKELY(lube_imul_ovf((int64_t)%s, (int64_t)%s, &t%d)", t, a, b, t);
+        if (!nonneg(g, a) || !nonneg(g, b))
+            sb_printf(g->out, " || (t%d == 0 && ((int64_t)%s < 0 || (int64_t)%s < 0))", t, a, b);
+        sb_printf(g->out, ")) %s\n", bail(g));
         g->tnn[t] = nonneg(g, a) && nonneg(g, b);
         cfmt(res, 64, "t%d", t);
         return NT_INT;
     } else if (ta == NT_INT && tb == NT_INT && op == T_PERCENT && nonneg(g, a) && nonneg(g, b)) {
-        if (!(b[0] == '(' && b[1] >= '1' && b[1] <= '9'))
-            sb_printf(g->out, "if (%s == 0) %s\n", b, bail(g));
-        if (is_u32_expr(g, a) && is_u32_expr(g, b)) {
-            sb_printf(g->out, "int64_t t%d = (int64_t)((uint32_t)%s %% (uint32_t)%s);\n", t, a, b);
-            g->tnn[t] = 2;
+        if (b[0] == '(' && b[1] >= '1' && b[1] <= '9') {
+            if (is_u32_expr(g, a) && is_u32_expr(g, b)) {
+                sb_printf(g->out, "int64_t t%d = (int64_t)((uint32_t)%s %% (uint32_t)%s);\n", t, a, b);
+                g->tnn[t] = 2;
+            } else {
+                sb_printf(g->out, "int64_t t%d = (int64_t)((uint64_t)%s %% (uint64_t)%s);\n", t, a, b);
+                g->tnn[t] = is_u32_expr(g, b) ? 2 : 1;
+            }
         } else {
-            sb_printf(g->out, "int64_t t%d = (int64_t)((uint64_t)%s %% (uint64_t)%s);\n", t, a, b);  /* (unsigned: faster, never -0) */
-            g->tnn[t] = is_u32_expr(g, b) ? 2 : 1;
+            sb_printf(g->out, "uint64_t dv%d = (uint64_t)%s;\nif (dv%d == 0) %s\n", t, b, t, bail(g));
+            if (is_u32_expr(g, a) && is_u32_expr(g, b)) {
+                sb_printf(g->out, "int64_t t%d = (int64_t)((uint32_t)%s %% (uint32_t)dv%d);\n", t, a, t);
+                g->tnn[t] = 2;
+            } else {
+                sb_printf(g->out, "int64_t t%d = (int64_t)((uint64_t)%s %% dv%d);\n", t, a, t);
+                g->tnn[t] = is_u32_expr(g, b) ? 2 : 1;
+            }
         }
         cfmt(res, 64, "t%d", t);
         return NT_INT;
@@ -541,7 +572,7 @@ static int gen_binop(Gen *g, TokenType op, int ta, const char *a, int tb, const 
                 sb_printf(g->out, "int64_t t%d = (int64_t)((uint64_t)%s << (unsigned)%s);\n", t, a, b);
             else
                 sb_printf(g->out, "uint64_t u%da = (uint64_t)%s;\nunsigned u%ds = (unsigned)%s;\n"
-                                  "int64_t t%d = (int64_t)(%s < 0 && u%ds ? ((u%da >> u%ds) | (~0ULL << (64u - u%ds))) : (u%da >> u%ds));\n",
+                                  "int64_t t%d = (int64_t)((int64_t)%s < 0 && u%ds ? ((u%da >> u%ds) | (~0ULL << (64u - u%ds))) : (u%da >> u%ds));\n",
                           t, a, t, b, t, a, t, t, t, t, t, t);
             if (!g->fast) sb_printf(g->out, "if (LUBE_OUT(t%d)) %s\n", t, bail(g));
             g->tnn[t] = op == T_SHR && nonneg(g, a);
@@ -549,10 +580,19 @@ static int gen_binop(Gen *g, TokenType op, int ta, const char *a, int tb, const 
         cfmt(res, 64, "t%d", t);
         return NT_INT;
     } else if (ta == NT_INT && tb == NT_INT && op == T_PERCENT) {  /* Lube's %: the sign of b; never -0 */
-        sb_printf(g->out, g->fast ? "if (%s == 0) %s\nint64_t t%d = %s == -1 ? 0 : %s %% %s;\n"  /* (wrapped: INT64_MIN % -1) */
-                                  : "if (%s == 0) %s\nint64_t t%d = %s%s %% %s;\n", b, bail(g), t, g->fast ? b : "", a, b);
-        sb_printf(g->out, "if (t%d != 0 && (t%d < 0) != (%s < 0)) t%d += %s;\nelse if (t%d == 0 && %s < 0) %s\n", t, t,
-                  b, t, b, t, a, bail(g));
+        if (b[0] == '(' && b[1] >= '1' && b[1] <= '9') {
+            sb_printf(g->out, "int64_t t%d;\nif (LUBE_LIKELY((int64_t)%s >= 0)) t%d = (int64_t)((uint64_t)%s %% (uint64_t)%s);\n"
+                              "else {\nt%d = (int64_t)%s %% (int64_t)%s;\nif (t%d != 0) t%d += (int64_t)%s;\nelse %s\n}\n",
+                      t, a, t, a, b, t, a, b, t, t, b, bail(g));
+        } else {
+            sb_printf(g->out, "int64_t dv%d = (int64_t)%s;\nif (dv%d == 0) %s\n", t, b, t, bail(g));
+            if (g->fast)
+                sb_printf(g->out, "int64_t t%d = dv%d == -1 ? 0 : (int64_t)%s %% dv%d;\n", t, t, a, t);
+            else
+                sb_printf(g->out, "int64_t t%d = (int64_t)%s %% dv%d;\n", t, a, t);
+            sb_printf(g->out, "if (t%d != 0 && (t%d < 0) != (dv%d < 0)) t%d += dv%d;\nelse if (t%d == 0 && (int64_t)%s < 0) %s\n",
+                      t, t, t, t, t, t, a, bail(g));
+        }
         cfmt(res, 64, "t%d", t);
         return NT_INT;
     } else {  /* doubles, as the VM computes */
@@ -566,8 +606,13 @@ static int gen_binop(Gen *g, TokenType op, int ta, const char *a, int tb, const 
             cfmt(res, 64, "t%d", t);
             return NT_NUM;
         } else if (op == T_SLASH || op == T_PERCENT) {  /* (by zero: the VM raises the error) */
-            sb_printf(g->out, "if (LUBE_UNLIKELY(%s == 0)) %s\ndouble t%d = ", y, bail(g), t);
-            sb_printf(g->out, op == T_SLASH ? "%s / %s;\n" : "lube_nmod(%s, %s);\n", x, y);
+            if (op == T_SLASH && g->u32_defer_div0) {
+                g->uses_div0 = 1;
+                sb_printf(g->out, "double t%d = %s / %s;\n", t, x, y);
+            } else {
+                sb_printf(g->out, "if (LUBE_UNLIKELY(%s == 0)) %s\ndouble t%d = ", y, bail(g), t);
+                sb_printf(g->out, op == T_SLASH ? "%s / %s;\n" : "lube_nmod(%s, %s);\n", x, y);
+            }
             cfmt(res, 64, "t%d", t);
             return NT_NUM;
         } else if (op == T_POW) {
@@ -624,6 +669,7 @@ static int gen_index(Gen *g, int s, int lt, Node *index, int *hoisted_out) {
  * scratch list (Lnt or Lbt), emptied first; expect: the type it must be
  * (0: either). Returns its type, or 0. */
 static int gen_items(Gen *g, Node *n, int expect) {
+    g->uses_nlist = 1;
     NodeList *items = n->kind == N_LIST ? &n->as.items : n->kind == N_TYPED_LIST ? &n->as.tlist.items : NULL;
     int typed = n->kind == N_TYPED_LIST;
     int lt = !items ? -1 : !typed ? 0 : n->as.tlist.elem == TT_NUMBER ? NT_TLNUM : n->as.tlist.elem == TT_BOOL ? NT_TLBOOL : -1;
@@ -648,7 +694,7 @@ static int gen_items(Gen *g, Node *n, int expect) {
 /* A list made into list slot s, its old items let go: a literal, or a
  * literal repeated ([x] * n, n * [x]). Returns its type, or 0. */
 static int gen_list_into(Gen *g, int s, Node *n) {
-    g->has_alloc = 1;
+    g->has_alloc = g->uses_nlist = 1;
     Node *lit = n, *count = NULL;
     if (n->kind == N_BINARY && n->as.binary.op == T_STAR) {
         int left = n->as.binary.left->kind == N_LIST || n->as.binary.left->kind == N_TYPED_LIST;
@@ -677,7 +723,7 @@ static int gen_list_into(Gen *g, int s, Node *n) {
 
 /* xs.push(v) or push(&xs, v), xs a list of the fn's own. */
 static void gen_push(Gen *g, Node *list, Node *value) {
-    g->has_alloc = 1;
+    g->has_alloc = g->uses_nlist = 1;
     char v[64], d[64];
     int lt = list_slot(g, list), t = lt ? gen_expr(g, value, v) : 0;
     unbox(g, &t, v, LIST_NUM(lt) ? NT_NUM : NT_BOOL);
@@ -776,7 +822,8 @@ static int gen_call(Gen *g, Node *n, char *res, int need) {
     }
     if (is_builtin(g, callee, "push") && args->count == 2 && args->items[0]->kind == N_REF && !need) {
         gen_push(g, args->items[0]->as.expr, args->items[1]);
-        return g->failed ? 0 : NT_NUM;
+        res[0] = '\0';
+        return g->failed ? 0 : NT_NONE;
     }
     VarRef *v = &callee->as.var;
     Cand *c = v->kind == VAR_SELF ? g->cur : v->kind == VAR_GLOBAL ? cand_for(g, v->name) : NULL;
@@ -829,7 +876,10 @@ static int gen_invoke(Gen *g, Cand *c, const char *fn, Node **argv, int argc, in
             return NT_INT;
         }
         if (ta[0] == NT_INT && !strcmp(fn, "fabs")) {
-            sb_printf(g->out, "int64_t t%d = %s < 0 ? -%s : %s;\n", t, a[0], a[0], a[0]);
+            sb_printf(g->out, "int64_t t%d = (int64_t)%s < 0 ? (int64_t)(0ULL - (uint64_t)%s) : (int64_t)%s;\n",
+                      t, a[0], a[0], a[0]);
+            if (g->fast) sb_printf(g->out, "if (LUBE_UNLIKELY(t%d < 0)) %s\n", t, bail(g));
+            g->tnn[t] = 1;
             cfmt(res, 64, "t%d", t);
             return NT_INT;
         }
@@ -841,17 +891,22 @@ static int gen_invoke(Gen *g, Cand *c, const char *fn, Node **argv, int argc, in
     }
     if (argc != c->d->nparams || (need && c->ret == NT_NONE)) return fail(g);
     int k = (int)(c - g->cands);
+    const char *left_arg = c->is_leaf ? "1" : "left - 1";
     if (whole && c->ok_int) {  /* its whole-number version */
         if (c->jmp_bail) {
             int fast_self = g->omit_left && c == g->cur;
             if (c->ret == NT_NONE) sb_printf(g->out, "ni_%d%s(", k, fast_self ? "_fast" : "");
             else sb_printf(g->out, "int64_t t%d = ni_%d%s(", t, k, fast_self ? "_fast" : "");
             for (int i = 0; i < argc; i++) sb_printf(g->out, "%s%s", a[i], i + 1 < argc || !fast_self ? ", " : "");
-            sb_puts(g->out, fast_self ? ");\n" : "left - 1);\n");
+            if (fast_self) sb_puts(g->out, ");\n");
+            else sb_printf(g->out, "%s);\n", left_arg);
+            if (c->ret == NT_NONE) { res[0] = '\0'; return NT_NONE; }
         } else {
             sb_printf(g->out, "int64_t t%d = ni_%d(", t, k);
             for (int i = 0; i < argc; i++) sb_printf(g->out, "%s, ", a[i]);
-            sb_printf(g->out, "left - 1);\nif (t%d == LUBE_FAIL) %s\n", t, bail(g));
+            sb_printf(g->out, "%s);\nif (t%d == LUBE_FAIL) %s\n", left_arg, t, bail(g));
+            for (int i = 0; i < argc; i++)
+                if (ta[i] == NT_VAL) done_with(g, a[i]);
         }
         cfmt(res, 64, c->ret == NT_BOOL ? "((int)t%d)" : "t%d", t);
         return c->ret == NT_BOOL ? NT_BOOL : NT_INT;
@@ -866,7 +921,8 @@ static int gen_invoke(Gen *g, Cand *c, const char *fn, Node **argv, int argc, in
             as_double(ta[i], a[i], x[0]);
             sb_printf(g->out, "%s, ", x[0]);
         }
-        sb_puts(g->out, "left - 1);\n");
+        sb_printf(g->out, "%s);\n", left_arg);
+        if (c->ret == NT_NONE) { res[0] = '\0'; return NT_NONE; }
         cfmt(res, 64, c->ret == NT_BOOL ? "(t%d != 0)" : "t%d", t);
         return c->ret == NT_BOOL ? NT_BOOL : NT_NUM;
     }
@@ -880,8 +936,9 @@ static int gen_invoke(Gen *g, Cand *c, const char *fn, Node **argv, int argc, in
         as_double(ta[i], a[i], x[0]);
         sb_printf(g->out, "%s, ", x[0]);
     }
-    if (vt >= 0) sb_printf(g->out, "&vt%d, left - 1)) %s\n", vt, bail(g));
-    else sb_printf(g->out, "&t%d, left - 1)) %s\n", t, bail(g));
+    if (vt >= 0) sb_printf(g->out, "&vt%d, %s, %s)) %s\n", vt,
+                           g->cur->ret == NT_VAL && !g->mode ? "mp" : "lube_pool_current()", left_arg, bail(g));
+    else sb_printf(g->out, "&t%d, %s)) %s\n", t, left_arg, bail(g));
     for (int i = 0; i < argc; i++)
         if (ta[i] == NT_VAL) done_with(g, a[i]);  /* (values it made for the call) */
     if (vt >= 0) {
@@ -955,24 +1012,28 @@ static int bool_expr(Gen *g, Node *n, char *res) {
     return t;
 }
 
+static int emit_num_lit(double x, char *res) {
+    if (x >= -9007199254740992.0 && x <= 9007199254740992.0 && x == (double)(int64_t)x && !(x == 0 && signbit(x))) {
+        cfmt(res, 64, "(%lldLL)", (long long)x);  /* a whole number */
+        return NT_INT;
+    }
+    number_literal(res, x);
+    return NT_NUM;
+}
+
 static int gen_expr(Gen *g, Node *n, char *res) {
     char a[64], b[64];
     if (!g->failed) g->line = n->line;
     switch (n->kind) {
     case N_LITERAL:
-        if (IS_NUM(n->as.literal)) {
-            double x = n->as.literal.as.number;
-            if (x >= -9007199254740992.0 && x <= 9007199254740992.0 && x == (double)(int64_t)x && !(x == 0 && signbit(x))) {
-                cfmt(res, 64, "(%lldLL)", (long long)x);  /* a whole number */
-                return NT_INT;
-            }
-            number_literal(res, x);
-            return NT_NUM;
-        }
+        if (IS_NUM(n->as.literal)) return emit_num_lit(n->as.literal.as.number, res);
         if (!IS_BOOL(n->as.literal)) return fail(g);
         strcpy(res, n->as.literal.as.boolean ? "1" : "0");
         return NT_BOOL;
     case N_VAR: {
+        Value cv;
+        if (n->as.var.kind == VAR_GLOBAL && g->consts && map_get(g->consts, OBJ_VAL(n->as.var.name), &cv))
+            return emit_num_lit(cv.as.number, res);
         int t = n->as.var.kind == VAR_LOCAL ? type_of(g, n->as.var.index) : 0;
         if (t == NT_VAL) {  /* a parameter's value, or a variable's (borrowed) */
             cfmt(res, 64, "%c%d", n->as.var.index < g->cur->d->nparams ? 'p' : 'V', n->as.var.index);
@@ -999,7 +1060,7 @@ static int gen_expr(Gen *g, Node *n, char *res) {
             if (t != NT_BOOL) return fail(g);
             sb_printf(g->out, "int t%d = !%s;\n", k, a);
         } else if (t == NT_INT && g->mode == 1) {  /* (-0 is a double's: the double version computes it) */
-            sb_printf(g->out, "if (%s == 0) %s\nint64_t t%d = -%s;\n", a, bail(g), k, a);
+            sb_printf(g->out, "if (%s == 0) %s\nint64_t t%d = (int64_t)(0ULL - (uint64_t)%s);\n", a, bail(g), k, a);
         } else if (NUMERIC(t)) {
             as_double(t, a, b);
             sb_printf(g->out, "double t%d = -%s;\n", k, b);
@@ -1021,8 +1082,9 @@ static int gen_expr(Gen *g, Node *n, char *res) {
     case N_LIST: {  /* [a, b]: a new value (its items given to it) */
         g->has_alloc = 1;
         NodeList *items = &n->as.items;
-        char it[64], bx[64];
+        char it[64], bx[64], pair_e[2][96];
         int k = new_vt(g), owned[64], nowned = 0;
+        const char *mpe = g->cur->ret == NT_VAL && !g->mode ? "mp" : "lube_pool_current()";
         StrBuf all;
         sb_init(&all);
         sb_putc(&all, ' ');
@@ -1033,13 +1095,16 @@ static int gen_expr(Gen *g, Node *n, char *res) {
                 break;
             }
             if (t == NT_VAL && !strncmp(it, "vt", 2)) owned[nowned++] = atoi(it + 2);
-            if (t == NT_VAL && strncmp(it, "vt", 2)) sb_printf(&all, "retain(%s), ", bx);  /* (borrowed: one more owner) */
-            else sb_printf(&all, "%s, ", bx);
+            int borrow = t == NT_VAL && strncmp(it, "vt", 2);
+            if (i < 2) cfmt(pair_e[i], sizeof pair_e[i], borrow ? "retain(%s)" : "%s", bx);
+            sb_printf(&all, borrow ? "retain(%s), " : "%s, ", bx);  /* (borrowed: one more owner) */
         }
-        if (!g->failed && items->count)
-            sb_printf(g->out, "{\nValue it%d[] = {%s};\nvt%d = lube_nv_list(%d, it%d);\n}\n", k, all.data, k, items->count, k);
+        if (!g->failed && items->count == 0)
+            sb_printf(g->out, "vt%d = lube_nv_empty(%s);\n", k, mpe);
+        else if (!g->failed && items->count == 2)
+            sb_printf(g->out, "vt%d = lube_nv_list2(%s, %s, %s);\n", k, mpe, pair_e[0], pair_e[1]);
         else if (!g->failed)
-            sb_printf(g->out, "vt%d = lube_nv_list(0, 0);\n", k);
+            sb_printf(g->out, "{\nValue it%d[] = {%s};\nvt%d = lube_nv_list(%d, it%d);\n}\n", k, all.data, k, items->count, k);
         for (int i = 0; i < nowned; i++) sb_printf(g->out, "vt%d = NIL_VAL;\n", owned[i]);  /* (the list's now) */
         sb_free(&all);
         if (g->failed) return 0;
@@ -1090,7 +1155,7 @@ static int gen_expr(Gen *g, Node *n, char *res) {
         k--;
         int t = new_tmp(g), hp = 0;
         for (int h = 0; h < g->nhoist; h++)
-            if (g->hoist[h].kind == 1 && g->hoist[h].slot == s) hp = 1;
+            if (g->hoist[h].kind == 1 && g->hoist[h].use_hp && g->hoist[h].slot == s) hp = 1;
         if (hp)
             sb_printf(g->out, "%s t%d = Hp_%d[k%d];\n", LIST_NUM(lt) ? "double" : "int", t, s, k);
         else
@@ -1120,7 +1185,7 @@ static void gen_item_assign(Gen *g, Node *n) {
     }
     int hp = 0;
     for (int h = 0; h < g->nhoist; h++)
-        if (g->hoist[h].kind == 1 && g->hoist[h].slot == s) hp = 1;
+        if (g->hoist[h].kind == 1 && g->hoist[h].use_hp && g->hoist[h].slot == s) hp = 1;
     if (op != T_ASSIGN) {  /* (Numbers) */
         TokenType bin = op == T_PLUS_EQ ? T_PLUS : op == T_MINUS_EQ ? T_MINUS : op == T_STAR_EQ ? T_STAR
                       : op == T_SLASH_EQ ? T_SLASH : T_PERCENT;
@@ -1213,8 +1278,10 @@ static void gen_assign(Gen *g, Node *n) {
     }
     if (g->acc[slot] && st == NT_INT && t == NT_INT && (op == T_PLUS_EQ || op == T_MINUS_EQ)) {  /* (see loop_accs) */
         if (op == T_MINUS_EQ || !nonneg(g, v)) mark_neg(g, slot);
-        sb_printf(g->out, "i%d = (int64_t)((uint64_t)i%d %c (uint64_t)%s);\novf%d |= LUBE_OUT(i%d);\n", slot, slot,
-                  op == T_PLUS_EQ ? '+' : '-', v, g->acc[slot] - 1, slot);
+        sb_printf(g->out, "i%d = (int64_t)((uint64_t)i%d %c (uint64_t)%s);\n", slot, slot,
+                  op == T_PLUS_EQ ? '+' : '-', v);
+        if (!(g->u32_defer_ovf == g->acc[slot] && op == T_PLUS_EQ && is_u32_expr(g, v)))
+            sb_printf(g->out, "ovf%d |= LUBE_OUT(i%d);\n", g->acc[slot] - 1, slot);
         return;
     }
     TokenType bin = op == T_PLUS_EQ ? T_PLUS : op == T_MINUS_EQ ? T_MINUS : op == T_STAR_EQ ? T_STAR
@@ -1253,13 +1320,18 @@ static int writes_to(Node *n, int s) {
     case N_LIST: return writes_list(&n->as.items, s);
     case N_TYPED_LIST: return writes_list(&n->as.tlist.items, s);
     case N_EXPR: case N_RETURN: return writes_to(n->as.expr, s);
-    case N_LET: return !n->as.let.is_fn && writes_to(n->as.let.value, s);
+    case N_LET:
+        return (n->as.let.var.kind == VAR_LOCAL && n->as.let.var.index == s) ||
+               (!n->as.let.is_fn && writes_to(n->as.let.value, s));
     case N_BLOCK: return writes_list(&n->as.block.stmts, s);
     case N_UNSAFE: return writes_to(n->as.unsafe_b.body, s);
     case N_IF:
         return writes_to(n->as.if_s.cond, s) || writes_to(n->as.if_s.then_branch, s) || writes_to(n->as.if_s.else_branch, s);
     case N_WHILE: return writes_to(n->as.while_s.cond, s) || writes_to(n->as.while_s.body, s);
-    case N_FOR: return writes_to(n->as.for_s.iter, s) || writes_to(n->as.for_s.body, s);
+    case N_FOR:
+        return (n->as.for_s.first.kind == VAR_LOCAL && n->as.for_s.first.index == s) ||
+               (n->as.for_s.two && n->as.for_s.second.kind == VAR_LOCAL && n->as.for_s.second.index == s) ||
+               writes_to(n->as.for_s.iter, s) || writes_to(n->as.for_s.body, s);
     default: return 1;
     }
 }
@@ -1313,8 +1385,11 @@ static int acc_uses(Node *n, int s) {
     case N_REF: case N_EXPR: case N_RETURN: return acc_uses(n->as.expr, s);
     case N_LIST: return acc_list(&n->as.items, s);
     case N_TYPED_LIST: return acc_list(&n->as.tlist.items, s);
-    case N_LET: return n->as.let.is_fn ? -1 : acc_uses(n->as.let.value, s);
+    case N_LET:
+        if (n->as.let.var.kind == VAR_LOCAL && n->as.let.var.index == s) return -1;
+        return n->as.let.is_fn ? -1 : acc_uses(n->as.let.value, s);
     case N_BLOCK: return acc_list(&n->as.block.stmts, s);
+    case N_UNSAFE: return acc_uses(n->as.unsafe_b.body, s);
     case N_IF:
         a = acc_uses(n->as.if_s.cond, s);
         b = acc_uses(n->as.if_s.then_branch, s);
@@ -1327,6 +1402,9 @@ static int acc_uses(Node *n, int s) {
         b = acc_uses(n->as.while_s.body, s);
         break;
     case N_FOR:
+        if ((n->as.for_s.first.kind == VAR_LOCAL && n->as.for_s.first.index == s) ||
+            (n->as.for_s.two && n->as.for_s.second.kind == VAR_LOCAL && n->as.for_s.second.index == s))
+            return -1;  /* LCOV_EXCL_LINE: gen_scoped_block cleared out-of-scope slots */
         a = acc_uses(n->as.for_s.iter, s);
         b = acc_uses(n->as.for_s.body, s);
         break;
@@ -1392,13 +1470,17 @@ static int is_inc1_stmt(Node *stmt, int s) {
            is_local_slot(v->as.binary.left, s) && int_lit(v->as.binary.right, 1, 1) > 0;
 }
 
-/* Pure math builtins (sqrt, abs, ...) have no side effects and cannot resize lists or mutate locals. */
-static int has_call_or_loop_u32(Gen *g, Node *n, int forbid_ret) {
+/* Pure math builtins (sqrt, abs, ...) have no side effects and cannot resize lists or mutate locals.
+ * flags: bit 0 = forbid N_RETURN; bit 1 = allow nested N_WHILE. */
+static int has_call_or_loop_u32(Gen *g, Node *n, int flags) {
     if (!n) return 0;
     switch (n->kind) {
     case N_LITERAL: case N_VAR: return 0;
-    case N_BREAK: case N_CONTINUE: case N_METHOD: case N_WHILE: case N_FOR: return 1;
-    case N_RETURN: return forbid_ret || has_call_or_loop_u32(g, n->as.expr, forbid_ret);
+    case N_WHILE:
+        return (flags & 2) ? (has_call_or_loop_u32(g, n->as.while_s.cond, flags) ||
+                              has_call_or_loop_u32(g, n->as.while_s.body, flags)) : 1;
+    case N_BREAK: case N_CONTINUE: case N_METHOD: case N_FOR: return 1;
+    case N_RETURN: return (flags & 1) || has_call_or_loop_u32(g, n->as.expr, flags);
     case N_CALL: {
         Node *callee = n->as.call.callee;
         NodeList *args = &n->as.call.args;
@@ -1406,25 +1488,27 @@ static int has_call_or_loop_u32(Gen *g, Node *n, int forbid_ret) {
             map_get(g->declared, OBJ_VAL(callee->as.var.name), NULL) || !builtin(callee->as.var.name, args->count))
             return 1;
         for (int i = 0; i < args->count; i++)
-            if (has_call_or_loop_u32(g, args->items[i], forbid_ret)) return 1;
+            if (has_call_or_loop_u32(g, args->items[i], flags)) return 1;
         return 0;
     }
-    case N_UNARY: return has_call_or_loop_u32(g, n->as.unary.operand, forbid_ret);
-    case N_REF: case N_EXPR: return has_call_or_loop_u32(g, n->as.expr, forbid_ret);
+    case N_UNARY: return has_call_or_loop_u32(g, n->as.unary.operand, flags);
+    case N_REF: case N_EXPR: return has_call_or_loop_u32(g, n->as.expr, flags);
     case N_BINARY: case N_AND: case N_OR:
-        return has_call_or_loop_u32(g, n->as.binary.left, forbid_ret) || has_call_or_loop_u32(g, n->as.binary.right, forbid_ret);
+        return has_call_or_loop_u32(g, n->as.binary.left, flags) || has_call_or_loop_u32(g, n->as.binary.right, flags);
     case N_ASSIGN:
-        return has_call_or_loop_u32(g, n->as.assign.target, forbid_ret) || has_call_or_loop_u32(g, n->as.assign.value, forbid_ret);
-    case N_LET: return n->as.let.is_fn || has_call_or_loop_u32(g, n->as.let.value, forbid_ret);
+        return has_call_or_loop_u32(g, n->as.assign.target, flags) || has_call_or_loop_u32(g, n->as.assign.value, flags);
+    case N_LET: return n->as.let.is_fn || has_call_or_loop_u32(g, n->as.let.value, flags);
     case N_BLOCK:
         for (int i = 0; i < n->as.block.stmts.count; i++)
-            if (has_call_or_loop_u32(g, n->as.block.stmts.items[i], forbid_ret)) return 1;
+            if (has_call_or_loop_u32(g, n->as.block.stmts.items[i], flags)) return 1;
         return 0;
+    case N_UNSAFE:
+        return has_call_or_loop_u32(g, n->as.unsafe_b.body, flags);
     case N_IF:
-        return has_call_or_loop_u32(g, n->as.if_s.cond, forbid_ret) || has_call_or_loop_u32(g, n->as.if_s.then_branch, forbid_ret) ||
-               has_call_or_loop_u32(g, n->as.if_s.else_branch, forbid_ret);
-    case N_INDEX: return has_call_or_loop_u32(g, n->as.index.object, forbid_ret) || has_call_or_loop_u32(g, n->as.index.index, forbid_ret);
-    case N_FIELD: return has_call_or_loop_u32(g, n->as.field.object, forbid_ret);
+        return has_call_or_loop_u32(g, n->as.if_s.cond, flags) || has_call_or_loop_u32(g, n->as.if_s.then_branch, flags) ||
+               has_call_or_loop_u32(g, n->as.if_s.else_branch, flags);
+    case N_INDEX: return has_call_or_loop_u32(g, n->as.index.object, flags) || has_call_or_loop_u32(g, n->as.index.index, flags);
+    case N_FIELD: return has_call_or_loop_u32(g, n->as.field.object, flags);
     default: return 1;
     }
 }
@@ -1441,6 +1525,8 @@ static int resizes_slot(Node *n, int s) {
         return 0;
     case N_IF:
         return resizes_slot(n->as.if_s.then_branch, s) || resizes_slot(n->as.if_s.else_branch, s);
+    case N_WHILE:
+        return resizes_slot(n->as.while_s.body, s);
     default: return 0;
     }
 }
@@ -1514,6 +1600,7 @@ static void add_hoist(HoistCheck *list, int *nh, int kind, int slot, int base, i
     list[*nh].base = base;
     list[*nh].fixed = fixed;
     list[*nh].ltype = ltype;
+    list[*nh].use_hp = 0;
     (*nh)++;
 }
 
@@ -1564,10 +1651,17 @@ static void collect_hoists(Gen *g, Node *n, Node *body, int ws, HoistCheck *list
     }
 }
 
-/* Simple counting while loop (`i < lim` / `i <= lim`, body increments i once by +1 with no calls/loops/ctrl):
- * sets *slot, *lim_expr, *inc (1 for <=, 0 for <), and *inc_last (1 if i += 1 is the last statement). */
-static int u32_while_parts(Gen *g, Node *n, int *slot, Node **lim_node, int *inc, int *inc_last) {
-    if (g->u32_slot >= 0) return 0;
+/* Is stmt `s += step` on local slot s with loop-invariant local NT_INT `step`? Returns step's slot, or -1. */
+static int is_inc_var_stmt(Gen *g, Node *stmt, Node *body, int s) {
+    Node *a = stmt && stmt->kind == N_EXPR && stmt->as.expr->kind == N_ASSIGN ? stmt->as.expr : NULL;
+    Node *v = a && a->as.assign.op == T_PLUS_EQ && is_local_slot(a->as.assign.target, s) ? a->as.assign.value : NULL;
+    int st = v && v->kind == N_VAR && v->as.var.kind == VAR_LOCAL ? v->as.var.index : -1;
+    return (st >= 0 && st != s && type_of(g, st) == NT_INT && !writes_to(body, st)) ? st : -1;
+}
+
+/* Simple counting while loop (`i < lim` / `i <= lim`, body increments i once by +1 or +step with no calls/ctrl):
+ * sets *slot, *lim_node, *inc (1 for <=, 0 for <), *inc_last, *step_slot (-1 for +1, else local step slot), and *has_nested. */
+static int u32_while_parts(Gen *g, Node *n, int *slot, Node **lim_node, int *inc, int *inc_last, int *step_slot, int *has_nested) {
     Node *cond = n->as.while_s.cond, *body = n->as.while_s.body;
     if (!cond || cond->kind != N_BINARY || !body || body->kind != N_BLOCK) return 0;
     TokenType op = cond->as.binary.op;
@@ -1576,8 +1670,8 @@ static int u32_while_parts(Gen *g, Node *n, int *slot, Node **lim_node, int *inc
     else if (op == T_GT || op == T_GE) idx = cond->as.binary.right, lim = cond->as.binary.left, *inc = op == T_GE;
     else return 0;
     if (!idx || idx->kind != N_VAR || idx->as.var.kind != VAR_LOCAL) return 0;
-    int s = idx->as.var.index;
-    if (type_of(g, s) != NT_INT || has_call_or_loop_u32(g, body, 1)) return 0;
+    int s = idx->as.var.index, leaf = !has_call_or_loop_u32(g, body, 1);
+    if (type_of(g, s) != NT_INT || (!leaf && has_call_or_loop_u32(g, body, 3))) return 0;
     if (lim->kind == N_LITERAL) {
         if (int_lit(lim, 0, (int64_t)UINT32_MAX - *inc) <= 0) return 0;
     } else if (lim->kind == N_VAR && lim->as.var.kind == VAR_LOCAL) {
@@ -1586,20 +1680,58 @@ static int u32_while_parts(Gen *g, Node *n, int *slot, Node **lim_node, int *inc
     } else {
         return 0;
     }
-    int inc_pos = -1;
+    int inc_pos = -1, step = -1;
     NodeList *stmts = &body->as.block.stmts;
     for (int i = 0; i < stmts->count; i++) {
-        if (is_inc1_stmt(stmts->items[i], s)) {
+        int st = -1;
+        if (is_inc1_stmt(stmts->items[i], s) ||
+            (leaf && i == stmts->count - 1 && (st = is_inc_var_stmt(g, stmts->items[i], body, s)) >= 0)) {
             if (inc_pos >= 0) return 0;
             inc_pos = i;
-        } else if (writes_to(stmts->items[i], s)) {
-            return 0;
-        }
+            step = st;
+        } else if (writes_to(stmts->items[i], s)) return 0;
     }
-    if (inc_pos < 0) return 0;
+    if (inc_pos < 0 || (!leaf && inc_pos != stmts->count - 1)) return 0;
     *slot = s;
     *lim_node = lim;
     *inc_last = inc_pos == stmts->count - 1;
+    *step_slot = step;
+    *has_nested = !leaf;
+    return 1;
+}
+
+/* Detects `while i <(=) lim { if flags[i] { acc += 1; mut j = i * i; while j <(=) lim { ... } } i += 1 }`
+ * where flags[i] is a hoisted Bool list: once i * i exceeds lim, the inner loop runs 0 times, so the tail
+ * splits into a branchless SIMD-vectorizable popcount over flags[i..lim]. */
+static int monotonic_quad_split(Gen *g, Node *n, int ws, Node *lim, int inc, const HoistCheck *hoists, int nh,
+                                int *out_ls, int *out_acc) {
+    NodeList *stmts = &n->as.while_s.body->as.block.stmts;
+    Node *ifs = (g->mode == 1 && lim->kind == N_VAR && lim->as.var.kind == VAR_LOCAL && stmts->count == 2 &&
+                 stmts->items[0]->kind == N_IF) ? stmts->items[0] : NULL;
+    Node *cond = ifs && !ifs->as.if_s.else_branch ? ifs->as.if_s.cond : NULL;
+    NodeList *ts = (cond && cond->kind == N_INDEX && ifs->as.if_s.then_branch &&
+                    ifs->as.if_s.then_branch->kind == N_BLOCK) ? &ifs->as.if_s.then_branch->as.block.stmts : NULL;
+    Node *s0 = ts && ts->count == 3 && ts->items[0]->kind == N_EXPR ? ts->items[0]->as.expr : NULL;
+    Node *s1 = ts && ts->count == 3 ? ts->items[1] : NULL, *s2 = ts && ts->count == 3 ? ts->items[2] : NULL;
+    int ls = (cond && cond->as.index.object->kind == N_VAR && cond->as.index.object->as.var.kind == VAR_LOCAL &&
+              is_local_slot(cond->as.index.index, ws)) ? cond->as.index.object->as.var.index : -1;
+    int acc_s = (s0 && s0->kind == N_ASSIGN && s0->as.assign.target->kind == N_VAR &&
+                 s0->as.assign.target->as.var.kind == VAR_LOCAL) ? s0->as.assign.target->as.var.index : -1;
+    int l_hoisted = 0;
+    for (int h = 0; ls >= 0 && h < nh; h++)
+        if (hoists[h].kind == 1 && hoists[h].slot == ls && hoists[h].base < 0 && hoists[h].fixed < 0) l_hoisted = 1;
+    if (!(l_hoisted && (type_of(g, ls) == NT_LBOOL || type_of(g, ls) == NT_TLBOOL) &&
+          acc_s >= 0 && acc_s != ws && acc_s != lim->as.var.index && type_of(g, acc_s) == NT_INT &&
+          is_inc1_stmt(ts->items[0], acc_s) && s1->kind == N_LET && !s1->as.let.is_fn &&
+          s1->as.let.value->kind == N_BINARY && s1->as.let.value->as.binary.op == T_STAR &&
+          is_local_slot(s1->as.let.value->as.binary.left, ws) && is_local_slot(s1->as.let.value->as.binary.right, ws) &&
+          s2->kind == N_WHILE && s2->as.while_s.cond && s2->as.while_s.cond->kind == N_BINARY &&
+          s2->as.while_s.cond->as.binary.op == (inc ? T_LE : T_LT) &&
+          is_local_slot(s2->as.while_s.cond->as.binary.left, s1->as.let.var.index) &&
+          is_local_slot(s2->as.while_s.cond->as.binary.right, lim->as.var.index) &&
+          !writes_to(s2->as.while_s.body, acc_s))) return 0;
+    *out_ls = ls;
+    *out_acc = acc_s;
     return 1;
 }
 
@@ -1607,8 +1739,18 @@ static void gen_block(Gen *g, NodeList *stmts) {
     for (int i = 0; i < stmts->count && !g->failed; i++) gen_stmt(g, stmts->items[i]);
 }
 
+static void gen_scoped_block(Gen *g, NodeList *stmts) {
+    int nslots = g->cur->d->nslots > 0 ? g->cur->d->nslots : 1;
+    int *saved = xmalloc(sizeof(int) * (size_t)nslots);
+    memcpy(saved, g->live, sizeof(int) * (size_t)nslots);
+    gen_block(g, stmts);
+    memcpy(g->live, saved, sizeof(int) * (size_t)nslots);
+    free(saved);
+}
+
 static void gen_stmt(Gen *g, Node *n) {
     char v[64], e[64], x[64], y[64];
+    v[0] = '\0';
     if (!g->failed) g->line = n->line;
     switch (n->kind) {
     case N_EXPR: {
@@ -1622,6 +1764,7 @@ static void gen_stmt(Gen *g, Node *n) {
         else if (x->kind == N_METHOD) t = gen_method(g, x, v, 0);
         else t = gen_expr(g, x, v);
         if (t == NT_VAL) done_with(g, v);
+        else if (t && v[0]) sb_printf(g->out, "(void)%s;\n", v);
     } break;
     case N_LET: {
         Node *val = n->as.let.value;
@@ -1652,12 +1795,12 @@ static void gen_stmt(Gen *g, Node *n) {
     } break;
     case N_BLOCK:
         sb_puts(g->out, "{\n");
-        gen_block(g, &n->as.block.stmts);
+        gen_scoped_block(g, &n->as.block.stmts);
         sb_puts(g->out, "}\n");
         break;
     case N_UNSAFE:
         sb_puts(g->out, "{\n");
-        gen_block(g, &n->as.unsafe_b.body->as.block.stmts);
+        gen_scoped_block(g, &n->as.unsafe_b.body->as.block.stmts);
         sb_puts(g->out, "}\n");
         break;
     case N_IF:
@@ -1674,16 +1817,31 @@ static void gen_stmt(Gen *g, Node *n) {
         }
         break;
     case N_WHILE: {  /* the condition again on each turn (and after continue) */
-        int acc = loop_accs(g, n), ws = -1, inc = 0, inc_last = 0;
+        int acc = loop_accs(g, n), ws = -1, inc = 0, inc_last = 0, step_s = -1, has_nested = 0;
         Node *lim = NULL;
-        if ((g->fast || acc < 0) && u32_while_parts(g, n, &ws, &lim, &inc, &inc_last)) {
+        if (u32_while_parts(g, n, &ws, &lim, &inc, &inc_last, &step_s, &has_nested)) {
             char lx[64];
             (void)gen_expr(g, lim, lx);
             HoistCheck hoists[NATIVE_MAX_HOIST];
-            int nh = 0;
+            int nh = 0, q_ls = -1, q_acc = -1;
             if (inc_last) collect_hoists(g, n->as.while_s.body, n->as.while_s.body, ws, hoists, &nh);
-            sb_printf(g->out, "if (LUBE_LIKELY(i%d >= 0 && i%d %s %s && (uint64_t)%s <= (uint64_t)UINT32_MAX - %dULL",
-                      ws, ws, inc ? "<=" : "<", lx, lx, inc);
+            for (int h = 0; h < nh; h++) hoists[h].use_hp = !has_nested;
+            int q_split = inc_last && step_s < 0 && has_nested &&
+                          monotonic_quad_split(g, n, ws, lim, inc, hoists, nh, &q_ls, &q_acc);
+            if (step_s >= 0) {
+                sb_printf(g->out, "if (i%d %s %s) {\n"
+                                  "if (LUBE_LIKELY(i%d >= 0 && i%d > 0 && (uint64_t)i%d <= (uint64_t)UINT32_MAX && "
+                                  "(uint64_t)%s <= (uint64_t)UINT32_MAX - (uint64_t)i%d",
+                          ws, inc ? "<=" : "<", lx, ws, step_s, step_s, lx, step_s);
+            } else {
+                sb_printf(g->out, "if (LUBE_LIKELY(i%d >= 0 && i%d <= %s && (uint64_t)%s <= (uint64_t)INT32_MAX - %dULL",
+                          ws, ws, lx, lx, inc);
+                if (q_split && !g->fast)
+                    sb_printf(g->out, " && (uint64_t)i%d + (uint64_t)LUBE_BIG <= 2ULL * (uint64_t)LUBE_BIG - (uint64_t)INT32_MAX",
+                              q_acc);
+            }
+            for (int s = 0; acc >= 0 && !has_nested && s < g->cur->d->nslots; s++)
+                if (g->acc[s] == acc + 1) sb_printf(g->out, " && i%d >= 0", s);
             for (int h = 0; h < nh; h++) {
                 char len_e[32];
                 if (hoists[h].kind == 1) cfmt(len_e, sizeof len_e, "L%c%d.n", LCHAR(hoists[h].ltype), hoists[h].slot);
@@ -1698,41 +1856,91 @@ static void gen_stmt(Gen *g, Node *n) {
                 }
             }
             sb_puts(g->out, ")) {\n");
-            /* Declare restrict pointers once per distinct hoisted list slot so clang can vectorize cleanly. */
+            /* Declare restrict pointers once per distinct hoisted list slot in innermost loops. */
             for (int h = 0; h < nh; h++) {
-                if (hoists[h].kind != 1) continue;
+                if (hoists[h].kind != 1 || !hoists[h].use_hp) continue;
                 int dup = 0;
                 for (int p = 0; p < h; p++)
-                    if (hoists[p].kind == 1 && hoists[p].slot == hoists[h].slot) dup = 1;
+                    if (hoists[p].kind == 1 && hoists[p].use_hp && hoists[p].slot == hoists[h].slot) dup = 1;
                 if (!dup)
                     sb_printf(g->out, "%s * restrict Hp_%d = L%c%d.a;\n",
                               LIST_NUM(hoists[h].ltype) ? "double" : "unsigned char",
                               hoists[h].slot, LCHAR(hoists[h].ltype), hoists[h].slot);
             }
-            int prev = g->u32_slot;
+            int prev_u32 = g->u32_slot, prev_nh = g->nhoist;
+            HoistCheck prev_hoist[NATIVE_MAX_HOIST];
+            if (prev_nh > 0) memcpy(prev_hoist, g->hoist, sizeof(HoistCheck) * (size_t)prev_nh);
             g->u32_slot = ws;
-            memcpy(g->hoist, hoists, sizeof(HoistCheck) * (size_t)nh);
+            if (nh > 0) memcpy(g->hoist, hoists, sizeof(HoistCheck) * (size_t)nh);
             g->nhoist = nh;
             if (inc_last) {
                 NodeList *stmts = &n->as.while_s.body->as.block.stmts;
-                sb_printf(g->out, "uint32_t u%d = (uint32_t)i%d, ulim_%d = (uint32_t)%s;\n"
-                                  "for (; u%d %s ulim_%d; u%d++) {\n",
-                          ws, ws, ws, lx, ws, inc ? "<=" : "<", ws, ws);
+                if (step_s >= 0) {
+                    sb_printf(g->out, "uint32_t u%d = (uint32_t)i%d, ulim_%d = (uint32_t)%s, ustep_%d = (uint32_t)i%d;\n"
+                                      "#if defined(__clang__)\n#pragma clang loop unroll(disable)\n#endif\n"
+                                      "for (; u%d %s ulim_%d; u%d += ustep_%d) {\n",
+                              ws, ws, ws, lx, ws, step_s, ws, inc ? "<=" : "<", ws, ws, ws);
+                } else if (q_split) {
+                    sb_printf(g->out, "uint32_t u%d = (uint32_t)i%d, ulim_%d = (uint32_t)%s;\n"
+                                      "for (; u%d %s ulim_%d && (uint64_t)u%d * (uint64_t)u%d %s (uint64_t)ulim_%d; u%d++) {\n"
+                                      "i%d = (int64_t)u%d;\n",
+                              ws, ws, ws, lx, ws, inc ? "<=" : "<", ws, ws, ws, inc ? "<=" : "<", ws, ws, ws, ws);
+                } else if (nh > 0 || has_nested) {
+                    sb_printf(g->out, "int64_t u%d = i%d, ulim_%d = %s;\n", ws, ws, ws, lx);
+                    if (!has_nested || !nh) sb_puts(g->out, "#if defined(__clang__)\n#pragma clang loop unroll(full)\n#endif\n");
+                    sb_printf(g->out, "for (; u%d %s ulim_%d; u%d++) {\n", ws, inc ? "<=" : "<", ws, ws);
+                    if (has_nested) sb_printf(g->out, "i%d = u%d;\n", ws, ws);
+                } else {
+                    sb_printf(g->out, "uint32_t u%d = (uint32_t)i%d, ulim_%d = (uint32_t)%s;\n"
+                                      "#if defined(__clang__)\n#pragma clang loop vectorize_width(4) interleave_count(4)\n#endif\n"
+                                      "for (; u%d %s ulim_%d; u%d++) {\n",
+                              ws, ws, ws, lx, ws, inc ? "<=" : "<", ws, ws);
+                }
+                int can_defer_ovf = !has_nested && step_s < 0 && acc >= 0;
+                for (int s = 0; can_defer_ovf && s < g->cur->d->nslots; s++)
+                    if (g->acc[s] == acc + 1 && acc_uses(n->as.while_s.body, s) != 1) can_defer_ovf = 0;
+                g->u32_defer_ovf = can_defer_ovf ? acc + 1 : 0;
+#if defined(FE_DIVBYZERO) && defined(FE_INVALID) && defined(FE_OVERFLOW)
+                int prev_div0 = g->uses_div0;
+                g->u32_defer_div0 = !has_nested && !g->cur->jmp_bail && g->mode != 1;
+#else
+                int prev_div0 = 0;
+                g->u32_defer_div0 = 0;
+#endif
+                int nslots_w = g->cur->d->nslots > 0 ? g->cur->d->nslots : 1;
+                int *saved_w = xmalloc(sizeof(int) * (size_t)nslots_w);
+                memcpy(saved_w, g->live, sizeof(int) * (size_t)nslots_w);
                 for (int si = 0; si < stmts->count - 1 && !g->failed; si++) gen_stmt(g, stmts->items[si]);
-                sb_printf(g->out, "}\ni%d = (int64_t)u%d;\n} else {\n", ws, ws);
+                memcpy(g->live, saved_w, sizeof(int) * (size_t)nslots_w);
+                free(saved_w);
+                int loop_div0 = g->u32_defer_div0 && (g->uses_div0 || prev_div0);
+                g->u32_defer_ovf = g->u32_defer_div0 = 0;
+                sb_puts(g->out, "}\n");
+                if (loop_div0 && g->uses_div0)
+                    sb_printf(g->out, "if (LUBE_UNLIKELY(fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW))) %s\n", bail(g));
+                if (q_split)
+                    sb_printf(g->out, "unsigned char * restrict Hp_q%d = Lb%d.a;\n"
+                                      "for (; u%d %s ulim_%d; u%d++) "
+                                      "i%d = (int64_t)((uint64_t)i%d + (uint64_t)(Hp_q%d[u%d] != 0));\n",
+                              q_ls, q_ls, ws, inc ? "<=" : "<", ws, ws, q_acc, q_acc, q_ls, ws);
+                for (int s = 0; acc >= 0 && !has_nested && step_s < 0 && s < g->cur->d->nslots; s++)
+                    if (g->acc[s] == acc + 1) sb_printf(g->out, "ovf%d |= LUBE_OUT(i%d);\n", acc, s);
+                sb_printf(g->out, "i%d = (int64_t)u%d;\n} else {\n", ws, ws);
             } else {
                 sb_printf(g->out, "uint32_t u%d = (uint32_t)i%d;\nfor (;;) {\nif (!(u%d %s (uint32_t)%s)) break;\n",
                           ws, ws, ws, inc ? "<=" : "<", lx);
                 gen_stmt(g, n->as.while_s.body);
                 sb_printf(g->out, "}\ni%d = (int64_t)u%d;\n} else {\n", ws, ws);
             }
-            g->nhoist = 0;
-            g->u32_slot = prev;
+            if (prev_nh > 0) memcpy(g->hoist, prev_hoist, sizeof(HoistCheck) * (size_t)prev_nh);
+            g->nhoist = prev_nh;
+            g->u32_slot = prev_u32;
             sb_puts(g->out, "for (;;) {\n");
             (void)bool_expr(g, n->as.while_s.cond, v);
             sb_printf(g->out, "if (!%s) break;\n", v);
             gen_stmt(g, n->as.while_s.body);
             sb_puts(g->out, "}\n}\n");
+            if (step_s >= 0) sb_puts(g->out, "}\n");
             loop_accs_end(g, acc);
             break;
         }
@@ -1749,6 +1957,8 @@ static void gen_stmt(Gen *g, Node *n) {
     }
     case N_FOR: {  /* over a range: the same items as the VM's (see range_length); whole from a whole start */
         Node *it = n->as.for_s.iter;
+        int nslots_f = g->cur->d->nslots > 0 ? g->cur->d->nslots : 1;
+        int *saved_f = NULL;
         int rs = it->kind == N_VAR ? record(g, it, NT_RLIST) : 0;
         if (rs) {  /* for r in xs, xs a record list: each a copy (of xs as it was: it may not change in the loop) */
             int s = rs - 1, sh = g->dshape[g->live[s]], k = new_tmp(g), first = n->as.for_s.first.index;
@@ -1756,6 +1966,8 @@ static void gen_stmt(Gen *g, Node *n) {
                 fail(g);
                 break;
             }
+            saved_f = xmalloc(sizeof(int) * (size_t)nslots_f);
+            memcpy(saved_f, g->live, sizeof(int) * (size_t)nslots_f);
             sb_printf(g->out, "for (int64_t k%d = 0; k%d < Rn%d; k%d++) {\n", k, k, s, k);
             declare(g, &n->as.for_s.first, first);
             if (n->as.for_s.two) {  /* for i, r in xs */
@@ -1766,8 +1978,10 @@ static void gen_stmt(Gen *g, Node *n) {
             }
             cfmt(x, sizeof x, "R%d + k%d * %d", s, k, SHAPE(g, sh)->n);
             record_copy(g, first, sh, x);
-            gen_block(g, &n->as.for_s.body->as.block.stmts);
+            gen_scoped_block(g, &n->as.for_s.body->as.block.stmts);
             sb_puts(g->out, "}\n");
+            memcpy(g->live, saved_f, sizeof(int) * (size_t)nslots_f);
+            free(saved_f);
             break;
         }
         int ts = it->kind == N_RANGE ? gen_expr(g, it->as.range.start, v) : 0;
@@ -1777,18 +1991,27 @@ static void gen_stmt(Gen *g, Node *n) {
             break;
         }
         int acc = loop_accs(g, n), k = new_tmp(g), inc = it->as.range.inclusive;
+        saved_f = xmalloc(sizeof(int) * (size_t)nslots_f);
+        memcpy(saved_f, g->live, sizeof(int) * (size_t)nslots_f);
         if (ts == NT_INT && te == NT_INT) {  /* integer range: exact count and loop without float ops */
+            int const_u32 = int_lit(it->as.range.start, 0, (int64_t)UINT32_MAX - inc) > 0 &&
+                            int_lit(it->as.range.end, 0, (int64_t)UINT32_MAX - inc) > 0;
             sb_printf(g->out, "{\nint64_t s%d = %s;\nint64_t e%d = %s;\n"
                               "uint64_t n%d = (e%d > s%d || (%d && e%d == s%d)) ? ((uint64_t)e%d - (uint64_t)s%d + %dULL) : 0;\n",
                       k, v, k, e, k, k, k, inc, k, k, k, k, inc);
-            if (!g->fast) sb_printf(g->out, "if (n%d > 0 && e%d + %d > LUBE_BIG) %s\n", k, k, inc, bail(g));
+            if (!g->fast && !const_u32)
+                sb_printf(g->out, "if (n%d > (uint64_t)LUBE_BIG + 1ULL || (n%d > 0 && s%d + (int64_t)(n%d - 1ULL) > LUBE_BIG)) %s\n",
+                          k, k, k, k, bail(g));
+            if (const_u32)
+                sb_puts(g->out, "#if defined(__clang__)\n#pragma clang loop vectorize_width(4) interleave_count(4)\n#endif\n");
             sb_printf(g->out, "for (uint64_t k%d = 0; k%d < n%d; k%d++) {\n", k, k, k, k);
             int u = new_tmp(g);
             sb_printf(g->out, "int64_t t%d = (int64_t)((uint64_t)s%d + k%d);\n", u, k, k);
-            g->tnn[u] = nonneg(g, v);
+            g->tnn[u] = const_u32 ? 2 : nonneg(g, v);
             cfmt(x, sizeof x, "t%d", u);
             declare(g, &n->as.for_s.first, n->as.for_s.first.index);
             if (n->as.for_s.two) declare(g, &n->as.for_s.second, n->as.for_s.second.index);
+            int prev_u32_for = g->u32_for_slot;
             if (n->as.for_s.two) {
                 int u0 = new_tmp(g);
                 sb_printf(g->out, "int64_t t%d = (int64_t)k%d;\n", u0, k);
@@ -1798,16 +2021,24 @@ static void gen_stmt(Gen *g, Node *n) {
                 store(g, n->as.for_s.second.index, NT_INT, x);
             } else {
                 store(g, n->as.for_s.first.index, NT_INT, x);
+                if (const_u32 && !writes_to(n->as.for_s.body, n->as.for_s.first.index))
+                    g->u32_for_slot = n->as.for_s.first.index;
             }
-            gen_block(g, &n->as.for_s.body->as.block.stmts);
+            gen_scoped_block(g, &n->as.for_s.body->as.block.stmts);
+            g->u32_for_slot = prev_u32_for;
             sb_puts(g->out, "}\n}\n");
+            memcpy(g->live, saved_f, sizeof(int) * (size_t)nslots_f);
+            free(saved_f);
             loop_accs_end(g, acc);
             break;
         }
         as_double(ts, v, x);
         as_double(te, e, y);
         sb_printf(g->out, "{\n%s s%d = %s;\ndouble n%d = lube_nrange(%s, %s, %d);\n", ctype(ts), k, v, k, x, y, inc);
-        if (ts == NT_INT) sb_printf(g->out, "if ((double)s%d + n%d > LUBE_BIGD) %s\n", k, k, bail(g));
+        if (!g->fast && (ts == NT_INT || n->as.for_s.two))
+            sb_printf(g->out, "if (n%d > LUBE_BIGD + 1.0%s) %s\n", k,
+                      ts == NT_INT ? "" : "", bail(g));
+        if (ts == NT_INT) sb_printf(g->out, "if ((double)s%d + n%d > LUBE_BIGD + 1.0) %s\n", k, k, bail(g));
         sb_printf(g->out, "for (int64_t k%d = 0; (double)k%d < n%d; k%d++) {\n", k, k, k, k);
         cfmt(x, sizeof x, ts == NT_INT ? "s%d + k%d" : "s%d + (double)k%d", k, k);
         if (ts == NT_INT) {  /* (as a temporary: not negative when the start is not) */
@@ -1825,8 +2056,10 @@ static void gen_stmt(Gen *g, Node *n) {
         } else {
             store(g, n->as.for_s.first.index, ts, x);
         }
-        gen_block(g, &n->as.for_s.body->as.block.stmts);
+        gen_scoped_block(g, &n->as.for_s.body->as.block.stmts);
         sb_puts(g->out, "}\n}\n");
+        memcpy(g->live, saved_f, sizeof(int) * (size_t)nslots_f);
+        free(saved_f);
         loop_accs_end(g, acc);
         break;
     }
@@ -1906,9 +2139,101 @@ static void emit_sig(Cand *c, int mode, int decl, int omit_left, StrBuf *out) {
         sb_puts(out, "int left)");
     } else if (mode == 1) {
         sb_puts(out, "int left)");
+    } else if (c->ret == NT_VAL) {
+        sb_printf(out, "Value * restrict%s, void *%s, int left)", decl ? "" : " out", decl ? "" : "mp");
     } else {
-        sb_printf(out, "%s * restrict%s, int left)", c->ret == NT_VAL ? "Value" : "double", decl ? "" : " out");
+        sb_printf(out, "double * restrict%s, int left)", decl ? "" : " out");
     }
+}
+
+/* Is e a non-negative integer recursive summand (literal >= 0, sum of such, or valid self-call to c)? */
+static int is_nonneg_rec_term(Gen *g, Cand *c, Node *e, int64_t min_rec) {
+    if (!e) return 0;
+    if (int_lit(e, 0, 1000000) > 0) return 1;
+    if (e->kind == N_BINARY && e->as.binary.op == T_PLUS)
+        return is_nonneg_rec_term(g, c, e->as.binary.left, min_rec) && is_nonneg_rec_term(g, c, e->as.binary.right, min_rec);
+    if (e->kind == N_CALL && e->as.call.callee->kind == N_VAR && e->as.call.args.count == 1) {
+        VarRef *v = &e->as.call.callee->as.var;
+        Cand *rc = v->kind == VAR_SELF ? c : v->kind == VAR_GLOBAL ? cand_for(g, v->name) : NULL;
+        Node *a0 = e->as.call.args.items[0];
+        if (rc == c)
+            return c->params[0] == NT_VAL ? is_value(g, a0)
+                                          : (c->depth_bounded && int_lit(a0->as.binary.right, 1, min_rec) > 0);
+    }
+    return 0;
+}
+
+/* Associative self-tail-recursion elimination for `if (<cond>) { return <base>; } return <lhs> + self(<arg>);`
+ * in mode 1 (exact 2^53 overflow parity preserved by non-negative monotonicity). */
+static int try_assoc_tail_rec(Gen *g, Cand *c) {
+    FuncDecl *d = c->d;
+    if (g->mode != 1 || c->ret != NT_NUM || c->loop || c->method || d->nparams != 1 || d->is_arrow ||
+        (c->params[0] != NT_NUM && c->params[0] != NT_VAL) || !d->body || d->body->kind != N_BLOCK || writes_to(d->body, 0))
+        return 0;
+    NodeList *stmts = &d->body->as.block.stmts;
+    if (stmts->count != 2 || stmts->items[0]->kind != N_IF || stmts->items[1]->kind != N_RETURN) return 0;
+    Node *ifs = stmts->items[0], *ret1 = stmts->items[1]->as.expr, *tb = ifs->as.if_s.then_branch;
+    Node *base = (tb && tb->kind == N_BLOCK && tb->as.block.stmts.count == 1 &&
+                  tb->as.block.stmts.items[0]->kind == N_RETURN) ? tb->as.block.stmts.items[0]->as.expr : NULL;
+    if (ifs->as.if_s.else_branch || !base || has_call_or_loop_u32(g, base, 0) ||
+        !ret1 || ret1->kind != N_BINARY || ret1->as.binary.op != T_PLUS)
+        return 0;
+    int64_t min_rec = 0;
+    if (c->params[0] == NT_NUM) {
+        Node *cond = ifs->as.if_s.cond;
+        if (!c->depth_bounded || !(int_lit(base, 0, 1000000) > 0 || is_local_slot(base, 0))) return 0;
+        Node *lit_n = (cond->as.binary.op == T_LT || cond->as.binary.op == T_LE) ? cond->as.binary.right : cond->as.binary.left;
+        min_rec = (int64_t)lit_n->as.literal.as.number + (cond->as.binary.op == T_LE || cond->as.binary.op == T_GE);
+    } else if (int_lit(base, 0, 1000000) <= 0) return 0;
+    Node *lhs = ret1->as.binary.left, *rhs = ret1->as.binary.right;
+    if (rhs->kind != N_CALL || !is_nonneg_rec_term(g, c, rhs, min_rec) || !is_nonneg_rec_term(g, c, lhs, min_rec)) return 0;
+    Node *targ = rhs->as.call.args.items[0];
+    Node *prefix = (lhs->kind == N_BINARY && lhs->as.binary.op == T_PLUS && lhs->as.binary.right->kind == N_CALL)
+                       ? lhs->as.binary.left : NULL;
+    Node *lcall = lhs->kind == N_CALL ? lhs : prefix ? lhs->as.binary.right : NULL;
+    const char *pv = c->params[0] == NT_VAL ? "p0" : "i0";
+    const char *pt = c->params[0] == NT_VAL ? "Value" : "int64_t";
+    char ce[64], be[64], le[64], ae[64], se[64];
+    sb_puts(g->out, "int64_t acc_tr = 0;\nfor (;;) {\n");
+    (void)bool_expr(g, ifs->as.if_s.cond, ce);
+    sb_printf(g->out, "if (%s) {\n", ce);
+    (void)gen_expr(g, base, be);
+    (void)gen_binop(g, T_PLUS, NT_INT, "acc_tr", NT_INT, be, se);
+    sb_printf(g->out, c->jmp_bail ? "return %s;\n}\n" : "R = %s;\ngoto done;\n}\n", se);
+    unsigned char prev_dneg = g->dneg[g->live[0]];
+    if (c->params[0] == NT_NUM && min_rec >= 1) g->dneg[g->live[0]] = 0;
+    if (lcall) {
+        char sub_e[64], pe[64];
+        if (prefix) {
+            (void)gen_expr(g, prefix, pe);
+            (void)gen_binop(g, T_PLUS, NT_INT, "acc_tr", NT_INT, pe, se);
+            sb_printf(g->out, "acc_tr = %s;\n", se);
+        }
+        (void)gen_expr(g, lcall->as.call.args.items[0], sub_e);
+        (void)gen_expr(g, targ, ae);
+        int sv = new_tmp(g);
+        sb_printf(g->out, "%s nxt_%d = %s;\n%s = %s;\n", pt, sv, ae, pv, sub_e);
+        if (!g->omit_left) sb_printf(g->out, "if (LUBE_UNLIKELY(left <= 1)) %s\n", bail(g));
+        (void)bool_expr(g, ifs->as.if_s.cond, ce);
+        sb_printf(g->out, "if (%s) {\n", ce);
+        (void)gen_expr(g, base, be);
+        (void)gen_binop(g, T_PLUS, NT_INT, "acc_tr", NT_INT, be, se);
+        sb_printf(g->out, "acc_tr = %s;\n} else {\n", se);
+        if (!g->omit_left) sb_puts(g->out, "left--;\n");
+        (void)gen_expr(g, ret1, le);
+        if (!g->omit_left) sb_puts(g->out, "left++;\n");
+        (void)gen_binop(g, T_PLUS, NT_INT, "acc_tr", NT_INT, le, se);
+        sb_printf(g->out, "acc_tr = %s;\n}\n%s = nxt_%d;\n", se, pv, sv);
+    } else {
+        (void)gen_expr(g, lhs, le);
+        (void)gen_expr(g, targ, ae);
+        (void)gen_binop(g, T_PLUS, NT_INT, "acc_tr", NT_INT, le, se);
+        sb_printf(g->out, "acc_tr = %s;\n%s = %s;\n", se, pv, ae);
+    }
+    g->dneg[g->live[0]] = prev_dneg;
+    if (!g->omit_left) sb_printf(g->out, "if (LUBE_UNLIKELY(--left <= 0)) %s\n", bail(g));
+    sb_puts(g->out, "}\n");
+    return 1;
 }
 
 /* One pass over candidate c's body, in g->mode. */
@@ -1920,39 +2245,39 @@ static void gen_pass(Gen *g, Cand *c, StrBuf *out) {
     g->nvt = 0;
     g->widened = 0;
     g->u32_slot = -1;
+    g->u32_for_slot = -1;
+    g->u32_defer_ovf = g->u32_defer_div0 = 0;
     g->nhoist = 0;
+    g->uses_nlist = g->uses_bs = g->uses_div0 = 0;
     g->has_alloc = c->ret == NT_VAL;
     g->line = d->line;  /* (where it stops, if before any of its code) */
     if (g->mode == 1 && c->ret == NT_VAL) fail(g);  /* (a value: no whole-number version) */
     for (int i = 0; i < nslots; i++) g->live[i] = -1, g->acc[i] = 0;
     const char *pfx = g->mode == 1 ? "ni" : g->mode == 2 ? "nm" : "nf";
+    const char *inl = ((c->is_leaf && c->has_caller) || (c->loop && !c->ok_int)) ? "LUBE_INLINE"
+                    : c->has_caller ? "static inline" : "LUBE_NOINLINE static";
     if (c->jmp_bail) {
         const char *ret_t = c->ret == NT_NONE ? "void" : g->mode == 1 ? "int64_t" : "double";
-        sb_printf(out, "static inline %s %s_%d%s(", ret_t, pfx, k, g->omit_left ? "_fast" : "");
+        sb_printf(out, "%s %s %s_%d%s(", inl, ret_t, pfx, k, g->omit_left ? "_fast" : "");
         emit_sig(c, g->mode, 0, g->omit_left, out);
         sb_puts(out, " {\n");
     } else {
-        sb_printf(out, "static inline %s %s_%d(", g->mode == 1 ? "int64_t" : "int", pfx, k);
+        sb_printf(out, "%s %s %s_%d(", inl, g->mode == 1 ? "int64_t" : "int", pfx, k);
         emit_sig(c, g->mode, 0, 0, out);
         sb_printf(out, " {\n%s R = %s;\n", g->mode == 1 ? "int64_t" : "int", g->mode == 1 ? "LUBE_FAIL" : "1");
-        sb_puts(out, "LubeNNum Lnt = {0, 0, 0};\nLubeNBool Lbt = {0, 0, 0};\n");
     }
-    const char *rt = g->mode == 1 ? "int64_t" : "double";
-    for (int i = 0; i < nslots; i++)
-        sb_printf(out, "double d%d = 0; int64_t i%d = 0; int b%d = 0; LubeNNum Ln%d = {0, 0, 0}; LubeNBool Lb%d = {0, 0, 0};\n"
-                       "%s *R%d = 0; int64_t Rn%d = 0; %s *Bp%d = 0; %s Bs%d[LUBE_REC_MAX]; Value V%d = NIL_VAL;\n"
-                       "(void)d%d; (void)i%d; (void)b%d; (void)R%d; (void)Rn%d; (void)Bp%d; (void)Bs%d; (void)V%d;"
-                       "(void)Ln%d; (void)Lb%d;\n",
-                  i, i, i, i, i, rt, i, i, rt, i, rt, i, i, i, i, i, i, i, i, i, i, i, i);
-    StrBuf body;  /* (after it: the values this fn makes, which the body says) */
+    StrBuf body;  /* (after it: the values and list locals this fn actually uses) */
     sb_init(&body);
     g->out = &body;
     /* Take ownership of any loop list buffers before checking left <= 0, so done: frees them on bail. */
     for (int i = 0; i < d->nparams; i++) {
         int t = c->params[i];
-        if (t >= NT_LNUM && t <= NT_TLBOOL) sb_printf(&body, "L%c%d = *pl%d;\n", LCHAR(t), i, i);
+        if (t >= NT_LNUM && t <= NT_TLBOOL) {
+            g->uses_nlist = 1;
+            sb_printf(&body, "L%c%d = *pl%d;\n", LCHAR(t), i, i);
+        }
     }
-    if (!g->omit_left) sb_printf(&body, "if (LUBE_UNLIKELY(left <= 0)) %s\n", bail(g));
+    if (!g->omit_left) sb_printf(&body, "if (LUBE_UNLIKELY(left <= %d)) %s\n", c->calls_leaf ? 1 : 0, bail(g));
     for (int i = 0; i < d->nparams; i++) {
         char p[64];
         int t = c->params[i];
@@ -1986,7 +2311,7 @@ static void gen_pass(Gen *g, Cand *c, StrBuf *out) {
         ret.as.expr = d->body;
         if (c->ret == NT_NONE && (c->loop || c->method)) fail(g);
         else gen_stmt(g, &ret);  /* (no result type: the value it returns) */
-    } else {
+    } else if (!try_assoc_tail_rec(g, c)) {
         gen_block(g, &d->body->as.block.stmts);
     }
     for (int i = 0; g->mode == 1 && c->loop && i < d->nparams; i++)
@@ -1994,24 +2319,42 @@ static void gen_pass(Gen *g, Cand *c, StrBuf *out) {
     /* (fell off the end: nothing to return, or the VM's error that the value is missing) */
     if (!c->jmp_bail && c->ret == NT_NONE) sb_puts(&body, "R = 0;\n");
     g->out = out;
+    int nrec = 0;
+    for (int i = 0; i < d->nparams; i++) nrec += RECORD(c->params[i]);
+    const char *rr = nrec == 1 ? " restrict" : "";
+    const char *rt = g->mode == 1 ? "int64_t" : "double";
+    if (!c->jmp_bail && g->uses_nlist)
+        sb_puts(out, "LubeNNum Lnt = {0, 0, 0};\nLubeNBool Lbt = {0, 0, 0};\n");
+    for (int i = 0; i < nslots; i++) {
+        sb_printf(out, "double d%d = 0; int64_t i%d = 0; int b%d = 0; %s *%s R%d = 0; int64_t Rn%d = 0; %s *Bp%d = 0; Value V%d = NIL_VAL;\n"
+                       "(void)d%d; (void)i%d; (void)b%d; (void)R%d; (void)Rn%d; (void)Bp%d; (void)V%d;\n",
+                  i, i, i, rt, rr, i, i, rt, i, i, i, i, i, i, i, i, i);
+        if (g->uses_nlist)
+            sb_printf(out, "LubeNNum Ln%d = {0, 0, 0}; LubeNBool Lb%d = {0, 0, 0}; (void)Ln%d; (void)Lb%d;\n", i, i, i, i);
+        if (g->uses_bs)
+            sb_printf(out, "%s Bs%d[LUBE_REC_MAX]; (void)Bs%d;\n", rt, i, i);
+    }
     for (int i = 0; i < g->nvt; i++) sb_printf(out, "Value vt%d = NIL_VAL;\n", i);
     sb_putn(out, body.data, body.len);
     sb_free(&body);
     if (c->jmp_bail) {
-        if (c->ret != NT_NONE) sb_puts(out, "lube_nbail();\nreturn 0;\n");
+        if (c->ret != NT_NONE) sb_puts(out, "lube_nbail();\n#if !(defined(__GNUC__) || defined(__clang__))\nreturn 0;\n#endif\n");
         sb_puts(out, "}\n\n");
         return;
     }
-    sb_puts(out, "done:\nfree(Lnt.a);\nfree(Lbt.a);\n");
-    for (int i = 0; i < g->nvt; i++) sb_printf(out, "release(vt%d);\n", i);
+    sb_puts(out, "done:\n");
+    if (g->uses_nlist) sb_puts(out, "free(Lnt.a);\nfree(Lbt.a);\n");
+    for (int i = 0; i < g->nvt; i++) sb_printf(out, "if (IS_OBJ(vt%d)) release(vt%d);\n", i, i);
     for (int i = 0; c->loop && i < d->nparams; i++) {  /* a loop's Numbers, Bools and lists go back to its globals */
         int t = c->params[i];
         if (t >= NT_LNUM && t <= NT_TLBOOL)
-            sb_printf(out, "if (R == 0) {\n*pl%d = L%c%d;\nL%c%d.a = 0;\n}\n", i, LCHAR(t), i, LCHAR(t), i);
+            sb_printf(out, "if (R == 0) {\n*pl%d = L%c%d;\nL%c%d.a = 0;\n} else {\npl%d->a = 0;\n}\n",
+                      i, LCHAR(t), i, LCHAR(t), i, i);
         else if (!RECORD(t) && t != UNTYPED && c->written[i])
             sb_printf(out, "if (R == 0) *p%d = %c%d;\n", i, letter(type_of(g, i)), i);
     }
-    for (int i = 0; i < nslots; i++) sb_printf(out, "free(Ln%d.a);\nfree(Lb%d.a);\n", i, i);
+    if (g->uses_nlist)
+        for (int i = 0; i < nslots; i++) sb_printf(out, "free(Ln%d.a);\nfree(Lb%d.a);\n", i, i);
     sb_puts(out, "return R;\n}\n\n");
 }
 
@@ -2035,6 +2378,7 @@ static int gen_function(Gen *g, Cand *c, int mode, StrBuf *out) {
     for (int i = 0; i < c->d->nparams; i++)
         if (c->params[i] == UNTYPED) fail(g);  /* (an untyped parameter that is not a record: not native) */
     if (!g->failed && !mode) c->no_alloc = !g->has_alloc;
+    if (!g->failed && mode != 1) c->uses_div0 |= g->uses_div0;
     if (!g->failed) sb_putn(out, pass.data, pass.len);
     sb_free(&pass);
     free(g->live);
@@ -2162,18 +2506,24 @@ static SysCand *sys_cand_for(Gen *g, ObjString *key) {
     return NULL;
 }
 
+static void fmt_smin(char *out, int st) {
+    if (st == ST_I64) strcpy(out, "INT64_MIN");
+    else cfmt(out, 32, "%lldLL", (long long)SYS_SMIN[st]);
+}
+
 /* Emits conversion from expression (e, from) to target sized int (to) with range check. */
 static int sys_cast_to(SysGen *sg, int from, const char *e, int to, int trunc, char *res) {
     if (from == to) { cfmt(res, 64, "%s", e); return to; }
     int k = sys_tmp(sg);
     if (to == ST_NUM) {
-        if (!ST_IS_NUM(from)) return sys_fail(sg);
+        if (trunc ? !ST_IS_NUM(from) : from != ST_WHOLE) return sys_fail(sg);
         sb_printf(sg->out, "double st%d = (double)(%s);\n", k, e);
         cfmt(res, 64, "st%d", k);
         return ST_NUM;
     }
     if (to == ST_BOOL) return sys_fail(sg);
     if (!ST_IS_INT(to)) return sys_fail(sg);  /* LCOV_EXCL_LINE */
+    if (!trunc && from != ST_WHOLE && from != ST_NUM) return sys_fail(sg);
     const char *ct = SYS_CTYPE[to];
     if (from == ST_BOOL) {
         sb_printf(sg->out, "%s st%d = (%s)(%s != 0);\n", ct, k, ct, e);
@@ -2205,9 +2555,11 @@ static int sys_cast_to(SysGen *sg, int from, const char *e, int to, int trunc, c
     if (from == ST_WHOLE || ST_IS_SIGNED(from)) {
         sb_printf(sg->out, "int64_t sw%d = (int64_t)(%s);\n", k, e);
         if (ST_IS_SIGNED(to)) {
-            if (!sg->g->fast && (from == ST_WHOLE || SYS_WIDTH[from] > SYS_WIDTH[to]))
-                sb_printf(sg->out, "if (sw%d < %lldLL || sw%d > %lldLL) return 1;\n",
-                          k, (long long)SYS_SMIN[to], k, (long long)SYS_SMAX[to]);
+            char mnb[32];
+            fmt_smin(mnb, to);
+            if (!sg->g->fast && (from == ST_WHOLE || SYS_WIDTH[from] > SYS_WIDTH[to]) && to != ST_I64)
+                sb_printf(sg->out, "if (sw%d < %s || sw%d > %lldLL) return 1;\n",
+                          k, mnb, k, (long long)SYS_SMAX[to]);
             sb_printf(sg->out, "%s st%d = (%s)sw%d;\n", ct, k, ct, k);
         } else {
             if (!sg->g->fast) {
@@ -2277,15 +2629,16 @@ static int sys_emit_shift_cnt(SysGen *sg, int tb, const char *b, unsigned width,
     int k = sys_tmp(sg);
     if (tb == ST_WHOLE || (ST_IS_INT(tb) && ST_IS_SIGNED(tb))) {
         sb_printf(sg->out, "int64_t sc%d = (int64_t)(%s);\n", k, b);
-        if (!sg->g->fast) {
-            if (wrap) sb_printf(sg->out, "if (sc%d < 0) return 1;\n", k);
-            else sb_printf(sg->out, "if (sc%d < 0 || (uint64_t)sc%d >= %uULL) return 1;\n", k, k, width);
+        if (wrap) {
+            if (!sg->g->fast) sb_printf(sg->out, "if (sc%d < 0) return 1;\n", k);
+        } else {
+            sb_printf(sg->out, "if (sc%d < 0 || (uint64_t)sc%d >= %uULL) return 1;\n", k, k, width);
         }
         sb_printf(sg->out, "unsigned sh%d = (unsigned)(%s(uint64_t)sc%d%s);\n",
                   k, wrap ? "(" : "", k, wrap ? (width == 8 ? " & 7u)" : width == 16 ? " & 15u)" : width == 32 ? " & 31u)" : " & 63u)") : "");
     } else if (ST_IS_INT(tb)) {
         sb_printf(sg->out, "uint64_t sc%d = (uint64_t)(%s);\n", k, b);
-        if (!sg->g->fast && !wrap) sb_printf(sg->out, "if (sc%d >= %uULL) return 1;\n", k, width);
+        if (!wrap) sb_printf(sg->out, "if (sc%d >= %uULL) return 1;\n", k, width);
         sb_printf(sg->out, "unsigned sh%d = (unsigned)(sc%d%s);\n",
                   k, k, wrap ? (width == 8 ? " & 7u" : width == 16 ? " & 15u" : width == 32 ? " & 31u" : " & 63u") : "");
     } else {
@@ -2330,8 +2683,20 @@ static int sys_binop(SysGen *sg, TokenType op, int ta, char *a, int tb, char *b,
             else if (ci == 3) sb_printf(sg->out, "int st%d = (ca%d >= 0 && (uint64_t)ca%d >= cb%d);\n", k, k, k, k);
             else if (ci == 4) sb_printf(sg->out, "int st%d = (ca%d >= 0 && (uint64_t)ca%d == cb%d);\n", k, k, k, k);
             else sb_printf(sg->out, "int st%d = (ca%d < 0 || (uint64_t)ca%d != cb%d);\n", k, k, k, k);
-        } else {
+        } else if (ta == ST_NUM && tb == ST_NUM) {
             sb_printf(sg->out, "int st%d = ((double)(%s) %s (double)(%s));\n", k, a, cmp[ci], b);
+        } else if (ta == ST_NUM) {
+            if (ST_IS_INT(tb) && !ST_IS_SIGNED(tb))
+                sb_printf(sg->out, "int st%d = lube_s_cmp_ud((uint64_t)(%s), (double)(%s), %d);\n",
+                          k, b, a, ci == 0 ? 2 : ci == 1 ? 3 : ci == 2 ? 0 : ci == 3 ? 1 : ci);
+            else
+                sb_printf(sg->out, "int st%d = lube_s_cmp_id((int64_t)(%s), (double)(%s), %d);\n",
+                          k, b, a, ci == 0 ? 2 : ci == 1 ? 3 : ci == 2 ? 0 : ci == 3 ? 1 : ci);
+        } else {
+            if (ST_IS_INT(ta) && !ST_IS_SIGNED(ta))
+                sb_printf(sg->out, "int st%d = lube_s_cmp_ud((uint64_t)(%s), (double)(%s), %d);\n", k, a, b, ci);
+            else
+                sb_printf(sg->out, "int st%d = lube_s_cmp_id((int64_t)(%s), (double)(%s), %d);\n", k, a, b, ci);
         }
         cfmt(res, 64, "st%d", k);
         return ST_BOOL;
@@ -2355,16 +2720,13 @@ static int sys_binop(SysGen *sg, TokenType op, int ta, char *a, int tb, char *b,
             cfmt(res, 64, "st%d", k);
             return ta;
         }
-        sb_printf(sg->out, "int64_t st%d = (int64_t)(%s);\n", k,
-                  op == T_SHL ? "0" : "0"); /* replaced below */
-        /* For ST_WHOLE shifts: */
-        sg->out->len -= (size_t)snprintf(NULL, 0, "int64_t st%d = (int64_t)(0);\n", k);
         if (op == T_SHL)
             sb_printf(sg->out, "int64_t st%d = (int64_t)((uint64_t)(%s) << %s);\n", k, a, sh);
         else
             sb_printf(sg->out, "uint64_t sa%d = (uint64_t)(%s);\n"
-                               "int64_t st%d = (int64_t)((%s) < 0 && %s ? ((sa%d >> %s) | (~0ULL << (64u - %s))) : (sa%d >> %s));\n",
+                               "int64_t st%d = (int64_t)((int64_t)(%s) < 0 && %s ? ((sa%d >> %s) | (~0ULL << (64u - %s))) : (sa%d >> %s));\n",
                       k, a, k, a, sh, k, sh, sh, k, sh);
+        if (!sg->g->fast) sb_printf(sg->out, "if (LUBE_OUT(st%d)) return 1;\n", k);
         cfmt(res, 64, "st%d", k);
         return ST_WHOLE;
     }
@@ -2374,6 +2736,7 @@ static int sys_binop(SysGen *sg, TokenType op, int ta, char *a, int tb, char *b,
         if (u == ST_NUM) return sys_fail(sg);
         const char *ct = SYS_CTYPE[u], *ut = ST_IS_INT(u) ? SYS_UTYPE[u] : "uint64_t";
         sb_printf(sg->out, "%s st%d = (%s)((%s)(%s) %c (%s)(%s));\n", ct, k, ct, ut, a, op == T_AMP ? '&' : '^', ut, b);
+        if (u == ST_WHOLE && !sg->g->fast) sb_printf(sg->out, "if (LUBE_OUT(st%d)) return 1;\n", k);
         cfmt(res, 64, "st%d", k);
         return u;
     }
@@ -2417,8 +2780,8 @@ static int sys_binop(SysGen *sg, TokenType op, int ta, char *a, int tb, char *b,
     /* Sized integer arithmetic: ST_I8..ST_U64 */
     const char *ct = SYS_CTYPE[u], *ut = SYS_UTYPE[u];
     if (sg->g->fast && (op == T_PLUS || op == T_MINUS || op == T_STAR)) {
-        sb_printf(sg->out, "%s st%d = (%s)((%s)(%s) %c (%s)(%s));\n",
-                  ct, k, ct, ut, a, op == T_PLUS ? '+' : op == T_MINUS ? '-' : '*', ut, b);
+        sb_printf(sg->out, "%s st%d = (%s)((%s)((uint64_t)(%s)(%s) %c (uint64_t)(%s)(%s)));\n",
+                  ct, k, ct, ut, ut, a, op == T_PLUS ? '+' : op == T_MINUS ? '-' : '*', ut, b);
         cfmt(res, 64, "st%d", k);
         return u;
     }
@@ -2458,9 +2821,11 @@ static int sys_binop(SysGen *sg, TokenType op, int ta, char *a, int tb, char *b,
                                "if (ub%d != 0 && ua%d > %lluULL / ub%d) return 1;\n%s st%d = (%s)(ua%d * ub%d);\n",
                       k, a, k, b, k, k, (unsigned long long)SYS_UMAX[u], k, ct, k, ct, k, k);
         } else if (op == T_SLASH) {
-            sb_printf(sg->out, "if ((%s) == 0) return 1;\n%s st%d = (%s)((uint64_t)(%s) / (uint64_t)(%s));\n", b, ct, k, ct, a, b);
+            sb_printf(sg->out, "uint64_t ub%d = (uint64_t)(%s);\nif (ub%d == 0) return 1;\n%s st%d = (%s)((uint64_t)(%s) / ub%d);\n",
+                      k, b, k, ct, k, ct, a, k);
         } else if (op == T_PERCENT) {
-            sb_printf(sg->out, "if ((%s) == 0) return 1;\n%s st%d = (%s)((uint64_t)(%s) %% (uint64_t)(%s));\n", b, ct, k, ct, a, b);
+            sb_printf(sg->out, "uint64_t ub%d = (uint64_t)(%s);\nif (ub%d == 0) return 1;\n%s st%d = (%s)((uint64_t)(%s) %% ub%d);\n",
+                      k, b, k, ct, k, ct, a, k);
         } else {
             return sys_fail(sg);
         }
@@ -2495,10 +2860,12 @@ static int sys_builtin_call(SysGen *sg, const char *name, Node **argv, int argc,
     if (!strcmp(name, "num") && argc == 1) {
         int ta = sys_expr(sg, argv[0], a);
         if (!ta) return 0;
-        return sys_cast_to(sg, ta, a, ST_NUM, 0, res);
+        return sys_cast_to(sg, ta, a, ST_NUM, 1, res);
     }
     if (!strcmp(name, "len") && argc == 1 && argv[0]->kind == N_VAR && argv[0]->as.var.kind == VAR_LOCAL &&
         sg->slot_type[argv[0]->as.var.index] == ST_BYTES) {
+        if (!sg->g->fast)
+            sb_printf(sg->out, "if ((uint64_t)bn%d > (uint64_t)LUBE_BIG) return 1;\n", argv[0]->as.var.index);
         cfmt(res, 64, "((int64_t)bn%d)", argv[0]->as.var.index);
         return ST_WHOLE;
     }
@@ -2510,6 +2877,7 @@ static int sys_builtin_call(SysGen *sg, const char *name, Node **argv, int argc,
         int k = sys_tmp(sg);
         const char *ct = SYS_CTYPE[u], *ut = ST_IS_INT(u) ? SYS_UTYPE[u] : "uint64_t";
         sb_printf(sg->out, "%s st%d = (%s)((%s)(%s) | (%s)(%s));\n", ct, k, ct, ut, a, ut, b);
+        if (u == ST_WHOLE && !sg->g->fast) sb_printf(sg->out, "if (LUBE_OUT(st%d)) return 1;\n", k);
         cfmt(res, 64, "st%d", k);
         return u;
     }
@@ -2525,6 +2893,7 @@ static int sys_builtin_call(SysGen *sg, const char *name, Node **argv, int argc,
         int k = sys_tmp(sg);
         const char *ct = SYS_CTYPE[ta], *ut = ST_IS_INT(ta) ? SYS_UTYPE[ta] : "uint64_t";
         sb_printf(sg->out, "%s st%d = (%s)(~(%s)(%s));\n", ct, k, ct, ut, a);
+        if (ta == ST_WHOLE && !sg->g->fast) sb_printf(sg->out, "if (LUBE_OUT(st%d)) return 1;\n", k);
         cfmt(res, 64, "st%d", k);
         return ta;
     }
@@ -2576,8 +2945,8 @@ static int sys_builtin_call(SysGen *sg, const char *name, Node **argv, int argc,
         if (!ST_IS_INT(u)) return sys_fail(sg);
         int k = sys_tmp(sg);
         char opch = name[9] == 'a' ? '+' : name[9] == 's' ? '-' : '*';
-        sb_printf(sg->out, "%s st%d = (%s)((%s)(%s) %c (%s)(%s));\n",
-                  SYS_CTYPE[u], k, SYS_CTYPE[u], SYS_UTYPE[u], a, opch, SYS_UTYPE[u], b);
+        sb_printf(sg->out, "%s st%d = (%s)((%s)((uint64_t)(%s)(%s) %c (uint64_t)(%s)(%s)));\n",
+                  SYS_CTYPE[u], k, SYS_CTYPE[u], SYS_UTYPE[u], SYS_UTYPE[u], a, opch, SYS_UTYPE[u], b);
         cfmt(res, 64, "st%d", k);
         return u;
     }
@@ -2703,6 +3072,7 @@ static int sys_expr(SysGen *sg, Node *n, char *res) {
             if (!ST_IS_INT(ta) && ta != ST_WHOLE) return sys_fail(sg);
             const char *ct = SYS_CTYPE[ta], *ut = ST_IS_INT(ta) ? SYS_UTYPE[ta] : "uint64_t";
             sb_printf(sg->out, "%s st%d = (%s)(~(%s)(%s));\n", ct, k, ct, ut, a);
+            if (ta == ST_WHOLE && !sg->g->fast) sb_printf(sg->out, "if (LUBE_OUT(st%d)) return 1;\n", k);
             cfmt(res, 64, "st%d", k);
             return ta;
         }
@@ -2718,13 +3088,16 @@ static int sys_expr(SysGen *sg, Node *n, char *res) {
             return ST_NUM;
         }
         if (ta == ST_WHOLE) {
-            sb_printf(sg->out, "if ((%s) == 0) return 1;\nint64_t st%d = -(%s);\n", a, k, a);
+            sb_printf(sg->out, "if ((%s) == 0) return 1;\nint64_t st%d = (int64_t)(0ULL - (uint64_t)(%s));\n", a, k, a);
+            if (!sg->g->fast) sb_printf(sg->out, "if (LUBE_OUT(st%d)) return 1;\n", k);
             cfmt(res, 64, "st%d", k);
             return ST_WHOLE;
         }
         if (ST_IS_INT(ta)) {
             if (ST_IS_SIGNED(ta)) {
-                if (!sg->g->fast) sb_printf(sg->out, "if ((int64_t)(%s) == %lldLL) return 1;\n", a, (long long)SYS_SMIN[ta]);
+                char mnb[32];
+                fmt_smin(mnb, ta);
+                if (!sg->g->fast) sb_printf(sg->out, "if ((int64_t)(%s) == %s) return 1;\n", a, mnb);
                 sb_printf(sg->out, "%s st%d = (%s)(0ULL - (uint64_t)(%s)(%s));\n", SYS_CTYPE[ta], k, SYS_CTYPE[ta], SYS_UTYPE[ta], a);
             } else {
                 sb_printf(sg->out, "if ((%s) != 0) return 1;\n%s st%d = 0;\n", a, SYS_CTYPE[ta], k);
@@ -2773,7 +3146,10 @@ static int sys_expr(SysGen *sg, Node *n, char *res) {
     case N_METHOD: { /* UFCS method-style call on integers: x.bor(y), x.wrapping_add(y), ... */
         Node *argv[NATIVE_MAX_PARAMS];
         if (n->as.method.args.count + 1 > NATIVE_MAX_PARAMS) return sys_fail(sg);
-        if (map_get(sg->g->declared, OBJ_VAL(n->as.method.name), NULL)) return sys_fail(sg);
+        if (n->as.method.fallback.kind != VAR_GLOBAL ||
+            map_get(sg->g->declared, OBJ_VAL(n->as.method.fallback.name), NULL) ||
+            strcmp(n->as.method.fallback.name->chars, n->as.method.name->chars) != 0)
+            return sys_fail(sg);
         argv[0] = n->as.method.object;
         for (int i = 0; i < n->as.method.args.count; i++) argv[i + 1] = n->as.method.args.items[i];
         return sys_builtin_call(sg, n->as.method.name->chars, argv, n->as.method.args.count + 1, res);
@@ -2855,11 +3231,12 @@ static void sys_block(SysGen *sg, NodeList *stmts) {
 
 static void sys_stmt(SysGen *sg, Node *n) {
     char v[64], e[64];
+    v[0] = '\0';
     if (!sg->failed) sg->line = n->line;
     switch (n->kind) {
     case N_EXPR:
         if (n->as.expr->kind == N_ASSIGN) sys_assign(sg, n->as.expr);
-        else sys_expr(sg, n->as.expr, v);
+        else if (sys_expr(sg, n->as.expr, v) && v[0]) sb_printf(sg->out, "(void)%s;\n", v);
         break;
     case N_LET: {
         if (n->as.let.is_fn || n->as.let.var.kind != VAR_LOCAL) { sys_fail(sg); break; }
@@ -2912,11 +3289,16 @@ static void sys_stmt(SysGen *sg, Node *n) {
         int s = n->as.for_s.first.index, k = sys_tmp(sg), inc = it->as.range.inclusive;
         if (sg->slot_type[s] == 0) sg->slot_type[s] = ST_WHOLE;
         else if (sg->slot_type[s] != ST_WHOLE) { sys_fail(sg); break; }
-        sb_printf(sg->out, "{\nint64_t fs%d = (int64_t)(%s), fe%d = (int64_t)(%s);\n"
-                           "uint64_t fn%d = (fe%d > fs%d || (%d && fe%d == fs%d)) ? ((uint64_t)fe%d - (uint64_t)fs%d + %dULL) : 0ULL;\n"
+        sb_puts(sg->out, "{\n");
+        if (ts == ST_U64) sb_printf(sg->out, "if ((uint64_t)(%s) > (uint64_t)LUBE_BIG) return 1;\n", v);
+        if (te == ST_U64) sb_printf(sg->out, "if ((uint64_t)(%s) > (uint64_t)LUBE_BIG) return 1;\n", e);
+        sb_printf(sg->out, "int64_t fs%d = (int64_t)(%s), fe%d = (int64_t)(%s);\n", k, v, k, e);
+        if (!sg->g->fast)
+            sb_printf(sg->out, "if (LUBE_OUT(fs%d) || LUBE_OUT(fe%d)) return 1;\n", k, k);
+        sb_printf(sg->out, "uint64_t fn%d = (fe%d > fs%d || (%d && fe%d == fs%d)) ? ((uint64_t)fe%d - (uint64_t)fs%d + %dULL) : 0ULL;\n"
                            "for (uint64_t fk%d = 0; fk%d < fn%d; fk%d++) {\n"
                            "sv%d = (int64_t)((uint64_t)fs%d + fk%d);\n",
-                  k, v, k, e, k, k, k, inc, k, k, k, k, inc, k, k, k, k, s, k, k);
+                  k, k, k, inc, k, k, k, k, inc, k, k, k, k, s, k, k);
         sys_block(sg, &n->as.for_s.body->as.block.stmts);
         sb_puts(sg->out, "}\n}\n");
         break;
@@ -2980,13 +3362,15 @@ static int gen_sys_function(Gen *g, SysCand *sc, int idx, StrBuf *out) {
         sys_stmt(&sg, &ret);
     } else {
         sys_block(&sg, &d->body->as.block.stmts);
-        sb_puts(&body, sc->ret == ST_NONE ? "return 0;\n" : "return 1;\n");
+        if (!d->body || d->body->kind != N_BLOCK || d->body->as.block.stmts.count == 0 ||
+            d->body->as.block.stmts.items[d->body->as.block.stmts.count - 1]->kind != N_RETURN)
+            sb_puts(&body, sc->ret == ST_NONE ? "return 0;\n" : "return 1;\n");
     }
     if (!sg.failed && out) {
         sys_emit_sig(sc, idx, 0, out);
         for (int i = 0; i < nslots; i++)
             if (sg.slot_type[i] > 0 && sg.slot_type[i] != ST_BYTES)
-                sb_printf(out, "%s sv%d = 0;\n", SYS_CTYPE[sg.slot_type[i]], i);
+                sb_printf(out, "%s sv%d = 0; (void)sv%d;\n", SYS_CTYPE[sg.slot_type[i]], i, i);
         sb_putn(out, body.data, body.len);
         sb_puts(out, "}\n\n");
     }
@@ -3149,7 +3533,10 @@ static void note_declared(Gen *g, Node *s) {
               : x->kind == N_AND || x->kind == N_OR || (x->kind == N_UNARY && x->as.unary.op == T_NOT)
               || (x->kind == N_BINARY && (x->as.binary.op == T_LT || x->as.binary.op == T_LE || x->as.binary.op == T_GT
                                           || x->as.binary.op == T_GE || x->as.binary.op == T_EQ || x->as.binary.op == T_NEQ));
-        map_set(g->vars, retain(OBJ_VAL(key)), NUM_VAL((list ? list : b ? NT_BOOL : NT_NUM) + (s->as.let.is_var ? 0 : 16)));
+        int init_len = (!list && x->kind == N_LIST && x->as.items.count >= 1 && x->as.items.count <= 16)
+                           ? x->as.items.count : 0;
+        map_set(g->vars, retain(OBJ_VAL(key)),
+                NUM_VAL((list ? list : b ? NT_BOOL : NT_NUM) + (s->as.let.is_var ? 0 : 16) + (init_len << 5)));
     }
     if (s->kind == N_CLASS) {
         g->classes = xrealloc(g->classes, sizeof(ClassInfo) * (size_t)(g->nclasses + 1));
@@ -3178,9 +3565,10 @@ static void loop_ref(LoopVars *lv, VarRef *v) {
         return;
     }
     Value n;
-    if (v->kind != VAR_GLOBAL || !map_get(lv->g->vars, OBJ_VAL(v->name), &hint) ||
+    if (v->kind != VAR_GLOBAL || (lv->g->consts && map_get(lv->g->consts, OBJ_VAL(v->name), NULL)) ||
+        !map_get(lv->g->vars, OBJ_VAL(v->name), &hint) ||
         !map_get(lv->g->declared, OBJ_VAL(v->name), &n) || n.as.number > 1)
-        return;  /* a fn, a class, a built-in...: left as it is (translating it fails) */
+        return;  /* a fn, a class, a constant, a built-in...: left as it is (translating it fails) */
     int i = 0;
     while (i < lv->n && lv->names[i] != v->name) i++;
     if (lv->shift < 0) {
@@ -3295,14 +3683,17 @@ static void consider_loop(Gen *g, Interp *I, Node *s, int index, uint64_t hash, 
     d->line = s->line;
     Cand c;
     memset(&c, 0, sizeof c);
+    int bad_fixed = 0;
     for (int i = 0; i < lv.n; i++) {
         d->params[i] = lv.names[i];
         d->modes[i] = PARAM_REF;
         d->defaults[i] = NULL;
         c.params[i] = UNTYPED;  /* (its uses say: a Number, a Bool or a record) */
         c.hint[i] = lv.hint[i] & 15;
-        c.fixed[i] = lv.hint[i] >= 16;
+        c.fixed[i] = (lv.hint[i] & 16) != 0;
+        c.hint_len[i] = lv.hint[i] >> 5;
         c.written[i] = writes_to(s, i);
+        if (c.fixed[i] && c.written[i]) bad_fixed = 1;
         g->shapes = xrealloc(g->shapes, sizeof(*g->shapes) * (size_t)(g->nshapes + 1));
         g->shapes[g->nshapes].n = 0;
         g->shapes[g->nshapes].parent = g->nshapes;
@@ -3314,11 +3705,30 @@ static void consider_loop(Gen *g, Interp *I, Node *s, int index, uint64_t hash, 
     c.key = lube_intern(I, key, strlen(key));
     c.hash = hash;
     c.ret = NT_NONE;
-    c.ok = 1;
-    c.ok_int = 1;
+    c.ok = !bad_fixed;
+    c.ok_int = !bad_fixed;
     c.loop = 1;
     g->cands = xrealloc(g->cands, sizeof(Cand) * (size_t)(g->ncands + 1));
     g->cands[g->ncands++] = c;
+}
+
+static void emit_nf_call(Cand *k, int i, int sp_p, StrBuf *c) {
+    sb_printf(c, "nf_%d(", i);
+    for (int p = 0; p < k->d->nparams; p++) {
+        int t = k->params[p];
+        if (t == NT_RLIST) {
+            if (p == sp_p) sb_printf(c, "r%d, %d, ", p, k->hint_len[p]);
+            else sb_printf(c, "r%d, rn%d, ", p, p);
+        } else if (t == NT_REC) sb_printf(c, "rb%d, ", p);
+        else if (t >= NT_LNUM && t <= NT_TLBOOL) sb_printf(c, "&l%d, ", p);
+        else if (t == NT_VAL) sb_printf(c, "args[%d], ", p);
+        else sb_printf(c, k->loop ? "&a%d, " : "a%d, ", p);
+    }
+    sb_puts(c, k->ret == NT_VAL ? "out, I->pool, left)" : "out, left)");
+}
+
+static int loop_has_nl(const Cand *k) {
+    return k->loop && !k->ok_int && k->d->nparams == 1 && k->params[0] == NT_RLIST && k->hint_len[0] > 0;
 }
 
 /* For a fn with record parameters: the wrapper the VM calls with the
@@ -3330,7 +3740,10 @@ static int records_wrapper(Gen *g, Cand *k, int i, StrBuf *c) {
     int recs = k->loop || k->ret == NT_VAL;  /* (a loop's wrapper takes its globals; a value goes back as it is) */
     for (int p = 0; p < k->d->nparams; p++) recs |= RECORD(k->params[p]) || k->params[p] == NT_VAL;
     if (!recs) return 0;
-    if (k->loop) {
+    if (loop_has_nl(k))
+        sb_printf(c, "LUBE_NOINLINE static int nl_%d(double * restrict r0, double * restrict out, int left) {\n"
+                     "    return nf_%d(r0, %d, out, left);\n}\n", i, i, k->hint_len[0]);
+    if (k->loop && k->d->nparams) {
         sb_printf(c, "static const char *const gn_%d[] = {", i);
         for (int p = 0; p < k->d->nparams; p++) sb_printf(c, "\"%s\", ", k->d->params[p]->chars);
         sb_puts(c, "0};\n");
@@ -3342,8 +3755,10 @@ static int records_wrapper(Gen *g, Cand *k, int i, StrBuf *c) {
         for (int f = 0; f < SHAPE(g, sh)->n; f++) sb_printf(c, "\"%s\", ", SHAPE(g, sh)->fields[f]->chars);
         sb_printf(c, "0};\nstatic LUBE_THREAD_LOCAL LubeRecCache rc_%d_%d;\n", i, p);
     }
-    sb_printf(c, "static int wv_%d(Interp *I, Value *args, %s *out, int left) {\n    int R = 1, called = 0;\n    (void)called;\n", i,
+    sb_printf(c, "static int wv_%d(Interp *I, Value *args, %s *out, int left) {\n    int R = 1, called = 0;\n"
+                 "    (void)I; (void)args; (void)out; (void)called;\n", i,
               k->ret == NT_VAL ? "Value" : "double");
+    if (loop_has_nl(k)) sb_printf(c, "    (void)nl_%d;\n", i);
     if (k->loop && k->d->nparams) {  /* its globals, as the arguments (taken back at the end) */
         sb_printf(c, "    Value *gv[%d], ga[%d];\n    args = ga;\n", k->d->nparams, k->d->nparams);
         for (int p = 0; p < k->d->nparams; p++)
@@ -3353,8 +3768,9 @@ static int records_wrapper(Gen *g, Cand *k, int i, StrBuf *c) {
     for (int p = 0; p < k->d->nparams; p++) {
         int t = k->params[p];
         if (t == NT_RLIST)
-            sb_printf(c, "    double rs%d[256], os%d[256], *r%d = rs%d, *o%d = os%d;\n    int64_t rn%d = 0;\n", p, p, p, p, p, p, p);
-        else if (t == NT_REC) sb_printf(c, "    double rb%d[LUBE_REC_MAX], ob%d[LUBE_REC_MAX];\n", p, p);
+            sb_printf(c, "    LUBE_ALIGN16 double rs%d[64], os%d[64];\n    double *r%d = rs%d, *o%d = os%d;\n    int64_t rn%d = 0; (void)o%d;\n",
+                      p, p, p, p, p, p, p, p);
+        else if (t == NT_REC) sb_printf(c, "    double rb%d[LUBE_REC_MAX], ob%d[LUBE_REC_MAX]; (void)ob%d;\n", p, p, p);
         else if (t >= NT_LNUM && t <= NT_TLBOOL) sb_printf(c, "    %s l%d = {0, 0, 0};\n", LTYPE(t), p);
         else if (t == NT_VAL) continue;  /* (a value: the argument itself) */
         else sb_printf(c, "    double a%d = 0;\n", p);
@@ -3367,7 +3783,7 @@ static int records_wrapper(Gen *g, Cand *k, int i, StrBuf *c) {
         if (k->cls[p]) sb_printf(&cls, "\"%s\"", g->classes[k->cls[p] - 1].key->chars);
         else sb_puts(&cls, "0");
         if (t == NT_RLIST) {
-            sb_printf(c, "    if (lube_reclist_load(I, &rc_%d_%d, args[%d], fs_%d_%d, %d, %s, &r%d, &rn%d, rs%d, 256)) goto done;\n", i,
+            sb_printf(c, "    if (lube_reclist_load(I, &rc_%d_%d, args[%d], fs_%d_%d, %d, %s, &r%d, &rn%d, rs%d, 64)) goto done;\n", i,
                       p, p, i, p, nf, cls.data, p, p, p);
             if (ref) sb_printf(c, "    if (r%d != rs%d) o%d = malloc(sizeof(double) * (size_t)(rn%d * %d + 1));\n"
                                   "    if (!o%d) goto done;\n    memcpy(o%d, r%d, sizeof(double) * (size_t)(rn%d * %d));\n",
@@ -3392,14 +3808,14 @@ static int records_wrapper(Gen *g, Cand *k, int i, StrBuf *c) {
         int has_nlist = 0;
         for (int p = 0; p < k->d->nparams; p++)
             has_nlist |= (k->params[p] >= NT_LNUM && k->params[p] <= NT_TLBOOL);
-        sb_puts(c, "    if (1");
+        sb_puts(c, "    if (LUBE_LIKELY(1");
         for (int p = 0; p < k->d->nparams; p++) {
             int t = k->params[p], nf = RECORD(t) ? SHAPE(g, k->shape[p])->n : 0;
-            if (t == NT_NUM) sb_printf(c, " && lube_nwhole(a%d)", p);
-            else if (t == NT_REC) sb_printf(c, " && lube_all_whole(rb%d, %d)", p, nf);
-            else if (t == NT_RLIST) sb_printf(c, " && lube_all_whole(r%d, rn%d * %d)", p, p, nf);
+            if (t == NT_NUM) sb_printf(c, " & lube_nwhole(a%d)", p);
+            else if (t == NT_REC) sb_printf(c, " & lube_all_whole(rb%d, %d)", p, nf);
+            else if (t == NT_RLIST) sb_printf(c, " & lube_all_whole(r%d, rn%d * %d)", p, p, nf);
         }
-        sb_puts(c, ") {\n        int ir_ok = 1;\n");
+        sb_puts(c, ")) {\n        int ir_ok = 1;\n");
         for (int p = 0; p < k->d->nparams; p++) {
             int t = k->params[p], nf = RECORD(t) ? SHAPE(g, k->shape[p])->n : 0;
             if (t == NT_REC) {
@@ -3421,6 +3837,7 @@ static int records_wrapper(Gen *g, Cand *k, int i, StrBuf *c) {
             if (t == NT_RLIST) sb_printf(c, "ir%d, rn%d, ", p, p);
             else if (t == NT_REC) sb_printf(c, "irb%d, ", p);
             else if (t >= NT_LNUM && t <= NT_TLBOOL) sb_printf(c, "&l%d, ", p);
+            else if (t == NT_VAL) sb_printf(c, "args[%d], ", p);
             else sb_printf(c, k->loop ? "&ia%d, " : "ia%d, ", p);
         }
         sb_puts(c, "left) : LUBE_FAIL;\n        if (ir != LUBE_FAIL) {\n");
@@ -3440,22 +3857,35 @@ static int records_wrapper(Gen *g, Cand *k, int i, StrBuf *c) {
         if (has_nlist) sb_puts(c, "        if (R != 0) goto done;\n");  /* (ni_ freed l*.a on failure) */
         sb_puts(c, "    }\n");
     }
-    sb_printf(c, "    if (R != 0) R = nf_%d(", i);  /* (its lists are the machine code's from here) */
-    for (int p = 0; p < k->d->nparams; p++) {
-        int t = k->params[p];
-        if (t == NT_RLIST) sb_printf(c, "r%d, rn%d, ", p, p);
-        else if (t == NT_REC) sb_printf(c, "rb%d, ", p);
-        else if (t >= NT_LNUM && t <= NT_TLBOOL) sb_printf(c, "&l%d, ", p);
-        else if (t == NT_VAL) sb_printf(c, "args[%d], ", p);
-        else sb_printf(c, k->loop ? "&a%d, " : "a%d, ", p);
+    int sp_p = -1;
+    for (int p = 0; k->loop && !k->ok_int && p < k->d->nparams; p++)
+        if (k->params[p] == NT_RLIST && k->hint_len[p] > 0) sp_p = sp_p < 0 ? p : -2;
+    if (sp_p >= 0) {
+        sb_printf(c, "    if (R != 0) {\n        if (%d && !lube_all_finite(r%d, rn%d * %d)) goto done;\n"
+                     "        LUBE_DIV0_PRE(%d);\n        if (LUBE_LIKELY(rn%d == %d)) R = ",
+                  k->uses_div0, sp_p, sp_p, SHAPE(g, k->shape[sp_p])->n, k->uses_div0, sp_p, k->hint_len[sp_p]);
+        emit_nf_call(k, i, sp_p, c);
+        sb_puts(c, ";\n        else R = ");
+        emit_nf_call(k, i, -1, c);
+        sb_printf(c, ";\n        LUBE_DIV0_POST(%d, R);\n    }\n    if (R == 0) {\n", k->uses_div0);
+    } else {
+        sb_puts(c, "    if (R != 0) {\n");
+        for (int p = 0; p < k->d->nparams; p++) {
+            int t = k->params[p], nf = RECORD(t) ? SHAPE(g, k->shape[p])->n : 0;
+            if (t == NT_NUM) sb_printf(c, "        if (%d && !isfinite(a%d)) goto done;\n", k->uses_div0, p);
+            else if (t == NT_REC) sb_printf(c, "        if (%d && !lube_all_finite(rb%d, %d)) goto done;\n", k->uses_div0, p, nf);
+            else if (t == NT_RLIST) sb_printf(c, "        if (%d && !lube_all_finite(r%d, rn%d * %d)) goto done;\n", k->uses_div0, p, p, nf);
+        }
+        sb_printf(c, "        LUBE_DIV0_PRE(%d);\n        R = ", k->uses_div0);
+        emit_nf_call(k, i, -1, c);
+        sb_printf(c, ";\n        LUBE_DIV0_POST(%d, R);\n    }\n    if (R == 0) {\n", k->uses_div0);
     }
-    sb_puts(c, "out, left);\n    if (R == 0) {\n");
     for (int p = 0; k->loop && p < k->d->nparams; p++) {  /* (its Numbers, Bools and lists: as the machine code left them) */
         int t = k->params[p];
         if (t >= NT_LNUM && t <= NT_TLBOOL) {
-            if (k->written[p]) sb_printf(c, "        lube_numlist_store(&ga[%d], %d, l%d.a, l%d.n);\n        *gv[%d] = ga[%d];\n",
-                                         p, !LIST_NUM(t), p, p, p, p);
-            else sb_printf(c, "        free(l%d.a);\n", p);
+            if (k->written[p]) sb_printf(c, "        lube_numlist_store(&ga[%d], %d, l%d.a, l%d.n);\n        l%d.a = 0;\n        *gv[%d] = ga[%d];\n",
+                                         p, !LIST_NUM(t), p, p, p, p, p);
+            else sb_printf(c, "        free(l%d.a);\n        l%d.a = 0;\n", p, p);
         } else if (k->written[p] && !RECORD(t)) {
             sb_printf(c, "        *gv[%d] = %s_VAL(a%d%s);\n", p, t == NT_BOOL ? "BOOL" : "NUM", p, t == NT_BOOL ? " != 0" : "");
         }
@@ -3469,11 +3899,11 @@ static int records_wrapper(Gen *g, Cand *k, int i, StrBuf *c) {
             sb_printf(c, "        lube_rec_store(I, &rc_%d_%d, &args[%d], %d, rb%d, ob%d);\n", i, p, p, nf, p, p);
         if (k->loop) sb_printf(c, "        *gv[%d] = ga[%d];\n", p, p);  /* (a copy, if the global's was shared) */
     }
-    sb_puts(c, "    }\ndone:\n");
+    sb_puts(c, "    }\n    if (0) goto done;\ndone:\n");
     for (int p = 0; p < k->d->nparams; p++) {
         int t = k->params[p];
         if (t == NT_RLIST) sb_printf(c, "    if (r%d != rs%d) free(r%d);\n    if (o%d != os%d) free(o%d);\n", p, p, p, p, p, p);
-        if (t >= NT_LNUM && t <= NT_TLBOOL) sb_printf(c, "    if (!called) free(l%d.a);\n", p);
+        if (t >= NT_LNUM && t <= NT_TLBOOL) sb_printf(c, "    free(l%d.a);\n", p);
     }
     sb_puts(c, "    return R;\n}\n\n");
     return 1;
@@ -3487,6 +3917,8 @@ static char *find_sources(const char *argv0) {
     const char *env = getenv("LUBE_SRC");
     if (env && *env) {
         sb_puts(&dir, env);
+        while (dir.len > 1 && (dir.data[dir.len - 1] == '/' || dir.data[dir.len - 1] == '\\'))
+            dir.data[--dir.len] = '\0';
     } else {
         const char *slash = NULL;
         for (const char *p = argv0; *p; p++)
@@ -3543,7 +3975,53 @@ static char *find_native_archive(const char *argv0, const char *srcdir) {
 static const char *const HEADER[] = {  /* (pieces: C99 promises string literals of 4095 bytes only) */
     "/* Generated by lube --build --native: the program's functions that compute only with Numbers\n"
     " * and Bools, in C. Each returns 0 with its result in *out, or 1 to let the VM run the call. */\n"
-    "#include \"lube.h\"\n#include <math.h>\n#include <setjmp.h>\n#include <stdlib.h>\n#include <string.h>\n\n"
+    "#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)\n"
+    "#define _POSIX_C_SOURCE 200809L\n"
+    "#endif\n"
+    "#if defined(__clang__)\n#pragma clang diagnostic ignored \"-Wpass-failed\"\n#endif\n"
+    "#include \"lube.h\"\n#include <fenv.h>\n#include <math.h>\n#include <setjmp.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
+    "#ifndef _WIN32\n#include <unistd.h>\n#endif\n\n"
+    "typedef struct { size_t n; int flushed; uint64_t w[512]; } LubeOut;\n"
+    "LUBE_UNUSED static inline void lube_out_flush(LubeOut *o) {\n"
+    "    if (!o->n) return;\n"
+    "    o->flushed = 1;\n"
+    "#ifndef _WIN32\n"
+    "    { ssize_t wr = write(1, (const char *)o->w, o->n); (void)wr; }\n"
+    "#else\n"
+    "    fwrite((const char *)o->w, 1, o->n, stdout);\n"
+    "#endif\n"
+    "    o->n = 0;\n"
+    "}\n"
+    "LUBE_UNUSED static inline void lube_out_put(LubeOut *o, const char *s, size_t len) {\n"
+    "    if (len > sizeof(o->w) - o->n) lube_out_flush(o);\n"
+    "    if (len >= sizeof(o->w)) {\n"
+    "        o->flushed = 1;\n"
+    "#ifndef _WIN32\n"
+    "        ssize_t wr = write(1, s, len); (void)wr;\n"
+    "#else\n"
+    "        fwrite(s, 1, len, stdout);\n"
+    "#endif\n"
+    "        return;\n"
+    "    }\n"
+    "    memcpy((char *)o->w + o->n, s, len);\n"
+    "    o->n += len;\n"
+    "}\n"
+    "#if defined(__GNUC__) || defined(__clang__)\n"
+    "#define LUBE_ALIGN16 __attribute__((aligned(16)))\n"
+    "#else\n"
+    "#define LUBE_ALIGN16\n"
+    "#endif\n"
+    "#if defined(FE_DIVBYZERO) && defined(FE_INVALID) && defined(FE_OVERFLOW)\n"
+    "#define LUBE_DIV0_PRE(on) do { if (on) feclearexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW); } while (0)\n"
+    "#define LUBE_DIV0_POST(on, r) do { if ((on) && LUBE_UNLIKELY(fetestexcept(FE_DIVBYZERO | FE_INVALID | FE_OVERFLOW))) (r) = 1; } while (0)\n"
+    "#else\n"
+    "#define LUBE_DIV0_PRE(on) ((void)(on))\n"
+    "#define LUBE_DIV0_POST(on, r) ((void)(on), (void)(r))\n"
+    "#endif\n"
+    "LUBE_UNUSED static inline int lube_all_finite(const double *a, int64_t n) {\n"
+    "    for (int64_t i = 0; i < n; i++) if (!isfinite(a[i])) return 0;\n"
+    "    return 1;\n"
+    "}\n"
     "#define LUBE_FAIL INT64_MIN  /* a whole-number version gave up (no Number it computes is this) */\n"
     "#define LUBE_BIG 9007199254740992LL  /* 2^53: whole Numbers up to this are exact, in a double and here */\n"
     "#define LUBE_BIGD 9007199254740992.0\n"
@@ -3551,17 +4029,27 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "static LUBE_THREAD_LOCAL jmp_buf lube_jb;\n"
     "static LUBE_COLD LUBE_NOINLINE\n"
     "#if defined(__GNUC__) || defined(__clang__)\n"
-    "__attribute__((noreturn))\n"
+    "__attribute__((noreturn, unused))\n"
     "#endif\n"
     "void lube_nbail(void) { longjmp(lube_jb, 1); }\n"
-    "static int lube_nwhole(double x) {  /* a Number the whole-number versions can take (not -0) */\n"
-    "    return x >= -LUBE_BIGD && x <= LUBE_BIGD && x == floor(x) && !(x == 0 && signbit(x));\n"
+    "LUBE_UNUSED static inline int lube_imul_ovf(int64_t a, int64_t b, int64_t *out) {\n"
+    "#if defined(__GNUC__) || defined(__clang__)\n"
+    "    return __builtin_mul_overflow(a, b, out) || LUBE_OUT(*out);\n"
+    "#else\n"
+    "    double m = (double)a * (double)b;\n"
+    "    if (m > LUBE_BIGD || m < -LUBE_BIGD) return 1;\n"
+    "    *out = (int64_t)m;\n"
+    "    return 0;\n"
+    "#endif\n"
     "}\n"
-    "static inline int lube_all_whole(const double *a, int64_t n) {\n"
+    "LUBE_UNUSED static inline int lube_nwhole(double x) {  /* a Number the whole-number versions can take (not -0) */\n"
+    "    return (x >= -LUBE_BIGD) & (x <= LUBE_BIGD) & (x == floor(x)) & !(x == 0 && signbit(x));\n"
+    "}\n"
+    "LUBE_UNUSED static inline int lube_all_whole(const double *a, int64_t n) {\n"
     "    for (int64_t i = 0; i < n; i++) if (!lube_nwhole(a[i])) return 0;\n"
     "    return 1;\n"
     "}\n"
-    "static double lube_nmod(double x, double y) {  /* x % y as Lube computes it (y is not 0) */\n"
+    "LUBE_UNUSED static inline double lube_nmod(double x, double y) {  /* x % y as Lube computes it (y is not 0) */\n"
     "    if (fabs(x) < 9e15 && fabs(y) < 9e15 && x == floor(x) && y == floor(y)) {\n"
     "        int64_t q = (int64_t)x % (int64_t)y;\n"
     "        if (q == 0) return copysign(0.0, x);\n"
@@ -3572,15 +4060,15 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "    if (r != 0 && ((r < 0) != (y < 0))) r += y;\n"
     "    return r;\n"
     "}\n"
-    "static double lube_nrange(double start, double end, int inclusive) {  /* see range_length */\n"
+    "LUBE_UNUSED static inline double lube_nrange(double start, double end, int inclusive) {  /* see range_length */\n"
     "    double span = end - start;\n"
     "    if (span < 0) return 0;\n"
     "    double n = inclusive ? floor(span + 1e-9) + 1 : ceil(span - 1e-9);\n"
     "    return n > 0 ? n : 0;\n"
     "}\n"
-    "static double lube_nround(double x) { return lube_round(x); }\n"
+    "LUBE_UNUSED static inline double lube_nround(double x) { return lube_round(x); }\n"
     ,
-    "static int lube_nidx(int64_t n, double d, int64_t *k) {  /* a list position, as list_index finds it */\n"
+    "LUBE_UNUSED static inline int lube_nidx(int64_t n, double d, int64_t *k) {  /* a list position, as list_index finds it */\n"
     "    if (d != floor(d)) return 1;\n"
     "    if (d < 0) d += (double)n;\n"
     "    if (!(d >= 0 && d < (double)n)) return 1;\n"
@@ -3591,10 +4079,10 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "/* the fn's own lists: push and repeat as the VM does (1: the VM says what is wrong) */\n"
     "#define LUBE_NLIST(T, E)                                                                  \\\n"
     "    typedef struct { E *a; int64_t n, cap; } T;                                           \\\n"
-    "    static int T##_push(T *l, E v) {                                                      \\\n"
+    "    LUBE_UNUSED static inline int T##_push(T *l, E v) {                                   \\\n"
     "        if ((size_t)l->n >= LUBE_MAX_ITEMS) return 1;                                     \\\n"
     "        if (l->n == l->cap) {                                                             \\\n"
-    "            int64_t cap = l->cap ? l->cap * 2 : 8;                                        \\\n"
+    "            int64_t cap = l->cap ? l->cap * 2 : 64;                                       \\\n"
     "            E *a = realloc(l->a, sizeof(E) * (size_t)cap);                                \\\n"
     "            if (!a) return 1;                                                             \\\n"
     "            l->a = a;                                                                     \\\n"
@@ -3603,7 +4091,7 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "        l->a[l->n++] = v;                                                                 \\\n"
     "        return 0;                                                                         \\\n"
     "    }                                                                                     \\\n"
-    "    static inline int T##_repeat_i(T *out, const T *src, int64_t k) {                   \\\n"
+    "    LUBE_UNUSED static inline int T##_repeat_i(T *out, const T *src, int64_t k) {         \\\n"
     "        if (k < 0) return 1;                                                              \\\n"
     "        if (src->n == 0) k = 0;                                                           \\\n"
     "        if ((uint64_t)k > LUBE_MAX_ITEMS / (size_t)(src->n ? src->n : 1)) return 1;       \\\n"
@@ -3617,7 +4105,7 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "        out->n = out->cap = total;                                                        \\\n"
     "        return 0;                                                                         \\\n"
     "    }                                                                                     \\\n"
-    "    static inline int T##_repeat(T *out, const T *src, double times) {                    \\\n"
+    "    LUBE_UNUSED static inline int T##_repeat(T *out, const T *src, double times) {        \\\n"
     "        if (!(times >= 0) || times != floor(times)) return 1;                             \\\n"
     "        if (src->n == 0) times = 0;                                                       \\\n"
     "        if (times > (double)(LUBE_MAX_ITEMS / (size_t)(src->n ? src->n : 1))) return 1;   \\\n"
@@ -3626,20 +4114,20 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     ,
     "LUBE_NLIST(LubeNNum, double)\n"
     "LUBE_NLIST(LubeNBool, unsigned char)\n"
-    "static double lube_nlog2(double x, double base) { return lube_m_log(x) / lube_m_log(base); }\n"
-    "static inline int lube_nv_len(Value v, int64_t *n) {  /* values (NT_VAL): a list's length... */\n"
+    "LUBE_UNUSED static inline double lube_nlog2(double x, double base) { return lube_m_log(x) / lube_m_log(base); }\n"
+    "LUBE_UNUSED static inline int lube_nv_len(Value v, int64_t *n) {  /* values (NT_VAL): a list's length... */\n"
     "    if (!IS_LIST(v)) return 1;\n"
     "    *n = (int64_t)AS_LIST(v)->count;\n"
     "    return 0;\n"
     "}\n"
-    "static inline int lube_nv_index_nn(Value v, int64_t k, Value *out) {\n"
+    "LUBE_UNUSED static inline int lube_nv_index_nn(Value v, int64_t k, Value *out) {\n"
     "    if (!IS_LIST(v)) return 1;\n"
     "    ObjList *l = AS_LIST(v);\n"
     "    if ((uint64_t)k >= (uint64_t)l->count) return 1;\n"
     "    *out = l->items[k];\n"
     "    return 0;\n"
     "}\n"
-    "static inline int lube_nv_index_i(Value v, int64_t k, Value *out) {\n"
+    "LUBE_UNUSED static inline int lube_nv_index_i(Value v, int64_t k, Value *out) {\n"
     "    if (!IS_LIST(v)) return 1;\n"
     "    ObjList *l = AS_LIST(v);\n"
     "    int64_t n = (int64_t)l->count;\n"
@@ -3648,20 +4136,20 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "    *out = l->items[k];\n"
     "    return 0;\n"
     "}\n"
-    "static inline int lube_nv_index(Value v, double d, Value *out) {  /* ...an item (borrowed), as the VM finds it... */\n"
+    "LUBE_UNUSED static inline int lube_nv_index(Value v, double d, Value *out) {  /* ...an item (borrowed), as the VM finds it... */\n"
     "    int64_t k;\n"
     "    if (!IS_LIST(v) || lube_nidx((int64_t)AS_LIST(v)->count, d, &k)) return 1;\n"
     "    *out = AS_LIST(v)->items[k];\n"
     "    return 0;\n"
     "}\n"
-    "static inline int lube_nv_num(Value v, double *d) {  /* ...a Number, a Bool (else: the VM runs the call) */\n"
+    "LUBE_UNUSED static inline int lube_nv_num(Value v, double *d) {  /* ...a Number, a Bool (else: the VM runs the call) */\n"
     "    if (!IS_NUM(v)) return 1;\n"
     "    *d = v.as.number;\n"
     "    return 0;\n"
     "}\n"
     ,
     "/* Sized-integer native helpers (used by ns_* functions) */\n"
-    "static inline uint64_t lube_s_bswap(uint64_t u, unsigned w) {\n"
+    "LUBE_UNUSED static inline uint64_t lube_s_bswap(uint64_t u, unsigned w) {\n"
     "    if (w == 16) return ((u & 0xffULL) << 8) | ((u >> 8) & 0xffULL);\n"
     "    if (w == 32) return ((u & 0xffULL) << 24) | ((u & 0xff00ULL) << 8) | ((u >> 8) & 0xff00ULL) | ((u >> 24) & 0xffULL);\n"
     "    if (w == 64) return ((u & 0xffULL) << 56) | ((u & 0xff00ULL) << 40) | ((u & 0xff0000ULL) << 24) |\n"
@@ -3669,42 +4157,42 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "                        ((u >> 40) & 0xff00ULL) | ((u >> 56) & 0xffULL);\n"
     "    return u;\n"
     "}\n"
-    "static inline int64_t lube_s_clz(uint64_t u, unsigned w) {\n"
+    "LUBE_UNUSED static inline int64_t lube_s_clz(uint64_t u, unsigned w) {\n"
     "    int64_t n = 0;\n"
     "    for (unsigned i = w; i > 0; i--) { if (u & (1ULL << (i - 1))) break; n++; }\n"
     "    return n;\n"
     "}\n"
-    "static inline int64_t lube_s_ctz(uint64_t u, unsigned w) {\n"
+    "LUBE_UNUSED static inline int64_t lube_s_ctz(uint64_t u, unsigned w) {\n"
     "    int64_t n = 0;\n"
     "    for (unsigned i = 0; i < w; i++) { if (u & (1ULL << i)) break; n++; }\n"
     "    return n;\n"
     "}\n"
-    "static inline int64_t lube_s_pop(uint64_t u) {\n"
+    "LUBE_UNUSED static inline int64_t lube_s_pop(uint64_t u) {\n"
     "    int64_t n = 0; for (; u; u &= u - 1) n++; return n;\n"
     "}\n"
-    "static inline int lube_s_sdiv(int64_t a, int64_t b, int64_t *r) {\n"
+    "LUBE_UNUSED static inline int lube_s_sdiv(int64_t a, int64_t b, int64_t *r) {\n"
     "    if (b == 0 || (a == INT64_MIN && b == -1)) return 1;\n"
     "    int64_t q = a / b;\n"
     "    if (a % b != 0 && ((a < 0) != (b < 0))) q--;\n"
     "    *r = q; return 0;\n"
     "}\n"
-    "static inline int lube_s_smod(int64_t a, int64_t b, int64_t *r) {\n"
+    "LUBE_UNUSED static inline int lube_s_smod(int64_t a, int64_t b, int64_t *r) {\n"
     "    if (b == 0) return 1;\n"
     "    int64_t q = b == -1 ? 0 : a % b;\n"
     "    if (q != 0 && ((q < 0) != (b < 0))) q += b;\n"
     "    *r = q; return 0;\n"
     "}\n"
-    "static inline int lube_s_smul64(int64_t a, int64_t b, int64_t *r) {\n"
+    "LUBE_UNUSED static inline int lube_s_smul64(int64_t a, int64_t b, int64_t *r) {\n"
     "    if (a == 0 || b == 0) { *r = 0; return 0; }\n"
     "    if (a > 0 ? (b > 0 ? a > INT64_MAX / b : b < INT64_MIN / a)\n"
     "              : (b > 0 ? a < INT64_MIN / b : a < INT64_MAX / b)) return 1;\n"
     "    *r = a * b; return 0;\n"
     "}\n"
-    "static inline double lube_s_bcf32(uint32_t u) { float f; memcpy(&f, &u, 4); return (double)f; }\n"
-    "static inline uint32_t lube_s_bcu32(double d) { float f = (float)d; uint32_t u; memcpy(&u, &f, 4); return u; }\n"
-    "static inline double lube_s_bcf64(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }\n"
-    "static inline uint64_t lube_s_bcu64(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }\n"
-    "static inline int lube_s_unbox_i(Value v, int k, int64_t *so, uint64_t *uo) {\n"
+    "LUBE_UNUSED static inline double lube_s_bcf32(uint32_t u) { float f; memcpy(&f, &u, 4); return (double)f; }\n"
+    "LUBE_UNUSED static inline uint32_t lube_s_bcu32(double d) { float f = (float)d; uint32_t u; memcpy(&u, &f, 4); return u; }\n"
+    "LUBE_UNUSED static inline double lube_s_bcf64(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }\n"
+    "LUBE_UNUSED static inline uint64_t lube_s_bcu64(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }\n"
+    "LUBE_UNUSED static inline int lube_s_unbox_i(Value v, int k, int64_t *so, uint64_t *uo) {\n"
     "    if (IS_INT(v) && v.ikind == k) { if (IK_SIGNED(k)) *so = v.as.i; else *uo = v.as.u; return 0; }\n"
     "    if (IS_NUM(v)) {\n"
     "        Value c;\n"
@@ -3714,8 +4202,31 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "    }\n"
     "    return 1;\n"
     "}\n"
+    "LUBE_UNUSED static inline int lube_s_cmp_res(int rel, int op) {\n"
+    "    return op == 0 ? rel < 0 : op == 1 ? rel <= 0 : op == 2 ? rel > 0 : op == 3 ? rel >= 0 : op == 4 ? rel == 0 : rel != 0;\n"
+    "}\n"
+    "LUBE_UNUSED static inline int lube_s_cmp_id(int64_t i, double d, int op) {\n"
+    "    if (d != d) return op == 5;\n"
+    "    if (d < -9223372036854775808.0) return lube_s_cmp_res(1, op);\n"
+    "    if (d >= 9223372036854775808.0) return lube_s_cmp_res(-1, op);\n"
+    "    double f = floor(d);\n"
+    "    int64_t di = (int64_t)f;\n"
+    "    if (i < di) return lube_s_cmp_res(-1, op);\n"
+    "    if (i > di) return lube_s_cmp_res(1, op);\n"
+    "    return lube_s_cmp_res(d > f ? -1 : 0, op);\n"
+    "}\n"
+    "LUBE_UNUSED static inline int lube_s_cmp_ud(uint64_t u, double d, int op) {\n"
+    "    if (d != d) return op == 5;\n"
+    "    if (d < 0.0) return lube_s_cmp_res(1, op);\n"
+    "    if (d >= 18446744073709551616.0) return lube_s_cmp_res(-1, op);\n"
+    "    double f = floor(d);\n"
+    "    uint64_t du = (uint64_t)f;\n"
+    "    if (u < du) return lube_s_cmp_res(-1, op);\n"
+    "    if (u > du) return lube_s_cmp_res(1, op);\n"
+    "    return lube_s_cmp_res(d > f ? -1 : 0, op);\n"
+    "}\n"
     ,
-    "static inline int lube_nv_bool(Value v, int *b) {\n"
+    "LUBE_UNUSED static inline int lube_nv_bool(Value v, int *b) {\n"
     "    if (!IS_BOOL(v)) return 1;\n"
     "    *b = v.as.boolean;\n"
     "    return 0;\n"
@@ -3769,7 +4280,12 @@ static void shake_list(Shake *k, NodeList *l) {
 }
 
 static void shake_func(Shake *k, FuncDecl *d) {
-    for (int i = 0; i < d->nparams; i++) shake_walk(k, d->defaults[i]);
+    for (int i = 0; i < d->nparams; i++) {
+        shake_walk(k, d->defaults[i]);
+        if (d->types && d->types[i].set && d->types[i].d.kind == TD_CLASS && d->types[i].cls)
+            shake_name(k, d->types[i].cls);
+    }
+    if (d->ret.set && d->ret.d.kind == TD_CLASS && d->ret.cls) shake_name(k, d->ret.cls);
     shake_walk(k, d->body);
 }
 
@@ -3825,6 +4341,7 @@ static void shake_walk(Shake *k, Node *n) {
         break;
     case N_LET: shake_walk(k, n->as.let.value); break;
     case N_BLOCK: shake_list(k, &n->as.block.stmts); break;
+    case N_UNSAFE: shake_walk(k, n->as.unsafe_b.body); break;
     case N_IF:
         shake_walk(k, n->as.if_s.cond);
         shake_walk(k, n->as.if_s.then_branch);
@@ -3866,6 +4383,447 @@ static void shake_run(Shake *k) {
  * it may use every built-in. */
 static int shake_uses(Interp *I, ObjMap *used, const char *name) {
     return map_get(used, OBJ_VAL(lube_intern(I, name, strlen(name))), NULL);
+}
+
+static const char *const STD_REFLECT[] = {
+    "class_of", "parent_of", "fields", "methods", "signature", "get_field",
+    "set_field", "call_method", "has_method", "classes", "find_class", "globals", NULL};
+static const char *const STD_ISOLATES[] = {
+    "channel", "Channel", "send", "receive", "try_receive", "close", "take", "spawn", "cores", "parallel_map", NULL};
+static const char *const STD_IO[] = {"Bytes", "sleep", "now", NULL};
+static const char *const STD_MONEY[] = {"m", "Money", "currency", "add_currency", NULL};
+
+static int shake_any(Interp *I, ObjMap *used, const char *const *names) {
+    for (size_t i = 0; names[i]; i++)
+        if (shake_uses(I, used, names[i])) return 1;
+    return 0;
+}
+
+static int in_name_list(const char *s, const char *const *names) {
+    for (size_t i = 0; names[i]; i++)
+        if (!strcmp(s, names[i])) return 1;
+    return 0;
+}
+
+static int eval_const_expr(const Gen *g, Node *e, const double *pvals, int npvals, double *out) {
+    Value cv;
+    double l, r;
+    if (!e) return 0;  /* LCOV_EXCL_LINE */
+    if (e->kind == N_LITERAL && IS_NUM(e->as.literal)) {
+        *out = e->as.literal.as.number;
+        return isfinite(*out);
+    }
+    if (e->kind == N_VAR && e->as.var.kind == VAR_LOCAL && pvals && e->as.var.index >= 1 && e->as.var.index <= npvals) {
+        *out = pvals[e->as.var.index - 1];
+        return isfinite(*out);
+    }
+    if (e->kind == N_VAR && e->as.var.kind == VAR_GLOBAL && g->consts && map_get(g->consts, OBJ_VAL(e->as.var.name), &cv)) {
+        *out = cv.as.number;
+        return isfinite(*out);
+    }
+    if (e->kind == N_UNARY && e->as.unary.op == T_MINUS && eval_const_expr(g, e->as.unary.operand, pvals, npvals, &l)) {
+        *out = -l;
+        return isfinite(*out);
+    }
+    if (e->kind == N_BINARY && (e->as.binary.op == T_PLUS || e->as.binary.op == T_MINUS || e->as.binary.op == T_STAR ||
+                                e->as.binary.op == T_SLASH) &&
+        eval_const_expr(g, e->as.binary.left, pvals, npvals, &l) &&
+        eval_const_expr(g, e->as.binary.right, pvals, npvals, &r) && (e->as.binary.op != T_SLASH || r != 0)) {
+        *out = e->as.binary.op == T_PLUS ? l + r : e->as.binary.op == T_MINUS ? l - r : e->as.binary.op == T_STAR ? l * r : l / r;
+        return isfinite(*out);
+    }
+    return 0;
+}
+
+typedef struct {
+    ObjString *key;
+    int cls_idx;
+    int nfields;
+    ObjString *fnames[LUBE_REC_MAX];
+    double fdefs[LUBE_REC_MAX];
+    FuncDecl *ctor;
+} AotClass;
+
+typedef struct {
+    ObjString *name;
+    int id;
+    int cls_idx;
+    int ac_idx;
+    int is_list;
+    int is_var;
+    int count;
+} AotVar;
+
+typedef struct {
+    Gen *g;
+    AotClass classes[16];
+    int nclasses;
+    AotVar vars[16];
+    int nvars;
+} AotCtx;
+
+static int aot_add_class(AotCtx *ax, Node *s) {
+    Gen *g = ax->g;
+    Value cnt;
+    int nf = s->as.klass.fields.count;
+    if (s->as.klass.parent || ax->nclasses >= 16 || nf < 1 || nf > LUBE_REC_MAX ||
+        !map_get(g->declared, OBJ_VAL(s->as.klass.var.name), &cnt) || cnt.as.number != 1) return 0;
+    AotClass ac;
+    memset(&ac, 0, sizeof ac);
+    ac.key = s->as.klass.var.name;
+    while (ac.cls_idx < g->nclasses && g->classes[ac.cls_idx].node != s) ac.cls_idx++;
+    ac.nfields = nf;
+    for (int i = 0; i < nf; i++) {
+        Node *f = s->as.klass.fields.items[i];
+        ac.fnames[i] = f->as.let.var.name;
+        if (!eval_const_expr(g, f->as.let.value, NULL, 0, &ac.fdefs[i])) return 0;
+    }
+    if (s->as.klass.ctor) {
+        FuncDecl *cd = s->as.klass.ctor->as.func;
+        if (cd->is_arrow || !cd->body || cd->body->kind != N_BLOCK || cd->nparams - 1 > NATIVE_MAX_PARAMS) return 0;
+        for (int p = 1; p < cd->nparams; p++) if (cd->defaults[p]) return 0;
+        ac.ctor = cd;
+    }
+    ax->classes[ax->nclasses++] = ac;
+    return 1;
+}
+
+static int aot_eval_instance(const AotCtx *ax, Node *call, int *want_ac, double *out) {
+    if (call->kind != N_CALL || call->as.call.callee->kind != N_VAR || call->as.call.callee->as.var.kind != VAR_GLOBAL) return 0;
+    int k = 0;
+    while (k < ax->nclasses && ax->classes[k].key != call->as.call.callee->as.var.name) k++;
+    if (k == ax->nclasses || (*want_ac >= 0 && k != *want_ac)) return 0;
+    *want_ac = k;
+    const AotClass *ac = &ax->classes[k];
+    memcpy(out, ac->fdefs, sizeof(double) * (size_t)ac->nfields);
+    int np = ac->ctor ? ac->ctor->nparams - 1 : 0;
+    if (call->as.call.args.count != np) return 0;
+    double pvals[NATIVE_MAX_PARAMS];
+    for (int p = 0; p < np; p++)
+        if (!eval_const_expr(ax->g, call->as.call.args.items[p], NULL, 0, &pvals[p])) return 0;
+    NodeList *cs = ac->ctor ? &ac->ctor->body->as.block.stmts : NULL;
+    for (int si = 0; cs && si < cs->count; si++) {
+        Node *st = cs->items[si], *as = st->kind == N_EXPR ? st->as.expr : NULL;
+        Node *tg = as && as->kind == N_ASSIGN && as->as.assign.op == T_ASSIGN ? as->as.assign.target : NULL;
+        if (!tg || tg->kind != N_FIELD || tg->as.field.object->kind != N_VAR ||
+            tg->as.field.object->as.var.kind != VAR_LOCAL || tg->as.field.object->as.var.index != 0) return 0;
+        int fi = 0;
+        while (fi < ac->nfields && ac->fnames[fi] != tg->as.field.name) fi++;
+        if (fi == ac->nfields || !eval_const_expr(ax->g, as->as.assign.value, pvals, np, &out[fi])) return 0;
+    }
+    return 1;
+}
+
+static int aot_add_var(AotCtx *ax, Node *s, StrBuf *b) {
+    Value cnt;
+    Node *init = s->as.let.value;
+    int is_list = init->kind == N_LIST;
+    Node **items = is_list ? init->as.items.items : &init;
+    int count = is_list ? init->as.items.count : 1, ac_idx = -1;
+    if (ax->nvars >= 16 || count < 1 || count > 16 || (!is_list && init->kind != N_CALL) ||
+        !map_get(ax->g->declared, OBJ_VAL(s->as.let.var.name), &cnt) || cnt.as.number != 1) return 0;
+    double vals[16 * LUBE_REC_MAX];
+    for (int r = 0; r < count; r++) {
+        double row[LUBE_REC_MAX];
+        if (!aot_eval_instance(ax, items[r], &ac_idx, row)) return 0;
+        memcpy(vals + r * ax->classes[ac_idx].nfields, row, sizeof(double) * (size_t)ax->classes[ac_idx].nfields);
+    }
+    int id = ax->nvars, nf = ax->classes[ac_idx].nfields;
+    sb_printf(b, "    LUBE_ALIGN16 double avr_%d[%d] = {", id, count * nf);
+    for (int k = 0; k < count * nf; k++) {
+        char lit[64];
+        number_literal(lit, vals[k]);
+        sb_printf(b, "%s%s", k ? ", " : "", lit);
+    }
+    sb_puts(b, "};\n");
+    AotVar av = {s->as.let.var.name, id, ax->classes[ac_idx].cls_idx, ac_idx, is_list, s->as.let.is_var, count};
+    ax->vars[ax->nvars++] = av;
+    return 1;
+}
+
+static int host_nwhole(double x) {
+    return x >= -9007199254740992.0 && x <= 9007199254740992.0 && x == floor(x) && !(x == 0 && signbit(x));
+}
+
+static int emit_aot_cand_call(const AotCtx *ax, Cand *ck, Node **argv, int argc, int want_num, StrBuf *b) {
+    Gen *g = ax->g;
+    if (!ck || !ck->ok || ck->ret != (want_num ? NT_NUM : NT_NONE) || ck->d->nparams != argc) return 0;
+    int ci = (int)(ck - g->cands), has_rec = ck->loop || ck->method;
+    double dvals[NATIVE_MAX_PARAMS];
+    const AotVar *avs[NATIVE_MAX_PARAMS];
+    int nfs[NATIVE_MAX_PARAMS], fmap[NATIVE_MAX_PARAMS][LUBE_REC_MAX];
+    for (int p = 0; p < argc; p++) {
+        int t = ck->params[p];
+        avs[p] = NULL;
+        nfs[p] = 0;
+        if (!RECORD(t) && (t != NT_NUM || ck->loop)) return 0;
+        if (t == NT_NUM) {
+            if (ck->d->modes[p] == PARAM_REF || !eval_const_expr(g, argv[p], NULL, 0, &dvals[p])) return 0;
+        } else {
+            has_rec = 1;
+            Node *vn = argv[p];
+            if (!ck->loop && !(ck->method && p == 0)) {
+                if ((ck->d->modes[p] == PARAM_REF) != (vn->kind == N_REF)) return 0;
+                if (vn->kind == N_REF) vn = vn->as.expr;
+            }
+            if (vn->kind != N_VAR || vn->as.var.kind != VAR_GLOBAL) return 0;
+            int vi = 0;
+            while (vi < ax->nvars && ax->vars[vi].name != vn->as.var.name) vi++;
+            if (vi == ax->nvars || ax->vars[vi].is_list != (t == NT_RLIST)) return 0;
+            const AotVar *av = &ax->vars[vi];
+            if (lent_param(ck, p) && !av->is_var) return 0;
+            for (int q = 0; q < p; q++)
+                if (avs[q] == av && (lent_param(ck, p) || lent_param(ck, q))) return 0;
+            if (ck->cls[p] && ck->cls[p] - 1 != av->cls_idx) return 0;
+            int sh = shape_root(g, ck->shape[p]), nf = g->shapes[sh].n;
+            if (nf < 1) return 0;
+            const AotClass *ac = &ax->classes[av->ac_idx];
+            for (int f = 0; f < nf; f++) {
+                int cf = 0;
+                while (cf < ac->nfields && ac->fnames[cf] != g->shapes[sh].fields[f]) cf++;
+                if (cf == ac->nfields) return 0;
+                fmap[p][f] = cf;
+            }
+            avs[p] = av;
+            nfs[p] = nf;
+        }
+    }
+    if (!has_rec) {
+        sb_printf(b, "    { double ca[%d] = {", argc + 1);
+        for (int p = 0; p < argc; p++) {
+            char lit[64];
+            number_literal(lit, dvals[p]);
+            sb_printf(b, "%s, ", lit);
+        }
+        sb_printf(b, "0.0}%s; if (w_%d(ca, %s, 20000)) return lube_aot_fallback(&mb, argc, argv); }\n",
+                  want_num ? "" : ", cd = 0", ci, want_num ? "&cr" : "&cd");
+        return 1;
+    }
+    sb_puts(b, "    {\n        int cr_ok = 0; double cdummy = 0; (void)cdummy;\n");
+    for (int p = 0; p < argc; p++) {
+        if (!avs[p]) continue;
+        const AotVar *av = avs[p];
+        int nf = nfs[p], cnf = ax->classes[av->ac_idx].nfields;
+        sb_printf(b, "        LUBE_ALIGN16 double ab%d[%d];\n        const unsigned char mp%d[%d] = {",
+                  p, av->count * nf, p, nf);
+        for (int f = 0; f < nf; f++) sb_printf(b, "%d%s", fmap[p][f], f + 1 < nf ? ", " : "};\n");
+        sb_printf(b, "        for (int r = 0; r < %d; r++) for (int f = 0; f < %d; f++) ab%d[r * %d + f] = avr_%d[r * %d + mp%d[f]];\n",
+                  av->count, nf, p, nf, av->id, cnf, p);
+    }
+    int consts_whole = 1;
+    for (int p = 0; p < argc; p++)
+        if (!avs[p] && !host_nwhole(dvals[p])) consts_whole = 0;
+    if (ck->ok_int && consts_whole) {
+        sb_puts(b, "        if (LUBE_LIKELY(1");
+        for (int p = 0; p < argc; p++) {
+            if (avs[p]) sb_printf(b, " & lube_all_whole(ab%d, %d)", p, avs[p]->count * nfs[p]);
+        }
+        sb_puts(b, ")) {\n");
+        for (int p = 0; p < argc; p++)
+            if (avs[p]) sb_printf(b, "            int64_t ib%d[%d]; for (int j = 0; j < %d; j++) ib%d[j] = (int64_t)ab%d[j];\n",
+                                  p, avs[p]->count * nfs[p], avs[p]->count * nfs[p], p, p);
+        sb_printf(b, "            int64_t ir = ni_%d(", ci);
+        for (int p = 0; p < argc; p++) {
+            if (avs[p]) sb_printf(b, ck->params[p] == NT_RLIST ? "ib%d, %d, " : "ib%d, ", p, avs[p]->count);
+            else sb_printf(b, "(%lldLL), ", (long long)(int64_t)dvals[p]);
+        }
+        sb_puts(b, "20000);\n            if (ir != LUBE_FAIL) {\n");
+        for (int p = 0; p < argc; p++)
+            if (avs[p] && lent_param(ck, p))
+                sb_printf(b, "                for (int j = 0; j < %d; j++) ab%d[j] = (double)ib%d[j];\n",
+                          avs[p]->count * nfs[p], p, p);
+        if (want_num) sb_puts(b, "                cr = (double)ir;\n");
+        sb_puts(b, "                cr_ok = 1;\n            }\n        }\n");
+    }
+    if (loop_has_nl(ck)) {
+        sb_printf(b, "        if (!cr_ok) {\n            double * volatile vp0 = ab0;\n"
+                     "            LUBE_DIV0_PRE(%d);\n            int rf = nl_%d(vp0, &cdummy, 20000);\n"
+                     "            LUBE_DIV0_POST(%d, rf);\n            if (rf) return lube_aot_fallback(&mb, argc, argv);\n        }\n",
+                  ck->uses_div0, ci, ck->uses_div0);
+    } else {
+        sb_printf(b, "        if (!cr_ok) {\n            LUBE_DIV0_PRE(%d);\n            int rf = nf_%d(", ck->uses_div0, ci);
+        for (int p = 0; p < argc; p++) {
+            char lit[64];
+            if (avs[p]) sb_printf(b, ck->params[p] == NT_RLIST ? "ab%d, %d, " : "ab%d, ", p, avs[p]->count);
+            else { number_literal(lit, dvals[p]); sb_printf(b, "%s, ", lit); }
+        }
+        sb_printf(b, "%s, 20000);\n            LUBE_DIV0_POST(%d, rf);\n"
+                     "            if (rf) return lube_aot_fallback(&mb, argc, argv);\n        }\n",
+                  want_num ? "&cr" : "&cdummy", ck->uses_div0);
+    }
+    for (int p = 0; p < argc; p++) {
+        if (!avs[p] || !lent_param(ck, p)) continue;
+        const AotVar *av = avs[p];
+        int nf = nfs[p], cnf = ax->classes[av->ac_idx].nfields;
+        sb_printf(b, "        for (int r = 0; r < %d; r++) for (int f = 0; f < %d; f++) avr_%d[r * %d + mp%d[f]] = ab%d[r * %d + f];\n",
+                  av->count, nf, av->id, cnf, p, p, nf);
+    }
+    sb_puts(b, "    }\n");
+    return 1;
+}
+
+static int emit_aot_num_expr(const AotCtx *ax, Node *a, StrBuf *b) {
+    Gen *g = ax->g;
+    double dv;
+    if (eval_const_expr(g, a, NULL, 0, &dv)) {
+        char lit[64];
+        number_literal(lit, dv);
+        sb_printf(b, "    cr = %s;\n", lit);
+        return 1;
+    }
+    if (a->kind == N_CALL && a->as.call.callee->kind == N_VAR && a->as.call.callee->as.var.kind == VAR_GLOBAL) {
+        Cand *ck = cand_for(g, a->as.call.callee->as.var.name);
+        if (ck && !ck->loop && !ck->method)
+            return emit_aot_cand_call(ax, ck, a->as.call.args.items, a->as.call.args.count, 1, b);
+    }
+    if (a->kind == N_METHOD && a->as.method.object->kind == N_VAR && a->as.method.object->as.var.kind == VAR_GLOBAL &&
+        a->as.method.args.count + 1 <= NATIVE_MAX_PARAMS) {
+        int vi = 0;
+        while (vi < ax->nvars && ax->vars[vi].name != a->as.method.object->as.var.name) vi++;
+        FuncDecl *md = (vi < ax->nvars && !ax->vars[vi].is_list) ? own_method(g, ax->vars[vi].cls_idx, a->as.method.name) : NULL;
+        Cand *mc = NULL;
+        for (int i = 0; md && i < g->ncands; i++) if (g->cands[i].d == md && g->cands[i].ok) mc = &g->cands[i];
+        Node *margv[NATIVE_MAX_PARAMS];
+        margv[0] = a->as.method.object;
+        for (int i = 0; i < a->as.method.args.count; i++) margv[i + 1] = a->as.method.args.items[i];
+        return mc ? emit_aot_cand_call(ax, mc, margv, a->as.method.args.count + 1, 1, b) : 0;
+    }
+    return 0;
+}
+
+static int emit_main_print_arg(const AotCtx *ax, Node *a, StrBuf *b) {
+    Gen *g = ax->g;
+    if (a->kind == N_LITERAL && IS_TEXT(a->as.literal)) {
+        size_t len;
+        const char *s = text_chars(&a->as.literal, &len);
+        if (len == 0) return 1;
+        for (size_t off = 0; off < len; off += 512) {
+            size_t chunk = len - off < 512 ? len - off : 512;
+            sb_puts(b, "    lube_out_put(&mb, \"");
+            for (size_t k = 0; k < chunk; k++) sb_printf(b, "\\%03o", (unsigned)(unsigned char)s[off + k]);
+            sb_printf(b, "\", %lu);\n", (unsigned long)chunk);
+        }
+        return 1;
+    }
+    ObjString *fn = (a->kind == N_CALL && a->as.call.callee->kind == N_VAR &&
+                     a->as.call.callee->as.var.kind == VAR_GLOBAL) ? a->as.call.callee->as.var.name : NULL;
+    if (fn && !strcmp(fn->chars, "fixed") && !map_get(g->declared, OBJ_VAL(fn), NULL) &&
+        (a->as.call.args.count == 1 || a->as.call.args.count == 2)) {
+        double dg = 2;
+        StrBuf sub;
+        sb_init(&sub);
+        int ok_fx = (a->as.call.args.count == 1 ||
+                     (eval_const_expr(g, a->as.call.args.items[1], NULL, 0, &dg) && dg >= 0 && dg <= 20 && dg == floor(dg))) &&
+                    emit_aot_num_expr(ax, a->as.call.args.items[0], &sub);
+        if (ok_fx)
+            sb_printf(b, "    { double cr = 0; char nb[512];\n%s    int nl = snprintf(nb, sizeof nb, \"%%.*f\", %d, cr);"
+                         " if (nl > 0) lube_out_put(&mb, nb, (size_t)nl); }\n", sub.data, (int)dg);
+        sb_free(&sub);
+        return ok_fx;
+    }
+    StrBuf sub;
+    sb_init(&sub);
+    if (emit_aot_num_expr(ax, a, &sub)) {
+        sb_printf(b, "    { double cr = 0; char nb[64];\n%s    format_number(nb, sizeof nb, cr);"
+                     " lube_out_put(&mb, nb, strlen(nb)); }\n", sub.data);
+        sb_free(&sub);
+        return 1;
+    }
+    sb_free(&sub);
+    SysCand *sk = fn ? sys_cand_for(g, fn) : NULL;
+    double vals[NATIVE_MAX_PARAMS];
+    if (!sk || !sk->ok || !ST_IS_INT(sk->ret) || sk->d->nparams != a->as.call.args.count) return 0;
+    for (int i = 0; i < a->as.call.args.count; i++) {
+        int pt = sk->params[i];
+        double hi = ST_IS_SIGNED(pt) ? (pt == ST_I64 ? 9223372036854775808.0 : (double)SYS_SMAX[pt] + 1.0)
+                                     : (pt == ST_U64 ? 18446744073709551616.0 : (double)SYS_UMAX[pt] + 1.0);
+        double lo = ST_IS_SIGNED(pt) ? (double)SYS_SMIN[pt] : 0.0;
+        if (!ST_IS_INT(pt) || !eval_const_expr(g, a->as.call.args.items[i], NULL, 0, &vals[i]) ||
+            vals[i] != floor(vals[i]) || vals[i] < lo || vals[i] >= hi) return 0;
+    }
+    sb_printf(b, "    { %s sr = 0; char nb[64]; if (ns_%d(", SYS_CTYPE[sk->ret], (int)(sk - g->scands));
+    for (int i = 0; i < a->as.call.args.count; i++) {
+        int pt = sk->params[i];
+        if (ST_IS_SIGNED(pt)) {
+            if (vals[i] == -9223372036854775808.0) sb_printf(b, "(%s)INT64_MIN, ", SYS_CTYPE[pt]);
+            else sb_printf(b, "(%s)%lldLL, ", SYS_CTYPE[pt], (long long)(int64_t)vals[i]);
+        } else {
+            sb_printf(b, "(%s)%lluULL, ", SYS_CTYPE[pt], (unsigned long long)(uint64_t)vals[i]);
+        }
+    }
+    sb_printf(b, "&sr, 20000)) return lube_aot_fallback(&mb, argc, argv); int nl = snprintf(nb, sizeof nb, \"%s\", (%s)sr);"
+                 " if (nl > 0) lube_out_put(&mb, nb, (size_t)nl); }\n",
+              ST_IS_SIGNED(sk->ret) ? "%lld" : "%llu", ST_IS_SIGNED(sk->ret) ? "long long" : "unsigned long long");
+    return 1;
+}
+
+static int emit_native_main(Gen *g, Interp *I, int natives, int fast, int small, int nfiles, Node **trees, StrBuf *c) {
+    ObjString *pr = lube_intern(I, "print", 5);
+    int ok = natives && fast && !small && nfiles == 1 && !map_get(g->declared, OBJ_VAL(pr), NULL), has_print = 0;
+    AotCtx ax;
+    memset(&ax, 0, sizeof ax);
+    ax.g = g;
+    StrBuf b;
+    sb_init(&b);
+    NodeList *stmts = ok ? &trees[0]->as.block.stmts : NULL;
+    for (int i = 0; ok && i < stmts->count; i++) {
+        Node *s = stmts->items[i];
+        if (s->kind == N_LET && (s->as.let.is_fn || (!s->as.let.is_var && map_get(g->consts, OBJ_VAL(s->as.let.var.name), NULL))))
+            continue;
+        if (s->kind == N_CLASS) { ok = aot_add_class(&ax, s); continue; }
+        if (s->kind == N_LET) { ok = aot_add_var(&ax, s, &b); continue; }
+        if (s->kind == N_FOR || s->kind == N_WHILE) {
+            char key[32];
+            cfmt(key, sizeof key, "@%d", i);
+            Cand *lc = cand_for(g, lube_intern(I, key, strlen(key)));
+            Node vnodes[NATIVE_MAX_PARAMS], *largv[NATIVE_MAX_PARAMS];
+            int np = lc ? lc->d->nparams : 0;
+            for (int p = 0; p < np; p++) {
+                memset(&vnodes[p], 0, sizeof vnodes[p]);
+                vnodes[p].kind = N_VAR;
+                vnodes[p].as.var.kind = VAR_GLOBAL;
+                vnodes[p].as.var.name = lc->d->params[p];
+                largv[p] = &vnodes[p];
+            }
+            ok = emit_aot_cand_call(&ax, lc, largv, np, 0, &b);
+            continue;
+        }
+        if (s->kind == N_EXPR && s->as.expr->kind == N_CALL && s->as.expr->as.call.callee->kind == N_VAR &&
+            s->as.expr->as.call.callee->as.var.kind == VAR_GLOBAL) {
+            ObjString *fn = s->as.expr->as.call.callee->as.var.name;
+            NodeList *args = &s->as.expr->as.call.args;
+            if (fn == pr) {
+                for (int a = 0; ok && a < args->count; a++) {
+                    if (a > 0) sb_puts(&b, "    lube_out_put(&mb, \" \", 1);\n");
+                    if (!emit_main_print_arg(&ax, args->items[a], &b)) ok = 0;
+                }
+                sb_puts(&b, "    lube_out_put(&mb, \"\\n\", 1);\n");
+                has_print = 1;
+                continue;
+            }
+            Cand *ck = cand_for(g, fn);
+            if (ck && !ck->loop && !ck->method) {
+                ok = emit_aot_cand_call(&ax, ck, args->items, args->count, 0, &b);
+                continue;
+            }
+        }
+        ok = 0;
+    }
+    if (ok && has_print) {
+        if (b.data && strstr(b.data, "lube_aot_fallback"))
+            sb_puts(c, "static LUBE_COLD LUBE_NOINLINE int lube_aot_fallback(LubeOut *o, int argc, char **argv) {\n"
+                       "    if (o->flushed) lube_out_flush(o);\n"
+                       "    char stk;\n    lube_argv0 = argv[0];\n"
+                       "    Interp *I = lube_new(&stk);\n"
+                       "    int st = lube_run_bundle(I, argv[0], argc, argv);\n"
+                       "    lube_wait_isolates();\n    (void)lube_free(I);\n"
+                       "    return st >= 0 ? st : 70;\n}\n");
+        sb_printf(c, "int main(int argc, char **argv) {\n    (void)argc; (void)argv;\n"
+                     "    LubeOut mb; mb.n = 0; mb.flushed = 0;\n%s"
+                     "    lube_out_flush(&mb);\n    return 0;\n}\n", b.data);
+    }
+    sb_free(&b);
+    return ok && has_print;
 }
 
 static int shake_program(Interp *I, Node **trees, int nfiles, ObjMap *used, unsigned char **keep) {
@@ -4045,6 +5003,7 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
     g.fast = fast;
     g.declared = new_map();
     g.vars = new_map();
+    g.consts = new_map();
     Arena **arenas = xmalloc(sizeof(Arena *) * (size_t)nfiles);
     Node **trees = xmalloc(sizeof(Node *) * (size_t)nfiles);
     for (int i = 0; i < nfiles; i++) {  /* (each was checked when it was packed) */
@@ -4054,9 +5013,32 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
         NodeList *stmts = &trees[i]->as.block.stmts;
         for (int j = 0; j < stmts->count; j++) note_declared(&g, stmts->items[j]);
     }
-    ObjMap *used = new_map();  /* --small: the globals the program uses (before loops' are made locals) */
+    if (natives && nfiles == 1) {
+        NodeList *stmts = &trees[0]->as.block.stmts;
+        for (int j = 0; j < stmts->count; j++) {
+            Node *s = stmts->items[j];
+            if (s->kind == N_LET && s->as.let.is_fn) continue;
+            if (s->kind == N_CLASS) {
+                int cf_ok = !s->as.klass.parent;
+                double dummy;
+                for (int fi = 0; cf_ok && fi < s->as.klass.fields.count; fi++)
+                    cf_ok = eval_const_expr(&g, s->as.klass.fields.items[fi]->as.let.value, NULL, 0, &dummy);
+                if (cf_ok) continue;
+                break;
+            }
+            Value cnt;
+            double cv;
+            if (s->kind == N_LET && !s->as.let.is_var && map_get(g.declared, OBJ_VAL(s->as.let.var.name), &cnt) &&
+                cnt.as.number == 1 && eval_const_expr(&g, s->as.let.value, NULL, 0, &cv)) {
+                map_set(g.consts, retain(OBJ_VAL(s->as.let.var.name)), NUM_VAL(cv));
+                continue;
+            }
+            break;
+        }
+    }
+    ObjMap *used = new_map();  /* the globals the program uses (before loops' are made locals) */
     unsigned char **canrun = xmalloc(sizeof(unsigned char *) * (size_t)nfiles);
-    int every_builtin = small ? shake_program(I, trees, nfiles, used, canrun) : 1;
+    int every_builtin = shake_program(I, trees, nfiles, used, canrun);
     int fns = 0, left_out = 0;
     for (int i = 0; small && i < nfiles; i++) {  /* what cannot run stays behind: its lines emptied */
         NodeList *stmts = &trees[i]->as.block.stmts;
@@ -4064,23 +5046,29 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
             fns += (stmts->items[j]->kind == N_LET && stmts->items[j]->as.let.is_fn) || stmts->items[j]->kind == N_CLASS;
         lens[i] = shake_text(texts[i], lens[i], stmts, canrun[i], &left_out);
     }
-    int unbuilt = 0;
-    if (small) {  /* its files compiled (it has no compiler), for isolates too when it starts them */
-        int isolates = every_builtin || map_get(used, OBJ_VAL(lube_intern(I, "spawn", 5)), NULL) ||
-                       map_get(used, OBJ_VAL(lube_intern(I, "parallel_map", 12)), NULL);
-        for (int mode = RUN_FILE; mode <= (isolates ? RUN_ISOLATE : RUN_FILE); mode += RUN_ISOLATE - RUN_FILE)
-            for (int i = 0; i < nfiles; i++) {
-                Source *src = lube_add_source(I, keys[i], xstrndup(texts[i], lens[i]), lens[i]);
-                FuncDecl *d = lube_compile_source(I, src, i ? "<module>" : "<script>", mode);
-                if (d) lube_image_add(image, keys[i], mode, d);  /* (each was checked when it was packed) */
-                else unbuilt = 1;  /* LCOV_EXCL_LINE: leaving out what cannot run broke it (a bug) */
-            }
+    if (small && natives && left_out > 0) {
+        release(OBJ_VAL(g.declared));
+        release(OBJ_VAL(g.vars));
+        free(g.classes);
+        g.declared = new_map();
+        g.vars = new_map();
+        g.classes = NULL;
+        g.nclasses = 0;
+        for (int i = 0; i < nfiles; i++) {
+            arena_free(arenas[i]);
+            Source *src = lube_add_source(I, keys[i], xstrndup(texts[i], lens[i]), lens[i]);
+            trees[i] = parse_program(I, src, &arenas[i]);
+            resolve_program(I, trees[i], src, arenas[i]);
+            NodeList *stmts = &trees[i]->as.block.stmts;
+            for (int j = 0; j < stmts->count; j++) note_declared(&g, stmts->items[j]);
+        }
     }
+    int unbuilt = 0;
     for (int i = 0; natives && i < nfiles; i++) {
         NodeList *stmts = &trees[i]->as.block.stmts;
         uint64_t hash = lube_hash_text(texts[i], lens[i]);
         for (int j = 0; j < stmts->count; j++)
-            if (!small || canrun[i][j]) {
+            if (!small || left_out > 0 || canrun[i][j]) {
                 consider(&g, stmts->items[j], hash);
                 consider_sys(&g, stmts->items[j], hash);
             }
@@ -4092,7 +5080,7 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
             Node *s = stmts->items[j];
             Value n;
             if (s->kind != N_CLASS || !map_get(g.declared, OBJ_VAL(s->as.klass.var.name), &n) || n.as.number > 1 ||
-                (small && !canrun[i][j]))
+                (small && left_out == 0 && !canrun[i][j]))
                 continue;
             int k = 0;
             while (g.classes[k].node != s) k++;
@@ -4138,7 +5126,7 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
                     k->vals = 1;  /* (its untyped parameters cannot be records: values, then) */
                     for (int p = 0; p < k->d->nparams; p++)
                         if (!(k->d->types && k->d->types[p].set)) k->params[p] = NT_VAL, k->cls[p] = 0;
-                    k->ok_int = 0;
+                    k->ok_int = k->ret != NT_VAL;
                     changed = 1;
                 } else if (g.failed) {
                     if (!mode) {
@@ -4163,6 +5151,7 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
         int recs = 0;
         for (int p = 0; p < k->d->nparams; p++) recs |= RECORD(k->params[p]) || k->params[p] == NT_VAL;
         k->jmp_bail = k->ok && k->no_alloc && !k->loop && !recs && k->ret != NT_VAL;
+        k->is_leaf = k->ok && !k->loop;
         if (k->ok && !k->ok_int && !k->loop && !k->vals && !recs && k->ret != NT_VAL) {
             int has_num = 0;
             for (int p = 0; p < k->d->nparams; p++) has_num |= k->params[p] == NT_NUM;
@@ -4195,8 +5184,16 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
                     if (n->as.call.callee->kind == N_VAR) {
                         VarRef *v = &n->as.call.callee->as.var;
                         Cand *callee = v->kind == VAR_SELF ? k : v->kind == VAR_GLOBAL ? cand_for(&g, v->name) : NULL;
+                        if (callee || !(v->kind == VAR_GLOBAL && !map_get(g.declared, OBJ_VAL(v->name), NULL) &&
+                                        (builtin(v->name, n->as.call.args.count) || !strcmp(v->name->chars, "len") ||
+                                         !strcmp(v->name->chars, "push"))))
+                            k->is_leaf = 0;
                         if (callee && (!callee->jmp_bail || !k->jmp_bail) && (callee->jmp_bail || k->jmp_bail)) {
                             callee->jmp_bail = k->jmp_bail = 0;
+                            pass = 1;
+                        }
+                        if (callee && callee->uses_div0 && !k->uses_div0) {
+                            k->uses_div0 = 1;
                             pass = 1;
                         }
                     }
@@ -4256,12 +5253,69 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
                 case N_FIELD:
                     ST_PUSH(n->as.field.object);
                     break;
-                case N_METHOD:
-                    ST_PUSH(n->as.method.object);
+                case N_METHOD: {
+                    k->is_leaf = 0;
+                    Node *obj = n->as.method.object;
+                    Node *v = obj->kind == N_INDEX ? obj->as.index.object : obj;
+                    g.cur = k;
+                    Cand *m = v->kind == N_VAR && v->as.var.kind == VAR_LOCAL
+                                  ? receiver_method(&g, v->as.var.index, n->as.method.name) : NULL;
+                    if (m && m->uses_div0 && !k->uses_div0) {
+                        k->uses_div0 = 1;
+                        pass = 1;
+                    }
+                    ST_PUSH(obj);
                     for (int a = 0; a < n->as.method.args.count; a++) ST_PUSH(n->as.method.args.items[a]);
-                    break;
+                } break;
                 default: break;
                 }
+            }
+        }
+    }
+    for (int i = 0; i < g.ncands; i++) {
+        Cand *k = &g.cands[i];
+        if (!k->ok) continue;
+        size_t sp = 0;
+        ST_PUSH(k->d->body);
+        while (sp > 0) {
+            Node *n = stack[--sp];
+            if (!n) continue;
+            switch (n->kind) {
+            case N_CALL:
+                if (n->as.call.callee->kind == N_VAR) {
+                    VarRef *v = &n->as.call.callee->as.var;
+                    Cand *callee = v->kind == VAR_SELF ? k : v->kind == VAR_GLOBAL ? cand_for(&g, v->name) : NULL;
+                    if (callee && callee != k) callee->has_caller = 1;
+                    if (callee && callee->is_leaf) k->calls_leaf = 1;
+                }
+                for (int a = 0; a < n->as.call.args.count; a++) ST_PUSH(n->as.call.args.items[a]);
+                break;
+            case N_METHOD: {
+                Node *obj = n->as.method.object;
+                Node *v = obj->kind == N_INDEX ? obj->as.index.object : obj;
+                g.cur = k;
+                Cand *m = v->kind == N_VAR && v->as.var.kind == VAR_LOCAL ? receiver_method(&g, v->as.var.index, n->as.method.name) : NULL;
+                if (m && m != k) m->has_caller = 1;
+                if (m && m->is_leaf) k->calls_leaf = 1;
+                ST_PUSH(obj);
+                for (int a = 0; a < n->as.method.args.count; a++) ST_PUSH(n->as.method.args.items[a]);
+            } break;
+            case N_UNARY: ST_PUSH(n->as.unary.operand); break;
+            case N_REF: case N_EXPR: case N_RETURN: ST_PUSH(n->as.expr); break;
+            case N_LIST: for (int s = 0; s < n->as.items.count; s++) ST_PUSH(n->as.items.items[s]); break;
+            case N_TYPED_LIST: for (int s = 0; s < n->as.tlist.items.count; s++) ST_PUSH(n->as.tlist.items.items[s]); break;
+            case N_BINARY: case N_AND: case N_OR: ST_PUSH(n->as.binary.left); ST_PUSH(n->as.binary.right); break;
+            case N_ASSIGN: ST_PUSH(n->as.assign.target); ST_PUSH(n->as.assign.value); break;
+            case N_BLOCK: for (int s = 0; s < n->as.block.stmts.count; s++) ST_PUSH(n->as.block.stmts.items[s]); break;
+            case N_UNSAFE: ST_PUSH(n->as.unsafe_b.body); break;
+            case N_IF: ST_PUSH(n->as.if_s.cond); ST_PUSH(n->as.if_s.then_branch); ST_PUSH(n->as.if_s.else_branch); break;
+            case N_WHILE: ST_PUSH(n->as.while_s.cond); ST_PUSH(n->as.while_s.body); break;
+            case N_FOR: ST_PUSH(n->as.for_s.iter); ST_PUSH(n->as.for_s.body); break;
+            case N_LET: if (!n->as.let.is_fn) ST_PUSH(n->as.let.value); break;
+            case N_RANGE: ST_PUSH(n->as.range.start); ST_PUSH(n->as.range.end); break;
+            case N_INDEX: ST_PUSH(n->as.index.object); ST_PUSH(n->as.index.index); break;
+            case N_FIELD: ST_PUSH(n->as.field.object); break;
+            default: break;
             }
         }
     }
@@ -4273,36 +5327,39 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
     for (int i = 0; i < g.ncands; i++) {
         Cand *k = &g.cands[i];
         if (!k->ok) continue;
+        const char *inl = ((k->is_leaf && k->has_caller) || (k->loop && !k->ok_int)) ? "LUBE_INLINE"
+                        : k->has_caller ? "static inline" : "LUBE_NOINLINE static";
         if (k->jmp_bail) {
-            sb_printf(&c, "static inline %s nf_%d(", k->ret == NT_NONE ? "void" : "double", i);
+            sb_printf(&c, "%s %s nf_%d(", inl, k->ret == NT_NONE ? "void" : "double", i);
             emit_sig(k, 0, 1, 0, &c);
             sb_puts(&c, ";\n");
             if (k->ok_mixed) {
-                sb_printf(&c, "static inline %s nm_%d(", k->ret == NT_NONE ? "void" : "double", i);
+                sb_printf(&c, "%s %s nm_%d(", inl, k->ret == NT_NONE ? "void" : "double", i);
                 emit_sig(k, 2, 1, 0, &c);
                 sb_puts(&c, ";\n");
             }
             if (!k->ok_int) continue;
-            sb_printf(&c, "static inline %s ni_%d(", k->ret == NT_NONE ? "void" : "int64_t", i);
+            sb_printf(&c, "%s %s ni_%d(", inl, k->ret == NT_NONE ? "void" : "int64_t", i);
             emit_sig(k, 1, 1, 0, &c);
             sb_puts(&c, ";\n");
             if (k->depth_bounded) {
-                sb_printf(&c, "static inline %s ni_%d_fast(", k->ret == NT_NONE ? "void" : "int64_t", i);
+                sb_printf(&c, "%s %s ni_%d_fast(", k->has_caller ? "static inline" : "LUBE_NOINLINE static",
+                          k->ret == NT_NONE ? "void" : "int64_t", i);
                 emit_sig(k, 1, 1, 1, &c);
                 sb_puts(&c, ";\n");
             }
             continue;
         }
-        sb_printf(&c, "static inline int nf_%d(", i);
+        sb_printf(&c, "%s int nf_%d(", inl, i);
         emit_sig(k, 0, 1, 0, &c);
         sb_puts(&c, ";\n");
         if (k->ok_mixed) {
-            sb_printf(&c, "static inline int nm_%d(", i);
+            sb_printf(&c, "%s int nm_%d(", inl, i);
             emit_sig(k, 2, 1, 0, &c);
             sb_puts(&c, ";\n");
         }
         if (!k->ok_int) continue;
-        sb_printf(&c, "static inline int64_t ni_%d(", i);
+        sb_printf(&c, "%s int64_t ni_%d(", inl, i);
         emit_sig(k, 1, 1, 0, &c);
         sb_puts(&c, ";\n");
     }
@@ -4327,11 +5384,11 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
         sb_printf(&c, "static int w_%d(const double *a, double *out, int left) {\n    (void)a; (void)out;\n", i);
         if (k->jmp_bail) {
             if (k->ok_int) {
-                sb_puts(&c, "    volatile int tried_nf = 0;\n    if (setjmp(lube_jb)) { if (tried_nf) return 1; }\n    else if (1");
+                sb_puts(&c, "    volatile int tried_nf = 0;\n    if (setjmp(lube_jb)) { if (tried_nf) return 1; }\n    else if (LUBE_LIKELY(1");
                 for (int p = 0; p < k->d->nparams; p++)
-                    if (k->params[p] == NT_NUM) sb_printf(&c, " && lube_nwhole(a[%d])", p);
+                    if (k->params[p] == NT_NUM) sb_printf(&c, " & lube_nwhole(a[%d])", p);
                 if (k->depth_bounded) {
-                    sb_puts(&c, ") {\n        if (left > 0 && a[0] < (double)left) {\n            ");
+                    sb_puts(&c, ")) {\n        if (left > 0 && a[0] < (double)left) {\n            ");
                     sb_printf(&c, "%sni_%d_fast(", k->ret == NT_NONE ? "" : "*out = (double)", i);
                     for (int p = 0; p < k->d->nparams; p++)
                         sb_printf(&c, "(int64_t)a[%d]%s", p, p + 1 < k->d->nparams ? ", " : "");
@@ -4340,15 +5397,15 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
                     for (int p = 0; p < k->d->nparams; p++) sb_printf(&c, "(int64_t)a[%d], ", p);
                     sb_puts(&c, "left);\n        }\n        return 0;\n    }\n    tried_nf = 1;\n");
                 } else {
-                    sb_printf(&c, ") {\n        %sni_%d(", k->ret == NT_NONE ? "" : "*out = (double)", i);
+                    sb_printf(&c, ")) {\n        %sni_%d(", k->ret == NT_NONE ? "" : "*out = (double)", i);
                     for (int p = 0; p < k->d->nparams; p++) sb_printf(&c, "(int64_t)a[%d], ", p);
                     sb_puts(&c, "left);\n        return 0;\n    }\n    tried_nf = 1;\n");
                 }
             } else if (k->ok_mixed) {
-                sb_puts(&c, "    volatile int tried_nf = 0;\n    if (setjmp(lube_jb)) { if (tried_nf) return 1; }\n    else if (1");
+                sb_puts(&c, "    volatile int tried_nf = 0;\n    if (setjmp(lube_jb)) { if (tried_nf) return 1; }\n    else if (LUBE_LIKELY(1");
                 for (int p = 0; p < k->d->nparams; p++)
-                    if (k->params[p] == NT_NUM) sb_printf(&c, " && lube_nwhole(a[%d])", p);
-                sb_printf(&c, ") {\n        %snm_%d(", k->ret == NT_NONE ? "" : "*out = ", i);
+                    if (k->params[p] == NT_NUM) sb_printf(&c, " & lube_nwhole(a[%d])", p);
+                sb_printf(&c, ")) {\n        %snm_%d(", k->ret == NT_NONE ? "" : "*out = ", i);
                 for (int p = 0; p < k->d->nparams; p++) sb_printf(&c, "(int64_t)a[%d], ", p);
                 sb_puts(&c, "left);\n        return 0;\n    }\n    tried_nf = 1;\n");
             } else {
@@ -4360,23 +5417,26 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
             continue;
         }
         if (k->ok_int) {
-            sb_puts(&c, "    if (1");
+            sb_puts(&c, "    if (LUBE_LIKELY(1");
             for (int p = 0; p < k->d->nparams; p++)
-                if (k->params[p] == NT_NUM) sb_printf(&c, " && lube_nwhole(a[%d])", p);
-            sb_printf(&c, ") {\n        int64_t r = ni_%d(", i);
+                if (k->params[p] == NT_NUM) sb_printf(&c, " & lube_nwhole(a[%d])", p);
+            sb_printf(&c, ")) {\n        int64_t r = ni_%d(", i);
             for (int p = 0; p < k->d->nparams; p++) sb_printf(&c, "(int64_t)a[%d], ", p);
             sb_puts(&c, "left);\n        if (r != LUBE_FAIL) {\n            *out = (double)r;\n            return 0;\n        }\n    }\n");
         } else if (k->ok_mixed) {
-            sb_puts(&c, "    if (1");
+            sb_puts(&c, "    if (LUBE_LIKELY(1");
             for (int p = 0; p < k->d->nparams; p++)
-                if (k->params[p] == NT_NUM) sb_printf(&c, " && lube_nwhole(a[%d])", p);
-            sb_printf(&c, ") {\n        if (nm_%d(", i);
+                if (k->params[p] == NT_NUM) sb_printf(&c, " & lube_nwhole(a[%d])", p);
+            sb_printf(&c, ")) {\n        LUBE_DIV0_PRE(%d);\n        int rm = nm_%d(", k->uses_div0, i);
             for (int p = 0; p < k->d->nparams; p++) sb_printf(&c, "(int64_t)a[%d], ", p);
-            sb_puts(&c, "out, left) == 0) return 0;\n    }\n");
+            sb_printf(&c, "out, left);\n        LUBE_DIV0_POST(%d, rm);\n        if (rm == 0) return 0;\n    }\n",
+                      k->uses_div0);
         }
-        sb_printf(&c, "    return nf_%d(", i);
+        for (int p = 0; p < k->d->nparams; p++)
+            if (k->params[p] == NT_NUM) sb_printf(&c, "    if (%d && !isfinite(a[%d])) return 1;\n", k->uses_div0, p);
+        sb_printf(&c, "    LUBE_DIV0_PRE(%d);\n    int rf = nf_%d(", k->uses_div0, i);
         for (int p = 0; p < k->d->nparams; p++) sb_printf(&c, "a[%d], ", p);
-        sb_puts(&c, "out, left);\n}\n\n");
+        sb_printf(&c, "out, left);\n    LUBE_DIV0_POST(%d, rf);\n    return rf;\n}\n\n", k->uses_div0);
     }
     for (int i = 0; i < g.nscands; i++) {
         SysCand *sc = &g.scands[i];
@@ -4411,7 +5471,43 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
     }
     sb_printf(&c, "    {0, 0, 0, 0, 0, 0}\n};\nconst int lube_nnatives = %d;\n", count);
 
-    int status = unbuilt ? 70 : count || small ? 0 : -1;  /* -1: nothing to compile (a plain build will do) */
+    if (small || natives) {  /* precompile bytecode image (with OP_NATIVE_LOOP indices) for instant startup */
+        LubeNative *btab = xmalloc(sizeof(LubeNative) * (size_t)(count + 1));
+        int bi = 0;
+        for (int i = 0; i < g.ncands; i++)
+            if (g.cands[i].ok) {
+                memset(&btab[bi], 0, sizeof btab[bi]);
+                btab[bi].key = g.cands[i].key->chars;
+                btab[bi++].src_hash = g.cands[i].hash;
+            }
+        for (int i = 0; i < g.nscands; i++)
+            if (g.scands[i].ok) {
+                memset(&btab[bi], 0, sizeof btab[bi]);
+                btab[bi].key = g.scands[i].key->chars;
+                btab[bi++].src_hash = g.scands[i].hash;
+            }
+        build_natives = btab;
+        build_nnatives = bi;
+        int isolates = small ? (every_builtin || map_get(used, OBJ_VAL(lube_intern(I, "spawn", 5)), NULL) ||
+                                map_get(used, OBJ_VAL(lube_intern(I, "parallel_map", 12)), NULL))
+                             : 0;
+        for (int i = 0; !small && !isolates && i < nfiles; i++)
+            if (str_find(texts[i], lens[i], "spawn", 5, 0) >= 0 ||
+                str_find(texts[i], lens[i], "parallel_map", 12, 0) >= 0)
+                isolates = 1;
+        for (int mode = RUN_FILE; mode <= (isolates ? RUN_ISOLATE : RUN_FILE); mode += RUN_ISOLATE - RUN_FILE)
+            for (int i = 0; i < nfiles; i++) {
+                Source *src = lube_add_source(I, keys[i], xstrndup(texts[i], lens[i]), lens[i]);
+                FuncDecl *d = lube_compile_source(I, src, i ? "<module>" : "<script>", mode);
+                if (d) lube_image_add(image, keys[i], mode, d);  /* (each was checked when it was packed) */
+                else unbuilt = 1;  /* LCOV_EXCL_LINE: leaving out what cannot run broke it (a bug) */
+            }
+        build_natives = NULL;
+        build_nnatives = 0;
+        free(btab);
+    }
+
+    int status = unbuilt ? 70 : 0;
     char *srcdir = !status ? find_sources(argv0) : NULL;
     if (!status && !srcdir) {
         fprintf(stderr, "lube: --%s needs Lube's C sources: set LUBE_SRC to the folder that has lube.h\n",
@@ -4460,7 +5556,7 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
             builtins++;
         }
         for (int t = 0; t < LUBE_TM_TYPES; t++) {  /* and the methods of Bytes and File: LUBE_KEEPM_<name> */
-            ObjMap *tm = I->tmethods[t];
+            ObjMap *tm = lube_tmethods(I, t);
             for (size_t e = 0; tm && e < tm->used; e++) {
                 MapEntry *m = &tm->entries[e];
                 if (!MAP_LIVE(*m)) continue;
@@ -4472,22 +5568,114 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
         }
         sb_printf(&keep, "%.*s.keep.h", (int)base, exe_out);
         FILE *hf = fopen(keep.data, "wb");
-        if (!hf || fwrite(h.data, 1, h.len, hf) != h.len) {
+        int h_ok = hf && fwrite(h.data, 1, h.len, hf) == h.len;
+        if (hf && fclose(hf) != 0) h_ok = 0;  /* LCOV_EXCL_LINE */
+        if (!h_ok) {
             fprintf(stderr, "lube: cannot write '%s'\n", keep.data);
             status = 73;
         }
-        if (hf) fclose(hf);
         sb_free(&h);
     }
+    if (!status) {
+        if (small || every_builtin) {
+            sb_puts(&c, "const char *const *const lube_used_builtins = 0;\n"
+                        "void lube_register_stdlib(Interp *I) {\n    register_builtins(I);\n"
+                        "    register_reflection(I);\n    register_isolates(I);\n"
+                        "    register_io(I);\n    register_money(I);\n}\n");
+        } else {
+            size_t npicked = 0;
+            sb_puts(&c, "static const char *const lube_used_list[] = {");
+            for (size_t e = 0; e < I->globals->used; e++) {
+                MapEntry *m = &I->globals->entries[e];
+                if (MAP_LIVE(*m) && map_get(used, m->key, NULL))
+                    sb_printf(&c, "\"%s\", ", AS_STRING(m->key)->chars);
+            }
+            sb_puts(&c, "0};\nconst char *const *const lube_used_builtins = lube_used_list;\n");
+            for (size_t e = 0; e < I->globals->used; e++) {
+                MapEntry *m = &I->globals->entries[e];
+                const char *nm = MAP_LIVE(*m) && IS_NATIVE(m->value) && map_get(used, m->key, NULL) ? AS_STRING(m->key)->chars : NULL;
+                if (nm && !in_name_list(nm, STD_REFLECT) && !in_name_list(nm, STD_ISOLATES) &&
+                    !in_name_list(nm, STD_IO) && !in_name_list(nm, STD_MONEY)) {
+                    sb_printf(&c, "extern const LubeNativeDef lube_bdef_%s;\n", nm);
+                    npicked++;
+                }
+            }
+            sb_puts(&c, "static const LubeNativeDef *const lube_picked[] = {");
+            for (size_t e = 0; e < I->globals->used; e++) {
+                MapEntry *m = &I->globals->entries[e];
+                const char *nm = MAP_LIVE(*m) && IS_NATIVE(m->value) && map_get(used, m->key, NULL) ? AS_STRING(m->key)->chars : NULL;
+                if (nm && !in_name_list(nm, STD_REFLECT) && !in_name_list(nm, STD_ISOLATES) &&
+                    !in_name_list(nm, STD_IO) && !in_name_list(nm, STD_MONEY))
+                    sb_printf(&c, "&lube_bdef_%s, ", nm);
+            }
+            sb_printf(&c, "0};\nvoid lube_register_stdlib(Interp *I) {\n"
+                          "    static ObjNative pslots[%lu];\n    static LubeStaticKey pkeys[%lu];\n"
+                          "    for (size_t i = 0; lube_picked[i]; i++) {\n"
+                          "        const LubeNativeDef *d = lube_picked[i];\n"
+                          "        if (!I->is_main) {\n"
+                          "            ObjNative *n = new_native(d->name, d->fn, d->min, d->max, d->changes_first);\n"
+                          "            n->fast_op = !strcmp(d->name, \"ends_with\") ? 1 : !strcmp(d->name, \"starts_with\") ? 2 : 0;\n"
+                          "            lube_define(I, d->name, OBJ_VAL(n));\n"
+                          "        } else {\n"
+                          "            ObjNative *n = &pslots[i];\n"
+                          "            if (!n->obj.rc) {\n"
+                          "                unsigned char fop = !strcmp(d->name, \"ends_with\") ? 1 : !strcmp(d->name, \"starts_with\") ? 2 : 0;\n"
+                          "                lube_static_native(n, d->name, d->fn, d->min, d->max, d->changes_first, fop);\n"
+                          "            }\n"
+                          "            lube_builtin_put(I, &pkeys[i], d->name, OBJ_VAL(n));\n"
+                          "        }\n    }\n"
+                          "    if (!I->is_main) {\n"
+                          "        lube_define(I, \"PI\", NUM_VAL(3.14159265358979323846));\n"
+                          "        lube_define(I, \"INF\", NUM_VAL(HUGE_VAL));\n"
+                          "    } else {\n"
+                          "        lube_builtin_put(I, &pkeys[%lu], \"PI\", NUM_VAL(3.14159265358979323846));\n"
+                          "        lube_builtin_put(I, &pkeys[%lu], \"INF\", NUM_VAL(HUGE_VAL));\n"
+                          "    }\n",
+                      (unsigned long)(npicked ? npicked : 1), (unsigned long)(npicked + 2),
+                      (unsigned long)npicked, (unsigned long)(npicked + 1));
+            if (shake_any(I, used, STD_REFLECT)) sb_puts(&c, "    register_reflection(I);\n");
+            if (shake_any(I, used, STD_ISOLATES)) sb_puts(&c, "    register_isolates(I);\n");
+            if (shake_any(I, used, STD_IO)) sb_puts(&c, "    register_io(I);\n");
+            if (shake_any(I, used, STD_MONEY)) sb_puts(&c, "    register_money(I);\n");
+            sb_puts(&c, "}\n");
+        }
+    }
     release(OBJ_VAL(used));
-    for (int i = 0; small && i < nfiles; i++) free(canrun[i]);
+    for (int i = 0; i < nfiles; i++) free(canrun[i]);
     free(canrun);
+    int aot_main = 0;
+    if (!status) {
+        StrBuf emb;
+        sb_init(&emb);
+        for (int b = 0; b < 4; b++) sb_putc(&emb, (char)(((size_t)nfiles >> (8 * b)) & 0xff));
+        for (int i = 0; i < nfiles; i++) {
+            size_t kl = strlen(keys[i]), tl = lens[i];
+            for (int b = 0; b < 4; b++) sb_putc(&emb, (char)((kl >> (8 * b)) & 0xff));
+            sb_putn(&emb, keys[i], kl);
+            for (int b = 0; b < 4; b++) sb_putc(&emb, (char)((tl >> (8 * b)) & 0xff));
+            sb_putn(&emb, texts[i], tl);
+        }
+        if (image->len) {
+            for (int b = 0; b < 4; b++) sb_putc(&emb, (char)((image->len >> (8 * b)) & 0xff));
+            sb_putn(&emb, image->data, image->len);
+        }
+        sb_puts(&c, "static const unsigned char lube_bundle_data[] = {");
+        for (size_t bi = 0; bi < emb.len; bi++) {
+            if ((bi & 31) == 0) sb_puts(&c, "\n    ");
+            sb_printf(&c, "%u,", (unsigned)(unsigned char)emb.data[bi]);
+        }
+        sb_printf(&c, "0\n};\nconst unsigned char *const lube_embedded_payload = lube_bundle_data;\n"
+                      "const size_t lube_embedded_size = %luUL;\n", (unsigned long)emb.len);
+        sb_free(&emb);
+        aot_main = emit_native_main(&g, I, natives, fast, small, nfiles, trees, &c);
+    }
     FILE *f = status ? NULL : fopen(gen.data, "wb");
-    if (!status && (!f || fwrite(c.data, 1, c.len, f) != c.len)) {
+    int f_ok = f && fwrite(c.data, 1, c.len, f) == c.len;
+    if (f && fclose(f) != 0) f_ok = 0;  /* LCOV_EXCL_LINE */
+    if (!status && !f_ok) {
         fprintf(stderr, "lube: cannot write '%s'\n", gen.data);
         status = 73;
     }
-    if (f) fclose(f);
     if (!status) {
         const char *cc = getenv("CC");
         const char *extra = getenv("LUBE_NATIVE_CFLAGS");
@@ -4497,6 +5685,8 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
 #else
         const char *dflt = "cc";
 #endif
+        const char *cc_use = cc && *cc ? cc : dflt;
+        int cc_has_space = strchr(cc_use, ' ') != NULL;
         /* Fast path: link prebuilt liblube_native.a when not --small and no custom runtime flags. */
         char *archive = NULL;
 #ifndef LUBE_STATIC_PLUGINS
@@ -4505,17 +5695,26 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
         StrBuf shake;  /* --small: Lube's runtime only (not the tools that build), with the built-ins the program uses */
         sb_init(&shake);
         if (small) sb_printf(&shake, " -DLUBE_RUNTIME -DLUBE_SHAKE -include \"%s\" -ffunction-sections -fdata-sections", keep.data);
+#if defined(__aarch64__)
+        const char *mcpu = (!small && !extra) ? " -mcpu=native" : "";
+#elif defined(__x86_64__)
+        const char *mcpu = (!small && !extra) ? " -march=native" : "";
+#else
+        const char *mcpu = "";
+#endif
+#if defined(__APPLE__) && defined(__clang__)
+        const char *slp = (fast && !small && !extra && (!cc || !*cc)) ? " -mllvm -slp-threshold=-4" : "";
+#else
+        const char *slp = "";
+#endif
         int one_step_archive = archive && (!fast || !plugin_src.len);
-        sb_printf(&cmd, "\"%s\" %s -std=c99 -w %s -DLUBE_STACK_SIZE=0x%lx%s", cc && *cc ? cc : dflt,
-                  small ? "-Os" : "-O3",
-                  one_step_archive && fast ? "-ffp-contract=fast -fassociative-math -fno-signed-zeros -fno-trapping-math -fwrapv"
-                                           : "-ffp-contract=off",
-                  (unsigned long)LUBE_STACK_SIZE, shake.data ? shake.data : "");
+        sb_printf(&cmd, "%s%s%s %s%s%s -std=c99 -Wall -Wextra -Wno-unused-parameter -ffp-contract=off -DLUBE_STACK_SIZE=0x%lx%s",
+                  cc_has_space ? "" : "\"", cc_use, cc_has_space ? "" : "\"",
+                  small ? "-Os" : "-O3", mcpu, one_step_archive ? slp : "",
+                  (unsigned long)(8u * 1024u * 1024u), shake.data ? shake.data : "");
         /* (no a * b + c in one rounding: the VM's two) */
-#if defined(__APPLE__)
-        sb_printf(&cmd, " -Wl,-stack_size,0x%lx", (unsigned long)LUBE_STACK_SIZE);
-#elif defined(_WIN32)
-        sb_printf(&cmd, " -Wl,--stack,0x%lx", (unsigned long)LUBE_STACK_SIZE);
+#if defined(_WIN32)
+        sb_printf(&cmd, " -Wl,--stack,0x%lx", (unsigned long)(8u * 1024u * 1024u));
 #endif
         StrBuf obj;  /* --fast, --small: the machine code compiled apart, with its own flags (quick; Lube's stay exact) */
         sb_init(&obj);
@@ -4527,9 +5726,9 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
 #ifdef _WIN32
             sb_putc(&c1, '"');
 #endif
-            sb_printf(&c1, "\"%s\" -O3 -std=c99 -w %s%s -I\"%s\" -c \"%s\" -o \"%s\"%s%s", cc && *cc ? cc : dflt,
-                      fast ? "-ffp-contract=fast -fassociative-math -fno-signed-zeros -fno-trapping-math -fwrapv" : "-ffp-contract=off",
-                      shake.data ? shake.data : "", srcdir, gen.data, obj.data, extra ? " " : "", extra ? extra : "");
+            sb_printf(&c1, "%s%s%s -O3%s%s -std=c99 -Wall -Wextra -Wno-unused-parameter -ffp-contract=off%s -I\"%s\" -c \"%s\" -o \"%s\"%s%s",
+                      cc_has_space ? "" : "\"", cc_use, cc_has_space ? "" : "\"",
+                      mcpu, slp, shake.data ? shake.data : "", srcdir, gen.data, obj.data, extra ? " " : "", extra ? extra : "");
 #ifdef _WIN32
             sb_putc(&c1, '"');
 #endif
@@ -4550,7 +5749,8 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
             for (int i = 0; i < n; i++) {  /* (--small: no compiler, its files go compiled) */
                 int front = !strcmp(files[i], "lexer.c") || !strcmp(files[i], "parser.c") || !strcmp(files[i], "resolver.c") ||
                             !strcmp(files[i], "compile.c");
-                if (strcmp(files[i], "nativetab.c") && !(small && front)) sb_printf(&cmd, " \"%s/%s\"", srcdir, files[i]);
+                if (strcmp(files[i], "nativetab.c") && !(aot_main && !strcmp(files[i], "main.c")) && !(small && front))
+                    sb_printf(&cmd, " \"%s/%s\"", srcdir, files[i]);
                 free(files[i]);
             }
             free(files);
@@ -4558,7 +5758,7 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
             sb_printf(&cmd, " \"%s\" -I\"%s\" -o \"%s\" -lm", separate_obj ? obj.data : gen.data, srcdir, exe_out);
         }
 #if defined(__APPLE__)
-        if (small) sb_puts(&cmd, " -Wl,-dead_strip -Wl,-x -Wl,-S");  /* (what nothing calls goes, and symbols) */
+        if (small || !extra) sb_puts(&cmd, " -Wl,-dead_strip -Wl,-no_fixup_chains -Wl,-x -Wl,-S");  /* (what nothing calls goes, and symbols) */
 #else
         if (small) sb_puts(&cmd, " -Wl,--gc-sections -s");
 #endif
@@ -4626,6 +5826,7 @@ int lube_native_build(Interp *I, int nfiles, char **keys, char **texts, size_t *
     free(g.scands);
     release(OBJ_VAL(g.declared));
     release(OBJ_VAL(g.vars));
+    release(OBJ_VAL(g.consts));
     free(g.dkeys);
     free(g.dtypes);
     free(g.dshape);
@@ -4722,7 +5923,8 @@ void lube_reclist_store(Interp *I, LubeRecCache *c, Value *list, int nf, const d
 Value *lube_native_global(Interp *I, const char *name, int written) {
     ObjString *s = lube_intern(I, name, strlen(name));
     Value *v = map_find(I->globals, OBJ_VAL(s));
-    if (!v || v->type == VAL_LENT || (written && lube_global_watched(I, s))) return NULL;
+    if (!v || v->type == VAL_LENT || (written && (map_find(I->constants, OBJ_VAL(s)) || lube_global_watched(I, s))))
+        return NULL;
     return v;
 }
 
@@ -4781,10 +5983,13 @@ void lube_numlist_store(Value *slot, int bools, void *a, int64_t n) {
 /* Top-level statement `index` of src: the machine code this executable has
  * for it (a loop, compiled from this very text), or -1. */
 int lube_native_loop(Source *src, int index) {
+    const LubeNative *tab = build_natives ? build_natives : lube_natives;
+    int ntab = build_natives ? build_nnatives : lube_nnatives;
     char key[32];
     snprintf(key, sizeof key, "@%d", index);
-    for (int k = 0; k < lube_nnatives; k++)
-        if (!strcmp(lube_natives[k].key, key) && lube_natives[k].src_hash == lube_hash_text(src->text, src->length))
+    uint64_t h = lube_hash_text(src->text, src->length);
+    for (int k = 0; k < ntab; k++)
+        if (tab[k].src_hash == h && !strcmp(tab[k].key, key))
             return k;
     return -1;
 }

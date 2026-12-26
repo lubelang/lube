@@ -1,0 +1,168 @@
+// Native C99 & Systems codegen adversarial hardening tests (VM, --native, --native --fast).
+
+// 1. Sequential block slot reuse (g->live save/restore) and loop writes_to/acc_uses with N_LET, N_FOR, N_UNSAFE
+fn slot_reuse_and_loops(n: Number): Number {
+  mut total = 0
+  if n > 0 {
+    mut tmp = 10
+    tmp += 5
+    total += tmp
+  }
+  if n > 1 {
+    mut other = 20.5
+    total += floor(other)
+  }
+  mut acc = 0
+  for i in 0..n {
+    imut step = i + 1
+    unsafe {
+      acc += step
+    }
+  }
+  return total + acc
+}
+
+// 2. abs() on NT_INT (including negative values and INT64_MIN wrap in --fast)
+fn int_abs(x: Number): Number => abs(x)
+fn wrap_min_abs(shift: Number): Number {
+  mut v = 1
+  mut i = 0
+  while i < shift {
+    v = v * 2
+    i += 1
+  }
+  return abs(-v)
+}
+
+// 3. u32_defer_ovf, u32 % u32 variable divisor, unsafe in u32 while, and overflowed HUGE_VAL literal
+fn multi_add_ovf(n: Number): Number {
+  mut acc = 9007199254740990
+  mut i = 0
+  while i < n {
+    acc += 2
+    unsafe { acc += 2 }
+    if (i % 5) > 0 { acc += i % (i % 5) }
+    i += 1
+  }
+  return acc
+}
+
+fn inf_lit_check(x: Number): Bool => (x + 1e400) > 0 and (-1e400 + x) < 0
+
+// 4. u32_defer_div0 + method jmp_bail/uses_div0 propagation across two loops in one method
+class DivRunner {
+  mut scale = 1
+  fn run(n: Number): Number {
+    if n <= 1 { return 5.0 }
+    mut xs = [10.0, 20.0, 30.0, 40.0]
+    mut ys = [2.0, 0.0, 5.0, 10.0]
+    mut out = [0.0, 0.0, 0.0, 0.0]
+    mut i = 0
+    while i < 4 {
+      out[i] = xs[i] / ys[i]
+      i += 1
+    }
+    mut s = 0.0
+    mut j = 0
+    while j < 4 {
+      s += out[j] * this.scale
+      j += 1
+    }
+    return s
+  }
+  fn caller(n: Number): Number => this.run(n)
+}
+
+fn call_div_method(r: DivRunner, n: Number): Number => r.caller(n)
+
+// 5. SysGen: INT64_MIN fmt_smin, uint16 * uint16, shifts, ST_WHOLE LUBE_OUT, exact 64-bit int vs double cmp, u64 for
+fn sys_f64_cmp(a: Number, b: Number, _tag: uint8): Bool => a < b + 1.5
+fn sys_i64_neg(x: int64): int64 => -x
+fn sys_i64_cast(x: Number): int64 => int64(x)
+fn sys_u16_wrap(a: uint16, b: uint16): uint16 => wrapping_mul(a, b)
+fn sys_shift_u64(x: uint64, s: int32): uint64 => x << s
+fn sys_shift_u64_u(x: uint64, s: uint32): uint64 => x >> s
+fn sys_whole_bnot(x: uint32): Number {
+  imut z = 0
+  imut b = bor(-1, z) & (~z)
+  return num(b) + num(x)
+}
+fn sys_whole_neg0(x: uint32): Number {
+  imut z = 0
+  return -z + num(x)
+}
+fn sys_whole_shl(s: uint8): Number => 1 << s
+
+fn sys_cmp_i64_f64(i: int64, d: Number): int32 {
+  mut mask = int32(0)
+  if i < d { mask += int32(1) }
+  if i <= d { mask += int32(2) }
+  if i > d { mask += int32(4) }
+  if i >= d { mask += int32(8) }
+  if i == d { mask += int32(16) }
+  if i != d { mask += int32(32) }
+  if d < i { mask += int32(64) }
+  if d <= i { mask += int32(128) }
+  if d > i { mask += int32(256) }
+  if d >= i { mask += int32(512) }
+  if d == i { mask += int32(1024) }
+  if d != i { mask += int32(2048) }
+  return mask
+}
+
+fn sys_cmp_u64_f64(u: uint64, d: Number): int32 {
+  mut mask = int32(0)
+  if u < d { mask += int32(1) }
+  if u <= d { mask += int32(2) }
+  if u > d { mask += int32(4) }
+  if u >= d { mask += int32(8) }
+  if u == d { mask += int32(16) }
+  if u != d { mask += int32(32) }
+  if d < u { mask += int32(64) }
+  if d <= u { mask += int32(128) }
+  if d > u { mask += int32(256) }
+  if d >= u { mask += int32(512) }
+  if d == u { mask += int32(1024) }
+  if d != u { mask += int32(2048) }
+  return mask
+}
+
+fn sys_u64_for(a: uint64, b: uint64): int64 {
+  mut s = int64(0)
+  for k in a..b {
+    s += int64(k)
+  }
+  return s
+}
+
+// Rejected SysCand cases (must fall back to VM cleanly without miscompiling)
+fn rej_shadow_ufcs(bor: uint32, x: uint32): uint32 => x.bor(bor)
+fn rej_int_to_num(x: int64): Number => x
+fn rej_i32_to_i64(x: int32): int64 => x
+
+print(slot_reuse_and_loops(4))
+print(int_abs(-42), int_abs(17), wrap_min_abs(63) > 0)
+print(multi_add_ovf(3) > 9007199254740992.0, inf_lit_check(1.0), sys_f64_cmp(1.25, 2.5, uint8(0)))
+imut dr = DivRunner()
+print(call_div_method(dr, 1))
+try { print(call_div_method(dr, 4)) } catch e { print("div0:", e) }
+
+print(sys_i64_neg(int64(-5)), sys_i64_cast(-123), sys_u16_wrap(uint16(60000), uint16(60000)))
+try { print(sys_shift_u64(uint64(1), int32(64))) } catch e { print("sh64:", e) }
+try { print(sys_shift_u64(uint64(1), int32(-1))) } catch e { print("shneg:", e) }
+try { print(sys_shift_u64_u(uint64(1), uint32(64))) } catch e { print("shu64:", e) }
+print(sys_whole_bnot(uint32(3)), sys_whole_neg0(uint32(0)) == 0, sys_whole_shl(uint8(54)) > 9007199254740992.0)
+
+imut big_i = int64("9007199254740993")
+imut big_u = uint64("9007199254740993")
+imut nan_v = 0.0 * INF
+print(sys_cmp_i64_f64(big_i, 9007199254740992.0), sys_cmp_i64_f64(big_i, 9007199254740994.0))
+print(sys_cmp_i64_f64(int64(5), 5.0), sys_cmp_i64_f64(int64(5), 5.5), sys_cmp_i64_f64(int64(5), -1e30), sys_cmp_i64_f64(int64(5), 1e30), sys_cmp_i64_f64(int64(5), nan_v))
+print(sys_cmp_u64_f64(big_u, 9007199254740992.0), sys_cmp_u64_f64(big_u, 9007199254740994.0))
+print(sys_cmp_u64_f64(uint64(5), 5.0), sys_cmp_u64_f64(uint64(5), 5.5), sys_cmp_u64_f64(uint64(5), -1.0), sys_cmp_u64_f64(uint64(5), 1e30), sys_cmp_u64_f64(uint64(5), nan_v))
+
+print(sys_u64_for(uint64(1), uint64(5)))
+try { print(sys_u64_for(uint64("9007199254740995"), uint64("9007199254740997"))) } catch e { print("u64for:", e) }
+try { print(rej_shadow_ufcs(uint32(1), uint32(2))) } catch _ { print("shadow_ufcs_err") }
+try { print(rej_int_to_num(int64(1))) } catch _ { print("int_to_num_err") }
+try { print(rej_i32_to_i64(int32(1))) } catch _ { print("i32_to_i64_err") }

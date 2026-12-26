@@ -8,6 +8,17 @@
 
 const LubeNative lube_natives[1] = {{NULL, NULL, 0, NULL, NULL, NULL}};
 const int lube_nnatives = 0;
+const unsigned char *const lube_embedded_payload = NULL;
+const size_t lube_embedded_size = 0;
+const char *const *const lube_used_builtins = NULL;
+
+void lube_register_stdlib(Interp *I) {
+    register_builtins(I);
+    register_reflection(I);
+    register_isolates(I);
+    register_io(I);
+    register_money(I);
+}
 
 #ifdef LUBE_STATIC_PLUGINS  /* every plugin that comes with Lube, inside (make STATIC_PLUGINS=1; checking builds) */
 int lube_plugin_init_fs(struct LubePlugin *plugin, const struct LubeAPI *api);

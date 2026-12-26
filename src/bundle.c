@@ -28,7 +28,11 @@
 #include <stdlib.h>
 #include <string.h>
 #if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
 #include <sys/stat.h>  /* chmod: the executable bit */
+#include <unistd.h>
+#elif defined(_WIN32)
+#include <process.h>
 #endif
 
 static const char MAGIC[8] = {'L', 'U', 'B', 'E', 'P', 'A', 'C', 'K'};
@@ -39,6 +43,13 @@ static void put_u32(StrBuf *sb, size_t n) {
     for (int i = 0; i < 4; i++) sb_putc(sb, (char)((n >> (8 * i)) & 0xff));
 }
 
+static unsigned long build_pid(void) {
+#ifdef _WIN32
+    return (unsigned long)_getpid();
+#else
+    return (unsigned long)getpid();
+#endif
+}
 #endif
 
 static uint64_t get_uint(const unsigned char *p, int bytes) {
@@ -55,11 +66,14 @@ static char *find_self(const char *argv0) {
     (void)argv0;
     return os_self_path();
 #else
-    FILE *f = fopen("/proc/self/exe", "rb");
+    FILE *f;
+#ifdef __linux__
+    f = fopen("/proc/self/exe", "rb");
     if (f) {
         fclose(f);                              /* LCOV_EXCL_START: Linux only */
         return xstrndup("/proc/self/exe", 14);
     }                                           /* LCOV_EXCL_STOP */
+#endif
     if (!argv0) return NULL;  /* LCOV_EXCL_LINE: argc == 0 */
     if (strchr(argv0, '/')) return xstrndup(argv0, strlen(argv0));
     const char *dirs = getenv("PATH");
@@ -177,10 +191,13 @@ static int add_file(Interp *I, Files *fs, const char *key, const char *real, con
             status = add_package(I, fs, what + 1, path.data);
             continue;
         }
-        StrBuf sub;
+        StrBuf sub, sub_real;
         sb_init(&sub);
+        sb_init(&sub_real);
         lube_module_path(&sub, fs->keys[me], what);
-        status = add_file(I, fs, sub.data, NULL, path.data, what);
+        if (real) lube_module_path(&sub_real, path.data, what);
+        status = add_file(I, fs, sub.data, real ? sub_real.data : NULL, path.data, what);
+        sb_free(&sub_real);
         sb_free(&sub);
     }
     release(OBJ_VAL(found));
@@ -199,9 +216,9 @@ int lube_build(Interp *I, const char *argv0, const char *main_path, const char *
     fs.dirlen = slash ? (size_t)(slash - main_path + 1) : 0;
     if (!I->root) I->root = slash ? xstrndup(main_path, (size_t)(slash - main_path)) : xstrndup(".", 1);
     int status = add_file(I, &fs, main_path + fs.dirlen, NULL, NULL, NULL);
-    StrBuf compiled;  /* native: the lube made for this program */
+    StrBuf compiled;  /* temporary output path before atomic rename into out_path */
     sb_init(&compiled);
-    sb_printf(&compiled, "%s.native-tmp", out_path);
+    sb_printf(&compiled, "%s.tmp.%lu", out_path, build_pid());
 #ifdef _WIN32
     sb_puts(&compiled, ".exe");
 #endif
@@ -209,45 +226,65 @@ int lube_build(Interp *I, const char *argv0, const char *main_path, const char *
     sb_init(&image);
     int *inside = xmalloc(sizeof(int) * (size_t)(fs.nplugins + 1));  /* which plugins went inside it */
     for (int i = 0; i < fs.nplugins; i++) inside[i] = 0;
-    if (native && !status) {
+    if (native && !status)
         status = lube_native_build(I, fs.count, fs.keys, fs.texts, fs.lens, argv0, compiled.data, flags, &image,
                                    fs.plugins, fs.nplugins, inside);
-        if (status < 0) {  /* nothing could be native: this lube as it is */
-            native = status = 0;
-            for (int i = 0; i < fs.nplugins; i++) inside[i] = 0;
-        }
-    }
-    char *self = status ? NULL : native ? xstrndup(compiled.data, compiled.len) : find_self(argv0);
     size_t exe_len = 0;
+    FILE *cf = !status && native ? fopen(compiled.data, "rb") : NULL;
+    if (cf) {
+        fseek(cf, 0, SEEK_END);
+        long sz = ftell(cf);
+        exe_len = sz > 0 ? (size_t)sz : 0;
+        fclose(cf);
+    }
+    char *self = !status && !native ? find_self(argv0) : NULL;
     char *exe = self ? read_file(self, &exe_len) : NULL;
-    if (!status && !exe) {
+    if (!status && !native && !exe) {
         fprintf(stderr, "lube: cannot build: cannot read the lube executable itself (run lube with its full path)\n");
         status = 70;
     }
     if (!status) {
         StrBuf payload;
         sb_init(&payload);
-        put_u32(&payload, (size_t)fs.count);
-        for (int i = 0; i < fs.count; i++) {
-            put_u32(&payload, strlen(fs.keys[i]));
-            sb_puts(&payload, fs.keys[i]);
-            put_u32(&payload, fs.lens[i]);
-            sb_putn(&payload, fs.texts[i], fs.lens[i]);
+        int ok;
+        if (native) {
+#ifdef _WIN32
+            remove(out_path);
+#endif
+            ok = rename(compiled.data, out_path) == 0;
+        } else {
+            put_u32(&payload, (size_t)fs.count);
+            for (int i = 0; i < fs.count; i++) {
+                put_u32(&payload, strlen(fs.keys[i]));
+                sb_puts(&payload, fs.keys[i]);
+                put_u32(&payload, fs.lens[i]);
+                sb_putn(&payload, fs.texts[i], fs.lens[i]);
+            }
+            size_t size = payload.len;  /* (a built program never builds, so exe is plain lube) */
+            for (int i = 0; i < 8; i++) sb_putc(&payload, (char)((size >> (8 * i)) & 0xff));
+            sb_putn(&payload, MAGIC, 8);
+            FILE *out = fopen(compiled.data, "wb");
+            ok = out && fwrite(exe, 1, exe_len, out) == exe_len && fwrite(payload.data, 1, payload.len, out) == payload.len;
+            if (out && fclose(out)) ok = 0;  /* LCOV_EXCL_LINE: a full disk */
+#if defined(__unix__) || defined(__APPLE__)
+            if (ok) chmod(compiled.data, 0755);
+#endif
+#ifdef _WIN32
+            if (ok) remove(out_path);
+#endif
+            if (ok) ok = rename(compiled.data, out_path) == 0;
         }
-        if (image.len) {
-            put_u32(&payload, image.len);
-            sb_putn(&payload, image.data, image.len);
-        }
-        size_t size = payload.len;  /* (a built program never builds, so exe is plain lube) */
-        for (int i = 0; i < 8; i++) sb_putc(&payload, (char)((size >> (8 * i)) & 0xff));
-        sb_putn(&payload, MAGIC, 8);
-
-        FILE *out = fopen(out_path, "wb");
-        int ok = out && fwrite(exe, 1, exe_len, out) == exe_len && fwrite(payload.data, 1, payload.len, out) == payload.len;
-        if (out && fclose(out)) ok = 0;
         if (ok) {
 #if defined(__unix__) || defined(__APPLE__)
-            chmod(out_path, 0755);
+            int fd = open(out_path, O_RDONLY);
+            if (fd >= 0) { (void)fsync(fd); close(fd); }
+            StrBuf odir;
+            sb_init(&odir);
+            const char *osl = strrchr(out_path, '/');
+            if (osl) sb_putn(&odir, out_path, (size_t)(osl - out_path + 1)); else sb_puts(&odir, ".");
+            int dfd = open(odir.data, O_RDONLY);
+            if (dfd >= 0) { (void)fsync(dfd); close(dfd); }
+            sb_free(&odir);
 #endif
             printf("built %s: %d file%s, %lu bytes\n", out_path, fs.count, fs.count == 1 ? "" : "s",
                    (unsigned long)(exe_len + payload.len));
@@ -275,7 +312,7 @@ int lube_build(Interp *I, const char *argv0, const char *main_path, const char *
     for (int i = 0; i < fs.nplugins; i++) free(fs.plugins[i]);
     free(fs.plugins);
     free(inside);
-    if (native) remove(compiled.data);
+    remove(compiled.data);
     sb_free(&compiled);
     free(self);
     free(exe);
@@ -300,63 +337,108 @@ static int take(const unsigned char **p, const unsigned char *end, const char **
 /* When this executable carries a program, runs it and returns its exit
  * status; otherwise returns -1. */
 int lube_run_bundle(Interp *I, const char *argv0, int argc, char **argv) {
-    char *self = find_self(argv0);
-    FILE *f = self ? fopen(self, "rb") : NULL;
-    free(self);
-    if (!f) return -1;
-    unsigned char trailer[TRAILER];
-    unsigned char *payload = NULL;
+    unsigned char tail[512];
+    const unsigned char *payload = NULL;
+    unsigned char *owned = NULL;
     size_t size = 0;
-    if (!fseek(f, -TRAILER, SEEK_END) && fread(trailer, 1, TRAILER, f) == TRAILER && !memcmp(trailer + 8, MAGIC, 8)) {
-        uint64_t raw_size = get_uint(trailer, 8);
-        size = raw_size <= (uint64_t)lube_max_bytes ? (size_t)raw_size : 0;
-        payload = raw_size <= (uint64_t)lube_max_bytes ? malloc(size ? size : 1) : NULL;
-        if (payload && (fseek(f, -(long)(TRAILER + size), SEEK_END) || fread(payload, 1, size, f) != size)) {
-            free(payload);  /* LCOV_EXCL_START: a damaged executable */
-            payload = NULL;
-        }                   /* LCOV_EXCL_STOP */
+    if (lube_embedded_size) {
+        payload = lube_embedded_payload;
+        size = lube_embedded_size;
+    } else {
+        char *self = find_self(argv0);
+#ifdef _WIN32
+        (void)tail;
+        FILE *f = self ? fopen(self, "rb") : NULL;
+        free(self);
+        if (!f) return -1;
+        unsigned char trailer[TRAILER];
+        if (!fseek(f, -TRAILER, SEEK_END) && fread(trailer, 1, TRAILER, f) == TRAILER && !memcmp(trailer + 8, MAGIC, 8)) {
+            uint64_t raw_size = get_uint(trailer, 8);
+            size = raw_size <= (uint64_t)lube_max_bytes ? (size_t)raw_size : 0;
+            owned = raw_size <= (uint64_t)lube_max_bytes ? malloc(size ? size : 1) : NULL;
+            if (owned && (fseek(f, -(long)(TRAILER + size), SEEK_END) || fread(owned, 1, size, f) != size)) {
+                free(owned);
+                owned = NULL;
+            }
+        }
+        fclose(f);
+        payload = owned;
+#else
+        int fd = self ? open(self, O_RDONLY) : -1;
+        free(self);
+        if (fd < 0) return -1;
+        off_t end_off = lseek(fd, 0, SEEK_END);
+        size_t tail_n = end_off > (off_t)sizeof tail ? sizeof tail : (end_off > 0 ? (size_t)end_off : 0);
+        if (tail_n >= TRAILER && pread(fd, tail, tail_n, end_off - (off_t)tail_n) == (ssize_t)tail_n &&
+            !memcmp(tail + tail_n - 8, MAGIC, 8)) {
+            uint64_t raw_size = get_uint(tail + tail_n - TRAILER, 8);
+            if (raw_size <= (uint64_t)(tail_n - TRAILER)) {
+                size = (size_t)raw_size;
+                payload = tail + tail_n - TRAILER - size;
+            } else if (raw_size <= (uint64_t)lube_max_bytes) {
+                size = (size_t)raw_size;
+                owned = malloc(size ? size : 1);
+                if (owned && pread(fd, owned, size, end_off - TRAILER - (off_t)size) != (ssize_t)size) {
+                    free(owned);  /* LCOV_EXCL_START: a damaged executable */
+                    owned = NULL;
+                }                 /* LCOV_EXCL_STOP */
+                payload = owned;
+            }
+        }
+        close(fd);
+#endif
+        if (!payload) return -1;
     }
-    fclose(f);
-    if (!payload) return -1;
 
     /* unpack: the files go into I->bundle, the first one is the program */
     I->bundle = new_map();
     const unsigned char *p = payload + (size >= 4 ? 4 : size), *end = payload + size;
     size_t count = size >= 4 ? get_uint(payload, 4) : 0;
-    Value first = NIL_VAL;
+    const char *fpath = NULL, *ftext = NULL;
+    size_t fplen = 0, ftlen = 0;
     for (size_t i = 0; i < count; i++) {
         const char *path, *text;
         size_t plen, tlen;
         if (!take(&p, end, &path, &plen) || !take(&p, end, &text, &tlen)) {  /* LCOV_EXCL_START: truncated bundle */
-            release(first);
-            first = NIL_VAL;
+            fpath = NULL;
             break;
         }  /* LCOV_EXCL_STOP */
-        Value key = OBJ_VAL(new_string(path, plen));
-        if (i == 0) first = retain(key);
-        map_set(I->bundle, key, OBJ_VAL(new_string(text, tlen)));
+        if (i == 0) {
+            fpath = path;
+            fplen = plen;
+            ftext = text;
+            ftlen = tlen;
+            if (count == 1 && lube_embedded_size && !lube_name_used("spawn") && !lube_name_used("parallel_map")) break;
+        }
+        map_set(I->bundle, OBJ_VAL(new_string(path, plen)), OBJ_VAL(new_string(text, tlen)));
     }
     const char *image;
     size_t ilen;
-    static unsigned char *kept;  /* (the files compiled, by --small: for as long as the program runs, in every isolate) */
+    static const unsigned char *kept;  /* (the files compiled: for as long as the program runs, in every isolate) */
     if (!kept && take(&p, end, &image, &ilen)) {
-        kept = malloc(ilen ? ilen : 1);
-        if (kept) memcpy(kept, image, ilen);
-        lube_image_set(kept, kept ? ilen : 0);
+        if (lube_embedded_size) {
+            kept = (const unsigned char *)image;
+        } else {                                             /* LCOV_EXCL_START: non-embedded image payload */
+            unsigned char *copy = xmalloc(ilen ? ilen : 1);
+            if (ilen) memcpy(copy, image, ilen);
+            kept = copy;
+        }                                                    /* LCOV_EXCL_STOP */
+        lube_image_set(kept, ilen);
     }
-    free(payload);
-    if (IS_NIL(first)) {  /* LCOV_EXCL_START: a damaged executable */
+    if (!fpath) {  /* LCOV_EXCL_START: a damaged executable */
+        free(owned);
         fprintf(stderr, "lube: this executable's program is damaged\n");
         return 70;
-    }                     /* LCOV_EXCL_STOP */
+    }              /* LCOV_EXCL_STOP */
 
-    ObjList *args = new_list();
-    for (int i = 1; i < argc; i++) list_push(args, OBJ_VAL(new_string(argv[i], strlen(argv[i]))));
-    lube_define(I, "args", OBJ_VAL(args));
-    Value text;
-    map_get(I->bundle, first, &text);
-    ObjString *t = AS_STRING(text);
-    Source *src = lube_add_source(I, AS_STRING(first)->chars, xstrndup(t->chars, t->length), t->length);
-    release(first);
+    if (argc > 1 || lube_name_used("args")) {
+        ObjList *args = new_list();
+        for (int i = 1; i < argc; i++) list_push(args, OBJ_VAL(new_string(argv[i], strlen(argv[i]))));
+        lube_define(I, "args", OBJ_VAL(args));
+    }
+    char *pstr = xstrndup(fpath, fplen), *tstr = xstrndup(ftext, ftlen);
+    free(owned);
+    Source *src = lube_add_source(I, pstr, tstr, ftlen);
+    free(pstr);
     return lube_run_source(I, src, 0);
 }

@@ -28,7 +28,7 @@
 #undef TokenType
 #endif
 
-#define NATIVE(name) static Value name(Interp *I, int argc, Value *argv)
+#define NATIVE(name) LUBE_UNUSED static Value name(Interp *I, int argc, Value *argv)
 #define FNAME (__func__ + 2)  /* "n_open" -> "open" */
 #define NEED(cond, i, what) \
     do { if (!(cond)) return lube_error(I, "%s() expects %s as argument %d, got %s", FNAME, (what), (i) + 1, type_name(argv[i])); } while (0)
@@ -390,12 +390,29 @@ ObjMap *lube_method_table(Interp *I, const LubeNativeDef *t) {
     return m;
 }
 
-void lube_define_natives(Interp *I, const LubeNativeDef *t) {
-    for (size_t i = 0; t[i].name; i++)
-        lube_define(I, t[i].name, OBJ_VAL(new_native(t[i].name, t[i].fn, t[i].min, t[i].max, t[i].changes_first)));
+void lube_define_natives(Interp *I, const LubeNativeDef *t, ObjNative *slots, LubeStaticKey *keys) {
+    if (!I->is_main) {
+        for (size_t i = 0; t[i].name; i++)
+            lube_define(I, t[i].name, OBJ_VAL(new_native(t[i].name, t[i].fn, t[i].min, t[i].max, t[i].changes_first)));
+        return;
+    }
+    for (size_t i = 0; t[i].name; i++) {
+        if (!lube_name_used(t[i].name)) continue;
+        ObjNative *n = &slots[i];
+        if (!n->obj.rc) lube_static_native(n, t[i].name, t[i].fn, t[i].min, t[i].max, t[i].changes_first, 0);
+        lube_builtin_put(I, &keys[i], t[i].name, OBJ_VAL(n));
+    }
 }
 
+ObjMap *lube_tmethods(Interp *I, int idx) {
+    if (!I->tmethods[idx])
+        I->tmethods[idx] = idx == 0 ? lube_method_table(I, BYTES_METHODS) : lube_money_methods(I);
+    return I->tmethods[idx];
+}
+
+static ObjNative io_slots[sizeof IO / sizeof IO[0]];
+static LubeStaticKey io_keys[sizeof IO / sizeof IO[0]];
+
 void register_io(Interp *I) {
-    lube_define_natives(I, IO);
-    I->tmethods[OBJ_BYTES - OBJ_BYTES] = lube_method_table(I, BYTES_METHODS);
+    lube_define_natives(I, IO, io_slots, io_keys);
 }

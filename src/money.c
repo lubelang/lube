@@ -22,7 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define NATIVE(name) static Value name(Interp *I, int argc, Value *argv)
+#define NATIVE(name) LUBE_UNUSED static Value name(Interp *I, int argc, Value *argv)
 
 /* ======================================================================
  * Currencies: ISO 4217's, and those a program adds
@@ -92,13 +92,12 @@ static int find_currency_locked(const char *s) {
 
 /* A currency by code (any case) or symbol: its index, or -1. */
 static int find_currency(const char *s) {
-    lock_acquire(money_lock);
+    LubeLock *l = lube_lock_once(&money_lock);
+    lock_acquire(l);
     int found = find_currency_locked(s);
-    lock_release(money_lock);
+    lock_release(l);
     return found;
 }
-
-void lube_money_start(void) { lube_lock_once(&money_lock); }
 
 /* ======================================================================
  * Exact decimal arithmetic on whole numbers of units
@@ -433,7 +432,8 @@ NATIVE(n_add_currency) {
     for (size_t i = 0; i < cl && good; i++) good = (code[i] >= 'A' && code[i] <= 'Z') || (code[i] >= 'a' && code[i] <= 'z') || (code[i] >= '0' && code[i] <= '9');
     if (!good) return lube_error(I, "add_currency(): a code is 1 to 7 letters or digits, and a symbol at most 15 bytes");
     if (dec != floor(dec) || dec < 0 || dec > 9) return lube_error(I, "add_currency(): decimals is a whole number from 0 to 9");
-    lock_acquire(money_lock);
+    LubeLock *ml = lube_lock_once(&money_lock);
+    lock_acquire(ml);
     int have = find_currency_locked(code);
     if (have >= 0) {
         const Currency *c = currency_at(have);
@@ -442,13 +442,13 @@ NATIVE(n_add_currency) {
         int existing_dec = c->decimals;
         memcpy(existing_code, c->code, sizeof existing_code);
         snprintf(existing_sym, sizeof existing_sym, "%s", symbol_of(c));
-        lock_release(money_lock);
+        lock_release(ml);
         if (same) return NIL_VAL;  /* (the same again) */
         return lube_error(I, "add_currency(): %s is already a currency, with %d decimals and symbol %s", existing_code,
                           existing_dec, existing_sym);
     }
     if (nadded == MAX_ADDED) {
-        lock_release(money_lock);
+        lock_release(ml);
         return lube_error(I, "add_currency(): no more than %d currencies can be added", MAX_ADDED);
     }
     Currency *c = &added[nadded];
@@ -458,7 +458,7 @@ NATIVE(n_add_currency) {
     memcpy(c->symbol, symbol, sl + 1);
     c->decimals = (int)dec;
     nadded++;
-    lock_release(money_lock);
+    lock_release(ml);
     return NIL_VAL;
 }
 
@@ -844,8 +844,11 @@ static const LubeNativeDef MONEY_METHODS[] = {  /* (the receiver is argument 0) 
     {NULL, NULL, 0, 0, 0}
 };
 
+ObjMap *lube_money_methods(Interp *I) { return lube_method_table(I, MONEY_METHODS); }
+
+static ObjNative money_slots[sizeof MONEY / sizeof MONEY[0]];
+static LubeStaticKey money_keys[sizeof MONEY / sizeof MONEY[0]];
+
 void register_money(Interp *I) {
-    lube_money_start();
-    lube_define_natives(I, MONEY);
-    I->tmethods[OBJ_MONEY - OBJ_BYTES] = lube_method_table(I, MONEY_METHODS);
+    lube_define_natives(I, MONEY, money_slots, money_keys);
 }

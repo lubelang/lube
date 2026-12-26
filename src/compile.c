@@ -51,6 +51,7 @@ typedef struct {
     int line;                   /* the line given to the instructions emitted now */
     int depth, maxdepth;        /* operand stack depth */
     int unsafe_depth;           /* current unsafe { ... } nesting depth */
+    int pending;                /* pending calls active in this frame */
     Block *blocks;
     Loop *loop;
     /* the Code being built */
@@ -96,7 +97,10 @@ static void compile_lazy_global(Comp *C, Node *n);
 
 static void stack_effect(Comp *C, int delta) {
     C->depth += delta;
-    if (C->depth > C->maxdepth) C->maxdepth = C->depth;
+    if (C->depth > C->maxdepth) {
+        C->maxdepth = C->depth;
+        if (C->maxdepth > LUBE_STACK_MAX - C->d->nslots) lube_out_of_memory(); /* LCOV_EXCL_LINE */
+    }
 }
 
 static int word(Comp *C, Instr w) {
@@ -115,6 +119,8 @@ static int word(Comp *C, Instr w) {
 static int emit(Comp *C, OpCode op, int arg, int delta) {
     int at = word(C, INSTR(op, arg));
     stack_effect(C, delta);
+    if (op == OP_CALL_PREP || op == OP_METHOD_PREP || op == OP_SUPER_PREP) C->pending++;
+    else if (op == OP_INVOKE) C->pending--;
     return at;
 }
 
@@ -908,14 +914,14 @@ static void compile_stmt(Comp *C, Node *n) {
         word(C, (Instr)(two ? n->as.for_s.second.index : -1));
         note_local(C, n->as.for_s.first.name, n->as.for_s.first.index, C->ncode);
         if (two) note_local(C, n->as.for_s.second.name, n->as.for_s.second.index, C->ncode);
-        compile_stmts(C, &n->as.for_s.body->as.block.stmts);  /* the body's slots are the loop's */
+        compile_block(C, n->as.for_s.body);
         C->line = n->line;
         emit_jump_to(C, OP_LOOP, next);
         int end = C->ncode;
         patch_to(C, next, end);
         end_loop(C, &loop, end);
         close_locals(C, locals_from);
-        if (n->as.for_s.nslots) emit2(C, OP_CLEAR, n->as.for_s.first_slot, n->as.for_s.nslots, 0);
+        emit2(C, OP_CLEAR, n->as.for_s.first_slot, n->as.for_s.nslots, 0);
         emit(C, OP_POPN, 3, -3);
     } break;
     case N_RETURN:
@@ -952,6 +958,7 @@ static void compile_stmt(Comp *C, Node *n) {
         h.clear_from = n->as.try_s.body->as.block.first_slot;
         h.catch_slot = n->as.try_s.has_var ? n->as.try_s.var.index : -1;
         h.unsafe_depth = C->unsafe_depth;
+        h.pending = C->pending;
         compile_block(C, n->as.try_s.body);
         int to_end = emit(C, OP_JUMP, 0, 0);
         h.end = C->ncode;
@@ -959,11 +966,11 @@ static void compile_stmt(Comp *C, Node *n) {
         GROW(C->handlers, C->nhandlers, C->caphandlers);
         C->handlers[C->nhandlers++] = h;
         if (n->as.try_s.has_var) {
-            int locals_from = C->nlocals;
+            Block blk;
+            enter_block(C, &blk, n->as.try_s.first_slot, n->as.try_s.nslots);
             note_local(C, n->as.try_s.var.name, n->as.try_s.var.index, C->ncode);
             compile_stmts(C, &n->as.try_s.handler->as.block.stmts);
-            close_locals(C, locals_from);
-            if (n->as.try_s.nslots) emit2(C, OP_CLEAR, n->as.try_s.first_slot, n->as.try_s.nslots, 0);
+            leave_block(C, &blk);
         } else {
             compile_block(C, n->as.try_s.handler);
         }
@@ -1019,6 +1026,7 @@ static void compile_lazy_global(Comp *C, Node *n) {
     init->src = C->d->src;
     init->is_arrow = 1;
     init->body = n->as.let.value;
+    init->nslots = C->d->nslots;
     C->line = n->line;
     compile_function(C, init);
     GROW(C->protos, C->nprotos, C->capprotos);

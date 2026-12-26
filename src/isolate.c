@@ -38,7 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define NATIVE(name) static Value name(Interp *I, int argc, Value *argv)
+#define NATIVE(name) LUBE_UNUSED static Value name(Interp *I, int argc, Value *argv)
 
 /* ---------- the world: what every isolate shares ---------- */
 
@@ -659,6 +659,7 @@ static const char *shown(const char *key) {
 }
 
 void lube_note_program(Interp *I, const char *path, const char *text, size_t len) {
+    if (!lube_name_used("spawn") && !lube_name_used("parallel_map")) return;
     if (I->nprogram == I->cap_program) {
         I->cap_program = I->cap_program ? I->cap_program * 2 : 4;
         I->program = xrealloc(I->program, sizeof(struct ProgFile) * (size_t)I->cap_program);
@@ -1058,26 +1059,23 @@ NATIVE(n_parallel_map) {
     return OBJ_VAL(out);
 }
 
-static const struct {
-    const char *name;
-    NativeFn fn;
-    int min, max;
-} ISOLATES[] = {
-    LUBE_BUILTIN(channel, n_channel, 0, 1)
-    LUBE_BUILTIN(Channel, n_channel, 0, 1)
-    LUBE_BUILTIN(send, n_send, 2, 2)
-    LUBE_BUILTIN(receive, n_receive, 1, 1)
-    LUBE_BUILTIN(try_receive, n_try_receive, 2, 2)
-    LUBE_BUILTIN(close, n_close, 1, 1)
-    LUBE_BUILTIN(take, n_take, 2, 2)
-    LUBE_BUILTIN(spawn, n_spawn, 1, -1)
-    LUBE_BUILTIN(cores, n_cores, 0, 0)
-    LUBE_BUILTIN(parallel_map, n_parallel_map, 2, 2)
-    {NULL, NULL, 0, 0}  /* (the end) */
+static const LubeNativeDef ISOLATES[] = {
+    LUBE_BUILTIN(channel, n_channel, 0, 1, 0)
+    LUBE_BUILTIN(Channel, n_channel, 0, 1, 0)
+    LUBE_BUILTIN(send, n_send, 2, 2, 0)
+    LUBE_BUILTIN(receive, n_receive, 1, 1, 0)
+    LUBE_BUILTIN(try_receive, n_try_receive, 2, 2, 0)
+    LUBE_BUILTIN(close, n_close, 1, 1, 0)
+    LUBE_BUILTIN(take, n_take, 2, 2, 0)
+    LUBE_BUILTIN(spawn, n_spawn, 1, -1, 0)
+    LUBE_BUILTIN(cores, n_cores, 0, 0, 0)
+    LUBE_BUILTIN(parallel_map, n_parallel_map, 2, 2, 0)
+    {NULL, NULL, 0, 0, 0}  /* (the end) */
 };
 
+static ObjNative isolate_slots[sizeof ISOLATES / sizeof ISOLATES[0]];
+static LubeStaticKey isolate_keys[sizeof ISOLATES / sizeof ISOLATES[0]];
+
 void register_isolates(Interp *I) {
-    for (size_t i = 0; ISOLATES[i].name; i++)
-        lube_define(I, ISOLATES[i].name,
-                    OBJ_VAL(new_native(ISOLATES[i].name, ISOLATES[i].fn, ISOLATES[i].min, ISOLATES[i].max, 0)));
+    lube_define_natives(I, ISOLATES, isolate_slots, isolate_keys);
 }

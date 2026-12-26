@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <process.h>
 #define TokenType WinTokenType  /* winnt.h has a TokenType of its own */
 #include <windows.h>
 #undef TokenType
@@ -109,8 +110,6 @@ static int nplugins, plugins_cap, ntypes;
 static LubeStaticPlugin *added;  /* plugins a host program compiled into itself (lube_plugin_add) */
 static int nadded;
 
-void lube_plugins_start(void) { lube_lock_once(&registry); }
-
 static Value V(LubeValue x) {
     Value v;
     memcpy(&v, &x, sizeof v);
@@ -137,12 +136,19 @@ typedef char value_sizes_match[sizeof(Value) == sizeof(LubeValue) ? 1 : -1];  /*
  *   - what a call returns, to a plugin or a host program: an ObjString, the caller's (str_heap).
  * What is left (a str the plugin made itself and reads back, a short one it kept from an earlier call): a
  * copy, one of the few this thread keeps in turn (short_str_chars). */
+#define API_KEPT 64  /* (the copies a thread keeps of short strs that are nowhere else: see api_interp) */
 static LUBE_THREAD_LOCAL Interp *api_interp;
+static LUBE_THREAD_LOCAL char (*api_kept_buf)[LUBE_SSTR_MAX + 1];
+static LUBE_THREAD_LOCAL unsigned api_kept_next;
 
 void lube_api_bind(Interp *I) { api_interp = I; }
 
 void lube_api_unbind(Interp *I) {
-    if (api_interp == I) api_interp = NULL;
+    if (api_interp == I) {
+        api_interp = NULL;
+        free(api_kept_buf);
+        api_kept_buf = NULL;
+    }
 }
 
 #define PLUGIN_ENTER(args, n)                                          \
@@ -253,8 +259,6 @@ static double api_number(LubeValue x) {
 
 static int api_truthy(LubeValue x) { return is_truthy(V(x)); }
 
-#define API_KEPT 64  /* (the copies a thread keeps of short strs that are nowhere else: see api_interp) */
-
 static LUBE_NOINLINE const char *short_str_chars(Value v) {
     const Interp *I = api_interp;
     if (I) {  /* an argument of the function being called: its bytes, where Lube put them */
@@ -262,9 +266,8 @@ static LUBE_NOINLINE const char *short_str_chars(Value v) {
         for (int i = 0; i < I->api_nargs; i++, arg += sizeof(Value))
             if (memcmp(arg, &v, sizeof v) == 0) return arg + offsetof(Value, sbytes);
     }
-    static LUBE_THREAD_LOCAL char kept[API_KEPT][LUBE_SSTR_MAX + 1];
-    static LUBE_THREAD_LOCAL unsigned next;
-    char *slot = kept[next++ % API_KEPT];
+    if (!api_kept_buf) api_kept_buf = xmalloc(sizeof(*api_kept_buf) * API_KEPT);
+    char *slot = api_kept_buf[api_kept_next++ % API_KEPT];
     memcpy(slot, SSTR_CHARS(&v), LUBE_SSTR_MAX + 1);
     return slot;
 }
@@ -781,19 +784,20 @@ static LubePlugin *load(const char *name) {
 
 /* A plugin a host program compiled into itself: `import name` finds it first. */
 void lube_plugin_add(const char *name, int (*init)(struct LubePlugin *plugin, const struct LubeAPI *api)) {
-    lube_plugins_start();
-    lock_acquire(registry);
+    LubeLock *reg = lube_lock_once(&registry);
+    lock_acquire(reg);
     added = (LubeStaticPlugin *)xrealloc(added, sizeof(LubeStaticPlugin) * (size_t)(nadded + 1));
     added[nadded].name = xstrndup(name, strlen(name));
     added[nadded++].init = init;
-    lock_release(registry);
+    lock_release(reg);
 }
 
 static LubePlugin *get(ObjString *name) {
     if (!name_ok(name->chars)) return NULL;
-    lock_acquire(registry);
+    LubeLock *reg = lube_lock_once(&registry);
+    lock_acquire(reg);
     LubePlugin *p = load(name->chars);
-    lock_release(registry);
+    lock_release(reg);
     return p;
 }
 
@@ -807,11 +811,11 @@ ObjMap *lube_plugin_names(Interp *I, ObjString *name, int *bad) {
     }
     ObjMap *names = new_map();
     for (int i = 0; i < p->nfns; i++)
-        map_set(names, retain(OBJ_VAL(lube_intern(I, p->fns[i].name, strlen(p->fns[i].name)))), BOOL_VAL(1));
+        map_set(names, retain(OBJ_VAL(lube_intern(I, p->fns[i].name, strlen(p->fns[i].name)))), NUM_VAL(ORIGIN_FN));
     for (int i = 0; i < p->ntypes; i++)
-        map_set(names, retain(OBJ_VAL(lube_intern(I, p->types[i]->name, strlen(p->types[i]->name)))), BOOL_VAL(1));
+        map_set(names, retain(OBJ_VAL(lube_intern(I, p->types[i]->name, strlen(p->types[i]->name)))), NUM_VAL(ORIGIN_CLASS));
     for (int i = 0; i < p->nconsts; i++)
-        map_set(names, retain(OBJ_VAL(lube_intern(I, p->const_names[i], strlen(p->const_names[i])))), BOOL_VAL(1));
+        map_set(names, retain(OBJ_VAL(lube_intern(I, p->const_names[i], strlen(p->const_names[i])))), NUM_VAL(ORIGIN_LET));
     return names;
 }
 
@@ -875,13 +879,28 @@ int lube_plugin_copy(Interp *I, ObjString *name, const char *exe, StrBuf *copied
     copied->len = 0;
     sb_printf(copied, "plugins/%s%s", name->chars, PLUGIN_EXT);  /* (as said: from the program's folder) */
     sb_printf(&dir, "/%s%s", name->chars, PLUGIN_EXT);
-    FILE *out = data ? fopen(dir.data, "wb") : NULL;
+    StrBuf tmp;
+    sb_init(&tmp);
+#ifdef _WIN32
+    sb_printf(&tmp, "%s.tmp.%lu", dir.data, (unsigned long)_getpid());
+#else
+    sb_printf(&tmp, "%s.tmp.%lu", dir.data, (unsigned long)getpid());
+#endif
+    FILE *out = data ? fopen(tmp.data, "wb") : NULL;
     int ok = out && fwrite(data, 1, len, out) == len;
     if (out && fclose(out)) ok = 0;  /* LCOV_EXCL_LINE: a full disk */
 #ifndef _WIN32
-    if (ok) chmod(dir.data, 0755);
+    if (ok) chmod(tmp.data, 0755);
 #endif
-    if (!ok) fprintf(stderr, "lube: cannot copy plugin %s to '%s'\n", name->chars, dir.data);
+#ifdef _WIN32
+    if (ok) remove(dir.data);
+#endif
+    if (ok) ok = rename(tmp.data, dir.data) == 0;
+    if (!ok) {
+        remove(tmp.data);
+        fprintf(stderr, "lube: cannot copy plugin %s to '%s'\n", name->chars, dir.data);
+    }
+    sb_free(&tmp);
     free(data);
     sb_free(&dir);
     return ok ? 0 : -1;

@@ -1,0 +1,4 @@
+class LentTarget {
+  mut x = 1
+}
+

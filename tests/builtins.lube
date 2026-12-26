@@ -15,6 +15,10 @@ show(fn() => log(1, "e"))
 show(fn() => round(1.5, 0.5))
 
 // randomness, made repeatable with seed()
+imut _unseeded = random()
+mut _one_pass = Number[]
+for i in 0..64 { _one_pass.push(4503599627370496 + 63 - i) }
+imut _sorted_one_pass = sort(_one_pass)
 seed(7)
 imut a = [random(), random_int(1, 6), choice(["x", "y", "z"]), shuffle([1, 2, 3, 4])]
 seed(7)

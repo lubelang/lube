@@ -50,6 +50,8 @@ typedef struct {
     int count, pos;
     jmp_buf *jb;
     int depth;
+    int in_component_body;
+    int parsing_handler;
 } Parser;
 
 static Node *expression(Parser *P);
@@ -226,6 +228,8 @@ static Node *interpolation(Parser *P, Token *t, const char *begin, const char *e
     sub.toks = toks->items;
     sub.count = toks->count;
     sub.pos = 0;
+    sub.in_component_body = 0;
+    sub.parsing_handler = 0;
     Node *e = expression(&sub);
     skip_newlines(&sub);
     if (!check(&sub, T_EOF)) {
@@ -260,6 +264,10 @@ static Node *string_literal(Parser *P, Token *t) {
             case 'e': sb_putc(sb, 27); break;
             case '\\': case '"': case '\'': case '{': case '}': sb_putc(sb, e); break;
             case '\n': break;  /* backslash-newline: join lines */
+            case '\r':
+                if (p < end && *p == '\n') { p++; break; }
+                string_error(P, t, p - 2, "%s", "unknown escape sequence '\\r'");
+                break;
             case 'x': {
                 int hi = p < end ? hex_value(p[0]) : -1;
                 int lo = p + 1 < end ? hex_value(p[1]) : -1;
@@ -278,7 +286,7 @@ static Node *string_literal(Parser *P, Token *t) {
                     cp = cp * 16 + (unsigned long)hex_value(*p++);
                     digits++;
                 }
-                if (digits == 0 || p >= end || *p != '}' || cp > 0x10FFFF)
+                if (digits == 0 || p >= end || *p != '}' || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
                     string_error(P, t, at, "%s", "invalid unicode escape, expected \\u{XXXX}");
                 p++;
                 put_utf8(sb, cp);
@@ -295,6 +303,10 @@ static Node *string_literal(Parser *P, Token *t) {
             const char *begin = p + 1, *q = begin;
             int depth = 1;
             while (q < end) {
+                if (*q == '#' || (*q == '/' && q + 1 < end && q[1] == '/')) {
+                    while (q < end && *q != '\n') q++;
+                    continue;
+                }
                 if (*q == '"' || *q == '\'') {
                     int too_deep;
                     q = skip_string_lit(q, end, &too_deep);
@@ -448,6 +460,8 @@ static void function_params(Parser *P, FuncDecl *d) {
 
 static FuncDecl *function_rest(Parser *P, ObjString *name, int line) {
     enter(P);
+    int is_handler = P->parsing_handler;
+    P->parsing_handler = 0;
     FuncDecl *d = new_decl(P, name, line);
     function_params(P, d);
     Token *t = peek(P);
@@ -461,13 +475,16 @@ static FuncDecl *function_rest(Parser *P, ObjString *name, int line) {
         d->is_arrow = 1;
         d->body = expression(P);
         /* `=> value` returns a value, so in #strict code it needs a return type
-         * (a call may return nothing, which is checked when it runs) */
+         * (a call may return nothing, which is checked when it runs; component handlers cannot have a return type) */
         NodeKind k = d->body->kind;
-        if (d->strict && !d->ret.set && k != N_CALL && k != N_METHOD && k != N_SUPER)
+        if (!is_handler && d->strict && !d->ret.set && k != N_CALL && k != N_METHOD && k != N_SUPER)
             error_at(P, arrow, "#strict: this function returns a value, so it needs a return type, like ): Number => "
                                "(or use a { } body)");
     } else if (check(P, T_LBRACE)) {
+        int saved_comp = P->in_component_body;
+        if (d->is_component) P->in_component_body = 2;
         d->body = block(P);
+        P->in_component_body = saved_comp;
     } else {
         char buf[64];
         error_at(P, peek(P), "expected '{' or '=>' after the parameter list, found %s", describe(peek(P), buf, sizeof buf));
@@ -1003,6 +1020,8 @@ static Node *expression(Parser *P) {
 static Node *block(Parser *P) {
     Token *open = expect(P, T_LBRACE, "'{' to start a block");
     Node *b = new_node(N_BLOCK, open->line);
+    int saved_comp = P->in_component_body;
+    P->in_component_body = (saved_comp == 2);
     enter(P);
     for (;;) {
         skip_newlines(P);
@@ -1012,6 +1031,7 @@ static Node *block(Parser *P) {
     }
     advance(P);
     leave(P);
+    P->in_component_body = saved_comp;
     return b;
 }
 
@@ -1027,7 +1047,7 @@ static Node *let_statement(Parser *P) {
     if (match(P, T_ASSIGN)) {
         n->as.let.value = expression(P);
         /* `imut f = fn(...)` names the function f, so it can call itself */
-        if (n->as.let.value->kind == N_FUNC && !n->as.let.value->as.func->name)
+        if (!is_var && n->as.let.value->kind == N_FUNC && !n->as.let.value->as.func->name)
             n->as.let.value->as.func->name = n->as.let.var.name;
     } else {  /* there is no nil to start from */
         error_at(P, peek(P), "'%s %s' needs a starting value (Lube has no nil)", is_var ? "mut" : "imut",
@@ -1041,7 +1061,11 @@ static Node *fn_statement(Parser *P) {
     Token *kw = advance(P);
     Token *name = advance(P);
     Node *fn = new_node(N_FUNC, kw->line);
+    int saved_comp = P->in_component_body;
+    P->parsing_handler = (saved_comp == 1);
+    P->in_component_body = 0;
     fn->as.func = function_rest(P, name_of(P, name), kw->line);
+    P->in_component_body = saved_comp;
     Node *n = new_node(N_LET, kw->line);
     n->as.let.var.name = fn->as.func->name;
     n->as.let.value = fn;
@@ -1186,6 +1210,8 @@ static Node *class_statement(Parser *P) {
         } else if (t->type == T_FN) {
             advance(P);
             Token *mname = expect(P, T_IDENT, "a method name after 'fn'");
+            if (mname->length == 11 && !memcmp(mname->start, "constructor", 11))
+                error_at(P, mname, "a constructor is written 'constructor(...)', without 'fn'");
             Node *f = new_node(N_FUNC, mname->line);
             f->as.func = function_rest(P, name_of(P, mname), mname->line);
             add_this(P, f->as.func);
@@ -1291,6 +1317,8 @@ static Node *import_statement(Parser *P) {
         Node *lit = string_literal(P, path);
         if (lit->kind != N_LITERAL) error_at(P, path, "the import path cannot use interpolation");
         n->as.import.path = AS_STRING(lit->as.literal);
+        if (strlen(n->as.import.path->chars) != n->as.import.path->length)
+            error_at(P, path, "the import path cannot contain a zero byte");
     } else {
         if (!check(P, T_IDENT)) expect(P, T_STRING, "a package name (like lube.geometry.Point) or a file path string after 'import'");
         n->as.import.dotted = dotted_name(P, "a package name", 1, &n->as.import.star);
@@ -1382,6 +1410,7 @@ Node *parse_program(Interp *I, Source *src, Arena **arena) {
     pending.nbufs = pending.ntoks = 0;
     jmp_buf jb;
     Parser P;
+    memset(&P, 0, sizeof P);
     P.I = I;
     P.src = src;
     P.toks = toks.items;

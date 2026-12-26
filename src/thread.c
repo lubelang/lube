@@ -47,6 +47,7 @@ LubeLock *lock_new(void) {
 static INIT_ONCE init_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION init_cs;
 static uint64_t next_id;
+static int main_vm_busy;
 
 static BOOL CALLBACK init_cs_fn(PINIT_ONCE o, PVOID p, PVOID *ctx) {
     (void)o;
@@ -65,12 +66,20 @@ LubeLock *lube_lock_once(LubeLock **slot) {
     return l;
 }
 
-uint64_t lube_next_id(void) {
+uint64_t lube_next_id(int *claim_main) {
     InitOnceExecuteOnce(&init_once, init_cs_fn, NULL, NULL);
     EnterCriticalSection(&init_cs);
     uint64_t id = ++next_id;
+    *claim_main = !main_vm_busy;
+    if (!main_vm_busy) main_vm_busy = 1;
     LeaveCriticalSection(&init_cs);
     return id;
+}
+
+void lube_release_main_vm(void) {
+    EnterCriticalSection(&init_cs);
+    main_vm_busy = 0;
+    LeaveCriticalSection(&init_cs);
 }
 
 void lock_acquire(LubeLock *l) { EnterCriticalSection(&l->cs); }
@@ -183,6 +192,7 @@ LubeLock *lock_new(void) {
 
 static pthread_mutex_t init_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t next_id;
+static int main_vm_busy;
 
 LubeLock *lube_lock_once(LubeLock **slot) {
     pthread_mutex_lock(&init_mu);
@@ -192,11 +202,19 @@ LubeLock *lube_lock_once(LubeLock **slot) {
     return l;
 }
 
-uint64_t lube_next_id(void) {
+uint64_t lube_next_id(int *claim_main) {
     pthread_mutex_lock(&init_mu);
     uint64_t id = ++next_id;
+    *claim_main = !main_vm_busy;
+    if (!main_vm_busy) main_vm_busy = 1;
     pthread_mutex_unlock(&init_mu);
     return id;
+}
+
+void lube_release_main_vm(void) {
+    pthread_mutex_lock(&init_mu);
+    main_vm_busy = 0;
+    pthread_mutex_unlock(&init_mu);
 }
 
 void lock_acquire(LubeLock *l) { pthread_mutex_lock(&l->mutex); }

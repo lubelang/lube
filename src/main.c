@@ -183,6 +183,10 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "lube: cannot open file '%s'\n", argv[2]);
                 status = 66;
             } else {
+                if (!from_stdin) {
+                    const char *slash = strrchr(argv[2], '/');
+                    if (slash) I->root = xstrndup(argv[2], (size_t)(slash - argv[2]));
+                }
                 status = lube_check_source(I, lube_add_source(I, from_stdin ? "<stdin>" : argv[2], text, len));
             }
         }
@@ -260,7 +264,7 @@ int main(int argc, char **argv) {
 #endif
 
     lube_wait_isolates();  /* the program ends when every isolate has */
-    fflush(stdout);
+    if (!lube_embedded_size) fflush(stdout);
     size_t leaked = lube_free(I);
 #ifdef LUBE_CHECK_LEAKS
     /* every value must have been freed: there is nothing a collector could clean up later */

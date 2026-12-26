@@ -4,6 +4,7 @@
  */
 #include "lube_embed.h"
 
+#include <locale.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
@@ -314,6 +315,10 @@ int main(void) {
     lube_run(other, "mut score = 99\nprint(score)", NULL);
     lube_run(vm, "print(score)", NULL);
     lube_close(other);
+
+    setlocale(LC_NUMERIC, "fr_FR.UTF-8") || setlocale(LC_NUMERIC, "de_DE.UTF-8") || setlocale(LC_NUMERIC, "fr_FR");
+    lube_run(vm, "imut loc_num = 1.234567890123456789\nprint(loc_num > 1.23 and loc_num < 1.24)", "locale");
+    setlocale(LC_NUMERIC, "C");
 
     printf("-- a small stack\n");
     fflush(stdout);
