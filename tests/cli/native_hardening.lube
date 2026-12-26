@@ -80,6 +80,7 @@ fn sys_f64_cmp(a: Number, b: Number, _tag: uint8): Bool => a < b + 1.5
 fn sys_i64_neg(x: int64): int64 => -x
 fn sys_i64_cast(x: Number): int64 => int64(x)
 fn sys_u16_wrap(a: uint16, b: uint16): uint16 => wrapping_mul(a, b)
+fn sys_i8_sat(a: int8, b: int8): int8 => saturating_add(a, b)
 fn sys_shift_u64(x: uint64, s: int32): uint64 => x << s
 fn sys_shift_u64_u(x: uint64, s: uint32): uint64 => x >> s
 fn sys_whole_bnot(x: uint32): Number {
@@ -147,7 +148,7 @@ imut dr = DivRunner()
 print(call_div_method(dr, 1))
 try { print(call_div_method(dr, 4)) } catch e { print("div0:", e) }
 
-print(sys_i64_neg(int64(-5)), sys_i64_cast(-123), sys_u16_wrap(uint16(60000), uint16(60000)))
+print(sys_i64_neg(int64(-5)), sys_i64_cast(-123), sys_u16_wrap(uint16(60000), uint16(60000)), sys_i8_sat(int8(100), int8(50)))
 try { print(sys_shift_u64(uint64(1), int32(64))) } catch e { print("sh64:", e) }
 try { print(sys_shift_u64(uint64(1), int32(-1))) } catch e { print("shneg:", e) }
 try { print(sys_shift_u64_u(uint64(1), uint32(64))) } catch e { print("shu64:", e) }

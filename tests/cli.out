@@ -616,7 +616,7 @@ lube: cannot write 'TMP/no/such/dir/app.tmp.N.c'
 true true true
 5
 div0: division by zero
-5 -123 41984
+5 -123 41984 127
 sh64: '<<' count 64 is out of range for 64-bit integer (0..63)
 shneg: '<<' count cannot be negative
 shu64: '>>' count 64 is out of range for 64-bit integer (0..63)
@@ -632,15 +632,15 @@ int_to_num_err
 i32_to_i64_err
 [exit 0]
 --- native hardening: built (-Werror)
-native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, DivRunner.run, DivRunner.caller, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
-not native: rej_shadow_ufcs (line 139), rej_int_to_num (line 140), rej_i32_to_i64 (line 141)
+native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, DivRunner.run, DivRunner.caller, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_i8_sat, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
+not native: rej_shadow_ufcs (line 140), rej_int_to_num (line 141), rej_i32_to_i64 (line 142)
 built TMP/nh_app: 1 file, N bytes
 45
 42 17 true
 true true true
 5
 div0: division by zero
-5 -123 41984
+5 -123 41984 127
 sh64: '<<' count 64 is out of range for 64-bit integer (0..63)
 shneg: '<<' count cannot be negative
 shu64: '>>' count 64 is out of range for 64-bit integer (0..63)
@@ -656,15 +656,15 @@ int_to_num_err
 i32_to_i64_err
 [exit 0]
 --- native hardening: --fast built (-Werror)
-native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, DivRunner.run, DivRunner.caller, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
-not native: rej_shadow_ufcs (line 139), rej_int_to_num (line 140), rej_i32_to_i64 (line 141)
+native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, DivRunner.run, DivRunner.caller, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_i8_sat, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
+not native: rej_shadow_ufcs (line 140), rej_int_to_num (line 141), rej_i32_to_i64 (line 142)
 built TMP/nh_fast: 1 file, N bytes
 45
 42 17 true
 true true true
 5
 div0: division by zero
-5 -123 41984
+5 -123 41984 127
 sh64: '<<' count 64 is out of range for 64-bit integer (0..63)
 shneg: '<<' count cannot be negative
 shu64: '>>' count 64 is out of range for 64-bit integer (0..63)

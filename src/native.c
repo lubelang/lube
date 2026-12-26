@@ -2980,7 +2980,7 @@ static int sys_builtin_call(SysGen *sg, const char *name, Node **argv, int argc,
                                    "if (lube_s_smul64(sa%d, sb%d, &sr%d)) sr%d = ((sa%d < 0) == (sb%d < 0)) ? INT64_MAX : INT64_MIN;\n",
                           k, a, k, b, k, k, k, k, k, k, k);
             if (SYS_WIDTH[u] < 64)
-                sb_printf(sg->out, "if (sr%d > %lldLL) sr%d = %lldLL; if (sr%d < %lldLL) sr%d = %lldLL;\n",
+                sb_printf(sg->out, "if (sr%d > %lldLL) sr%d = %lldLL;\nelse if (sr%d < %lldLL) sr%d = %lldLL;\n",
                           k, (long long)SYS_SMAX[u], k, (long long)SYS_SMAX[u], k, (long long)SYS_SMIN[u], k, (long long)SYS_SMIN[u]);
             sb_printf(sg->out, "%s st%d = (%s)sr%d;\n", ct, k, ct, k);
         } else {
@@ -4159,16 +4159,24 @@ static const char *const HEADER[] = {  /* (pieces: C99 promises string literals 
     "}\n"
     "LUBE_UNUSED static inline int64_t lube_s_clz(uint64_t u, unsigned w) {\n"
     "    int64_t n = 0;\n"
-    "    for (unsigned i = w; i > 0; i--) { if (u & (1ULL << (i - 1))) break; n++; }\n"
+    "    for (unsigned i = w; i > 0; i--) {\n"
+    "        if (u & (1ULL << (i - 1))) break;\n"
+    "        n++;\n"
+    "    }\n"
     "    return n;\n"
     "}\n"
     "LUBE_UNUSED static inline int64_t lube_s_ctz(uint64_t u, unsigned w) {\n"
     "    int64_t n = 0;\n"
-    "    for (unsigned i = 0; i < w; i++) { if (u & (1ULL << i)) break; n++; }\n"
+    "    for (unsigned i = 0; i < w; i++) {\n"
+    "        if (u & (1ULL << i)) break;\n"
+    "        n++;\n"
+    "    }\n"
     "    return n;\n"
     "}\n"
     "LUBE_UNUSED static inline int64_t lube_s_pop(uint64_t u) {\n"
-    "    int64_t n = 0; for (; u; u &= u - 1) n++; return n;\n"
+    "    int64_t n = 0;\n"
+    "    for (; u; u &= u - 1) n++;\n"
+    "    return n;\n"
     "}\n"
     "LUBE_UNUSED static inline int lube_s_sdiv(int64_t a, int64_t b, int64_t *r) {\n"
     "    if (b == 0 || (a == INT64_MIN && b == -1)) return 1;\n"
