@@ -5,8 +5,15 @@ import web.*
 import net
 imut marks = args[0]
 fn mark(what) { append_file(marks, what + "\n") }
+fn open_conn(port) {
+  for _ in 0..200 {
+    try { return net.tcp_connect("127.0.0.1", port, 5) }
+    catch e { sleep(0.01) }
+  }
+  return net.tcp_connect("127.0.0.1", port, 5)
+}
 fn visit(port) {  // (in an isolate: a browser that opens the page, so there is a page to leave)
-  imut c = net.tcp_connect("127.0.0.1", port, 5)
+  imut c = open_conn(port)
   c.send("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   mut got = Bytes()
   while c.is_open() { got += c.receive(5) }
