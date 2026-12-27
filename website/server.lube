@@ -943,19 +943,23 @@ fn BenchmarksPage() {
           div({class: "sub-block"},
             div({class: "sub-block-head"},
               h2("Reproduce locally"),
-              p("Every benchmark harness, sanitizer build, and coverage check ships in the repository.")
+              p("Every benchmark harness, source program, JSON dataset, sanitizer build, and coverage check is public under @lubelang.")
             ),
-            code_window("terminal", "git clone https://github.com/lubelang/lube.git
-cd lube
-make -j4                        # build ./lube, liblube.a, and all 18 plugins
-make test                       # 95 test suites
-make check                      # AddressSanitizer + UndefinedBehaviorSanitizer + leak check
-make tsan                       # ThreadSanitizer across isolates
-make coverage                   # 100.00% function & line coverage
+            code_window("terminal", "# Standalone public benchmark repository (Blood, Kova, Rust, Python & Desktop Suite)
+git clone https://github.com/lubelang/lube-benchmarks.git
+cd lube-benchmarks
+python3 vs_blood_kova/run.py            # Lube 0.1.1 vs Blood 0.0.23 (LLVM) vs Kova 0.2.0
+python3 vs_rust/run.py --native --fast  # Lube vs rustc -C opt-level=3
+python3 vs_python/run.py                # Lube vs CPython / NumPy / PyTorch / scikit-learn
 
-./lube --build --small --native --fast app.lube -o app", "sh"),
+# Or directly from the main Lube compiler repo
+git clone https://github.com/lubelang/lube.git
+cd lube && make -j4 && make test && make check && make tsan", "sh"),
             div({class: "hero-actions"},
-              a({class: "btn btn-secondary", href: "/docs/architecture-and-testing"}, "Read Architecture & Benchmark Tables ->")
+              a({class: "btn btn-primary",   href: "https://github.com/lubelang/lube-benchmarks"},             "GitHub: lubelang/lube-benchmarks"),
+              a({class: "btn btn-secondary", href: "https://github.com/lubelang/lube-vs-blood-kova"},          "GitHub: lubelang/lube-vs-blood-kova"),
+              a({class: "btn btn-secondary", href: "https://github.com/lubelang/lube/tree/main/bench"},        "lube/bench Source"),
+              a({class: "btn btn-secondary", href: "/docs/architecture-and-testing"},                          "Read Architecture & Benchmark Tables ->")
             )
           )
         )
