@@ -972,14 +972,80 @@ html[data-theme="light"] .icon-moon {
 .w-100 { width: 100%; }
 .w-95  { width: 95%; }
 .w-84  { width: 84%; }
+.w-74  { width: 74%; }
 .w-70  { width: 70%; }
+.w-68  { width: 68%; }
+.w-60  { width: 60%; }
 .w-58  { width: 58%; }
 .w-48  { width: 48%; }
+.w-40  { width: 40%; }
 .w-33  { width: 33%; }
 .w-25  { width: 25%; }
 .w-16  { width: 16%; }
 .w-11  { width: 11%; }
 .w-6   { width: 6%; }
+.w-4   { width: 4%; }
+
+.bench-table-wrap {
+  overflow-x: auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-top: 14px;
+}
+
+.bench-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.bench-table th,
+.bench-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.bench-table th {
+  background: var(--bg-elev);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.79rem;
+}
+
+.bench-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.bench-table td.num,
+.bench-table th.num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-table td.mono {
+  font-family: var(--font-mono);
+}
+
+.bench-table .win {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.bench-table .dim {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+
+.bench-table tr.summary-row td {
+  background: var(--bg-elev);
+  font-weight: 600;
+  color: var(--text);
+}
 
 /* --- Documentation Reader (`/docs` & `/docs/:slug`) --- */
 .docs-layout {

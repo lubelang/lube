@@ -9,7 +9,7 @@
 <p>
   <img src="https://img.shields.io/badge/Language-Pure%20C99-1D4ED8?style=for-the-badge&labelColor=1E293B&logo=c&logoColor=white" alt="Pure C99" />&nbsp;
   <img src="https://img.shields.io/badge/Memory-No%20GC-047857?style=for-the-badge&labelColor=1E293B" alt="No GC" />&nbsp;
-  <img src="https://img.shields.io/badge/Native-~1.05x%20Rust-B45309?style=for-the-badge&labelColor=1E293B" alt="~1.05x Rust" />&nbsp;
+  <img src="https://img.shields.io/badge/Native-0.6x%20Rust%20(10%2F10)-047857?style=for-the-badge&labelColor=1E293B" alt="0.6x Rust (10/10 faster)" />&nbsp;
   <img src="https://img.shields.io/badge/Systems-unsafe%20%2B%20FFI-B91C1C?style=for-the-badge&labelColor=1E293B" alt="Systems + FFI" />&nbsp;
   <img src="https://img.shields.io/badge/Plugins-18%20Built--in-6D28D9?style=for-the-badge&labelColor=1E293B" alt="18 Built-in Plugins" />
 </p>
@@ -43,7 +43,7 @@ Every value has **deterministic value semantics** with copy-on-write and short-s
 |---|---|
 | ![Memory](https://img.shields.io/badge/Memory-No%20GC-047857?style=flat&labelColor=1E293B) | Deterministic single-owner value semantics with copy-on-write, inline short strings (≤ 10 B), and immediate deallocation—no pauses, no cycles, no borrow checker. |
 | ![Safety](https://img.shields.io/badge/Safety-No%20Null-1D4ED8?style=flat&labelColor=1E293B) | Bounds-checked indexing, overflow-checked `int8..uint64` math, and explicit `unsafe { ... }` blocks for raw pointers, arenas, C structs, and FFI. |
-| ![Native](https://img.shields.io/badge/Native-~1.05x%20Rust-B45309?style=flat&labelColor=1E293B) | Run instantly as a script, bundle standalone binaries with `--build`, shrink to ~142 KB with `--small`, or compile hot numeric, record, and sized-integer functions with `--native`. |
+| ![Native](https://img.shields.io/badge/Native-0.6x%20Rust-047857?style=flat&labelColor=1E293B) | Run instantly as a script, bundle standalone binaries in ~2 ms with `--build`, shrink to ~49 KB (`--native --fast`) or ~142 KB (`--small`), and beat `rustc -O3` 10/10 (`0.6x` geo mean; `0.7x` checked `--native`). |
 | ![Concurrency](https://img.shields.io/badge/Concurrency-Multi--Core-BE185D?style=flat&labelColor=1E293B) | Isolated threads + channels with automatic deadlock detection, plus lock-free atomics, mutexes, rwlocks, barriers, and zero-copy `SharedBuf`/`Mmap`. |
 | ![Plugins](https://img.shields.io/badge/Batteries-18%20Plugins-6D28D9?style=flat&labelColor=1E293B) | Files, TCP/UDP sockets, 2D & 3D graphics + gamepads, audio, NumPy-style `array`, PyTorch-style `nn`, scikit-learn-style `learn`, GGUF `llm`, live `web`, and `mem`/`ffi`/`sys`/`sync`. |
 | ![Portable](https://img.shields.io/badge/Portable-Pure%20C99-0E7490?style=flat&labelColor=1E293B) | Zero third-party dependencies. Builds in seconds with `cc` on Linux, macOS, Windows, Android, and iOS—and embeds cleanly into C and C++. |
@@ -184,9 +184,10 @@ make pgo                                    # profile-guided optimization (+5–
 
 | Benchmark / Check | Result | Details |
 |---|---|---|
-| **vs. Rust** (`bench/vs_rust`, 10 tests) | ![1.2x](https://img.shields.io/badge/----native-1.2x%20Rust-B45309?style=flat&labelColor=1E293B) &nbsp;![1.05x](https://img.shields.io/badge/----fast-1.05x%20Rust-047857?style=flat&labelColor=1E293B) | Geometric mean across `fib`, `loop`, `sieve`, `nbody`, `methods`, `trees`, `sort`, `maps`, `strings`, `collatz` |
+| **vs. Rust** (`bench/vs_rust`, 10 tests) | ![0.7x](https://img.shields.io/badge/----native-0.7x%20Rust-0369A1?style=flat&labelColor=1E293B) &nbsp;![0.6x](https://img.shields.io/badge/----fast-0.6x%20Rust%20(10%2F10)-047857?style=flat&labelColor=1E293B) | Beats `rustc -C opt-level=3` 10/10 & uses less RAM on 8/10 (`maps`, `loop`, `trees`, `sieve`, `strings`, `hello`, `methods`, `fib`, `sort`, `nbody`) |
+| **vs. Blood & Kova** (8 workloads + compile) | ![1.35x vs Blood](https://img.shields.io/badge/vs%20Blood%20LLVM-1.35x%20faster-047857?style=flat&labelColor=1E293B) &nbsp;![1.47x vs Kova](https://img.shields.io/badge/vs%20Kova%200.2.0-1.47x%20(8%2F8)-0369A1?style=flat&labelColor=1E293B) | `10.85 ms` geo mean vs Blood LLVM `14.68 ms` & Kova `15.97 ms`; `215x` faster cold dev build (`2.21 ms`) & `7.7x` faster cold release build (`67.3 ms`) than Blood |
 | **vs. Python** (1,100 cases & 1-hr soak) | ![2.1x](https://img.shields.io/badge/1%2C100%20cases-2.1x%20faster-1D4ED8?style=flat&labelColor=1E293B) &nbsp;![9.5x](https://img.shields.io/badge/1--hr%20soak-9.5x%20faster-6D28D9?style=flat&labelColor=1E293B) | Core language, `Money`, `array` vs NumPy, `nn` vs PyTorch, `learn` vs scikit-learn, `llm` vs llama.cpp, isolates |
-| **Minimal binary** (`--build --small`) | ![142 KB](https://img.shields.io/badge/hello.lube-142%20KB-0E7490?style=flat&labelColor=1E293B) &nbsp;![8x](https://img.shields.io/badge/startup-8x%20faster-0369A1?style=flat&labelColor=1E293B) | Tree-shaken, precompiled bytecode; ~1.7 MB RAM on large multi-file programs (macOS arm64) |
+| **Standalone binary** (`--native --fast` / `--small`) | ![49 KB](https://img.shields.io/badge/----native%20----fast-48.8%20KB-047857?style=flat&labelColor=1E293B) &nbsp;![142 KB](https://img.shields.io/badge/----small-142%20KB-0E7490?style=flat&labelColor=1E293B) | Pure-native 48.8 KB Mach-O (`0.8 ms` CPU startup, `1.3 MB` RSS) & tree-shaken 142 KB bytecode binaries (macOS arm64) |
 | **Memory stability** (1-hr soak) | ![46 MB](https://img.shields.io/badge/footprint-46%20MB%20peak-047857?style=flat&labelColor=1E293B) &nbsp;![0 leaks](https://img.shields.io/badge/leaks-0-15803D?style=flat&labelColor=1E293B) | 7,019 rounds with identical checksums; zero leaks under macOS `leaks` and `-DLUBE_CHECK_LEAKS` |
 | **Sanitizers** (`make check` & `make tsan`) | ![95/95](https://img.shields.io/badge/ASan%20%2B%20UBSan-95%2F95%20pass-15803D?style=flat&labelColor=1E293B) &nbsp;![TSan](https://img.shields.io/badge/TSan-0%20races-047857?style=flat&labelColor=1E293B) | Full suite verified under AddressSanitizer, UndefinedBehaviorSanitizer, leak detection, and ThreadSanitizer |
 

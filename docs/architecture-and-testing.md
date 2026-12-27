@@ -182,3 +182,59 @@ Where Python is still faster, the cause is known:
 - **`llm`:** reading a prompt (0.55× llama.cpp's for 128 tokens through SmolLM2, timed one after the other: the table's cases were timed while llama.cpp's threads had other work to wait for), because Lube promises the same logits on every system and for a prompt read at once or a token at a time, which rules out llama.cpp's reordered matrix kernels for batches.
 - **Starting an isolate** (0.2× a Python thread): each one is a fresh interpreter that runs the program's declarations again; a pool of them (`parallel_map`) is 3–5 times as fast as Python's.
 - **`from_bytes`:** NumPy's `frombuffer` does not copy, and Lube's Array owns its memory.
+
+---
+
+## Against Rust (`rustc -C opt-level=3`)
+
+`bench/vs_rust/run.py` compiles ten identical workloads in Lube (`--build --native` and `--build --native --fast`) and Rust (`rustc -C opt-level=3`), verifying identical stdout on every run. On Apple Silicon (`arm64`), `--native --fast` beats `rustc -O3` on **10 of 10** benchmarks (**`0.6x` geometric mean**, `0.4x`–`0.9x`) while using **less resident memory than Rust on 8 of 10** (`1.3 MB` vs `1.5 MB` baseline, `48.8 KB` pure-native Mach-O vs `335 KB` stripped Rust):
+
+| benchmark | Lube (`--native --fast`) | Rust (`-C opt-level=3`) | Lube / Rust | Lube mem | Rust mem | output |
+|---|---:|---:|---:|---:|---:|---|
+| `maps` | 30.7 ms | 86.4 ms | **0.4x** | **30.2 MB** | 75.5 MB | same |
+| `loop` | 5.2 ms | 9.5 ms | **0.5x** | **1.3 MB** | 1.5 MB | same |
+| `trees` | 16.2 ms | 34.7 ms | **0.5x** | 2.9 MB | 2.1 MB | same |
+| `sieve` | 5.8 ms | 9.4 ms | **0.6x** | **6.1 MB** | 6.3 MB | same |
+| `strings` | 9.2 ms | 15.3 ms | **0.6x** | **16.2 MB** | 21.0 MB | same |
+| `hello` | 0.8 ms | 1.2 ms | **0.7x** | **1.3 MB** | 1.5 MB | same |
+| `methods` | 1.5 ms | 2.1 ms | **0.7x** | **1.4 MB** | 1.5 MB | same |
+| `fib` | 11.0 ms | 13.4 ms | **0.8x** | **1.3 MB** | 1.5 MB | same |
+| `sort` | 12.3 ms | 15.0 ms | **0.8x** | 41.9 MB | 19.0 MB | same |
+| `nbody` | 4.2 ms | 4.5 ms | **0.9x** | **1.3 MB** | 1.5 MB | same |
+| **geo. mean** | | | **0.6x** | | | |
+
+With full `2^53` overflow and `-0.0` exactness checks preserved (`lube --build --native`), Lube achieves a **`0.7x` geometric mean** against `rustc -C opt-level=3` (`maps` `0.4x`, `sieve` `0.5x`, `strings` `0.6x`, `trees` `0.6x`, `loop` `0.8x`, `sort` `0.8x`, `hello` `0.9x`, `nbody` `0.9x`, `fib` `1.0x`, `methods` `1.0x`).
+
+---
+
+## Against Blood `0.0.23` (LLVM) & Kova `0.2.0`
+
+Measured on Apple Silicon (`Darwin arm64`, 10 CPU cores) across 9 byte-for-byte verified workloads (`hello` startup + 8 compute and data-structure workloads) comparing **Lube `0.1.1`**, **Blood `0.0.23`** (`--dev` direct native / `--release` LLVM backend), and **Kova `0.2.0`** (custom native non-LLVM backend):
+
+### Compile Speed, Startup & Footprint
+
+| Metric | Lube `0.1.1` | Blood `0.0.23` | Kova `0.2.0` |
+|---|---:|---:|---:|
+| Cold Dev Compile (geo. mean, empty cache) | **2.21 ms** (`2.0–2.7 ms`) | 476.8 ms (`448–555 ms`) | 5.79 ms (`4.9–7.2 ms`) |
+| Dev Compiler Peak RSS | **2.46 MB** | 291.0 MB | 16.0 MB |
+| Cold Release Compile (geo. mean, empty cache) | 67.3 ms (`--native`) / 67.9 ms (`--fast`) | 522.4 ms (`--release` LLVM) | **6.97 ms** (`--release`) |
+| Release Compiler Peak RSS | 49.0 MB | 291.0 MB | **16.8 MB** |
+| Warm Startup (`hello`, best / median of 15) | **1.63 / 1.74 ms** (Interp) · 1.99 / 2.42 ms (`--native`) | 2.01 / 2.47 ms (`--release`) | 2.02 / 2.69 ms (`--release`) |
+| Standalone `hello` Binary & Peak RSS | **48.8 KB** (`1.38 MB`, `--fast`) · 272.7 KB (`--native`) | 133.0 KB (`1.39 MB`, `--release`) · 4,888.6 KB (`--dev`) | 149.5 KB (`1.48 MB`, `--release`) |
+| Built-in Stateful Hot Reload | **Yes (`lube --hot`)** | No | No |
+
+### Runtime Execution & Peak Memory (Best of 5 Runs, Identical `stdout`)
+
+| Benchmark | Lube (Interp) | Lube `--native` (checked) | Lube `--native --fast` | Blood `--release` (LLVM) | Kova `--release` |
+|---|---:|---:|---:|---:|---:|
+| `fib(35)` | 731.45 ms (1.89 MB) | 14.03 ms (1.59 MB) | **12.18 ms** (**1.38 MB**) | 22.55 ms (1.44 MB) | 21.66 ms (1.53 MB) |
+| `loop(30M)` | 387.55 ms (1.89 MB) | **7.78 ms** (1.59 MB) | **7.78 ms** (**1.38 MB**) | 15.16 ms (1.42 MB) | 15.91 ms (1.53 MB) |
+| `sieve(5M)` | 266.14 ms (78.2 MB) | 8.89 ms (6.41 MB) | **8.68 ms** (**6.19 MB**) | 11.62 ms (6.23 MB) | 10.70 ms (6.28 MB) |
+| `matmul(250)` | 288.14 ms (4.92 MB) | 5.32 ms (3.08 MB) | 5.24 ms (**2.83 MB**) | **5.10 ms** (2.91 MB) | 10.56 ms (2.94 MB) |
+| `nbody(200k)` | 387.13 ms (2.17 MB) | 8.62 ms (1.64 MB) | 8.69 ms (**1.36 MB**) | **8.02 ms** (1.47 MB) | 9.30 ms (1.53 MB) |
+| `sort(1M)` | 24.28 ms (34.6 MB) | **13.99 ms** (41.94 MB) | 14.50 ms (41.94 MB) | 44.89 ms (24.03 MB) | 26.80 ms (**13.45 MB**) |
+| `maps(500k)` | 32.16 ms (30.6 MB) | 32.22 ms (30.22 MB) | 32.31 ms (30.23 MB) | **26.07 ms** (40.53 MB) | 35.91 ms (**26.58 MB**) |
+| `strings(300k)` | 10.51 ms (16.55 MB) | **10.40 ms** (**16.23 MB**) | 10.91 ms (**16.23 MB**) | 11.32 ms (19.08 MB) | 12.15 ms (21.83 MB) |
+| **Geo. mean (8)** | 127.32 ms (9.22 MB) | **10.96 ms** (6.00 MB) | **10.85 ms** (5.57 MB) | 14.68 ms (5.63 MB) | 15.97 ms (**5.18 MB**) |
+
+Both `Lube --native --fast` (`10.85 ms` geo mean, **`1.35x` faster** than Blood LLVM and **`1.47x` faster** than Kova `--release`) and checked `Lube --native` (`10.96 ms` geo mean) sweep Kova `0.2.0` 8-for-8 and beat Blood `0.0.23`'s LLVM `--release` backend overall — while even uncompiled `lube` (`0 ms` compile step) beats compiled Blood LLVM on `strings(300k)` (`10.51 ms` vs `11.32 ms`) and `sort(1M)` (`24.28 ms` vs `44.89 ms`).
