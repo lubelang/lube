@@ -1,0 +1,1063 @@
+{
+  "meta": {
+    "lube": "lube 0.1.1",
+    "blood": "blood 0.0.23 (#d1b78d0b, store vintage #ce5d0f30)",
+    "kova": "kova 0.2.0 (commit d5fbf30f0f47)",
+    "os": "Darwin 26.7.1 arm64",
+    "cpus": 10
+  },
+  "benchmarks": [
+    "hello",
+    "fib",
+    "loop",
+    "sieve",
+    "matmul",
+    "nbody",
+    "sort",
+    "maps",
+    "strings"
+  ],
+  "cold_dev_compile": {
+    "hello": {
+      "lube_build": {
+        "wall_ms": 2.6710829697549343,
+        "median_wall_ms": 3.2117500086314976,
+        "cpu_ms": 1.611,
+        "cpu_pct": 60.31261545379122,
+        "rss_mb": 2.421875,
+        "bin_kb": 622.251953125
+      },
+      "blood_dev": {
+        "wall_ms": 471.5637500048615,
+        "median_wall_ms": 478.4850410069339,
+        "cpu_ms": 697.636,
+        "cpu_pct": 147.94097298462992,
+        "rss_mb": 276.109375,
+        "bin_kb": 4878.236328125
+      },
+      "kova_dev": {
+        "wall_ms": 5.058791022747755,
+        "median_wall_ms": 5.224624997936189,
+        "cpu_ms": 4.016000000000001,
+        "cpu_pct": 79.38655662867554,
+        "rss_mb": 13.703125,
+        "bin_kb": 166.642578125
+      }
+    },
+    "fib": {
+      "lube_build": {
+        "wall_ms": 2.0625829929485917,
+        "median_wall_ms": 2.2604159894399345,
+        "cpu_ms": 1.356,
+        "cpu_pct": 65.74280912020481,
+        "rss_mb": 2.4375,
+        "bin_kb": 622.3330078125
+      },
+      "blood_dev": {
+        "wall_ms": 451.6842919983901,
+        "median_wall_ms": 458.69137498084456,
+        "cpu_ms": 688.501,
+        "cpu_pct": 152.42969751147643,
+        "rss_mb": 290.25,
+        "bin_kb": 4878.515625
+      },
+      "kova_dev": {
+        "wall_ms": 4.875374957919121,
+        "median_wall_ms": 5.064208002295345,
+        "cpu_ms": 3.869,
+        "cpu_pct": 79.35799878767364,
+        "rss_mb": 14.53125,
+        "bin_kb": 166.765625
+      }
+    },
+    "loop": {
+      "lube_build": {
+        "wall_ms": 2.07687501097098,
+        "median_wall_ms": 2.259375003632158,
+        "cpu_ms": 1.393,
+        "cpu_pct": 67.07192260687584,
+        "rss_mb": 2.4375,
+        "bin_kb": 622.375
+      },
+      "blood_dev": {
+        "wall_ms": 457.29612500872463,
+        "median_wall_ms": 457.79875002335757,
+        "cpu_ms": 697.943,
+        "cpu_pct": 152.62386052072586,
+        "rss_mb": 290.296875,
+        "bin_kb": 4878.5478515625
+      },
+      "kova_dev": {
+        "wall_ms": 5.1976669928990304,
+        "median_wall_ms": 6.319499982055277,
+        "cpu_ms": 4.061999999999999,
+        "cpu_pct": 78.15044722082887,
+        "rss_mb": 14.765625,
+        "bin_kb": 166.7666015625
+      }
+    },
+    "sieve": {
+      "lube_build": {
+        "wall_ms": 2.0446249982342124,
+        "median_wall_ms": 2.13274999987334,
+        "cpu_ms": 1.414,
+        "cpu_pct": 69.15693592816113,
+        "rss_mb": 2.4375,
+        "bin_kb": 622.533203125
+      },
+      "blood_dev": {
+        "wall_ms": 448.41700000688434,
+        "median_wall_ms": 455.97349997842684,
+        "cpu_ms": 699.303,
+        "cpu_pct": 155.94926151088472,
+        "rss_mb": 289.625,
+        "bin_kb": 4878.533203125
+      },
+      "kova_dev": {
+        "wall_ms": 5.845375009812415,
+        "median_wall_ms": 5.852292000781745,
+        "cpu_ms": 4.779999999999999,
+        "cpu_pct": 81.77405199796404,
+        "rss_mb": 15.984375,
+        "bin_kb": 183.408203125
+      }
+    },
+    "matmul": {
+      "lube_build": {
+        "wall_ms": 2.335791999939829,
+        "median_wall_ms": 2.5439999881200492,
+        "cpu_ms": 1.4559999999999997,
+        "cpu_pct": 62.33431744082979,
+        "rss_mb": 2.484375,
+        "bin_kb": 622.931640625
+      },
+      "blood_dev": {
+        "wall_ms": 458.66187498904765,
+        "median_wall_ms": 462.4744590255432,
+        "cpu_ms": 714.198,
+        "cpu_pct": 155.71339998927408,
+        "rss_mb": 288.84375,
+        "bin_kb": 4878.9248046875
+      },
+      "kova_dev": {
+        "wall_ms": 5.85095799760893,
+        "median_wall_ms": 6.146750005427748,
+        "cpu_ms": 4.766,
+        "cpu_pct": 81.45674609094252,
+        "rss_mb": 17.1875,
+        "bin_kb": 184.1435546875
+      }
+    },
+    "nbody": {
+      "lube_build": {
+        "wall_ms": 2.177208021748811,
+        "median_wall_ms": 2.272291050758213,
+        "cpu_ms": 1.486,
+        "cpu_pct": 68.25255029174437,
+        "rss_mb": 2.625,
+        "bin_kb": 625.0146484375
+      },
+      "blood_dev": {
+        "wall_ms": 474.82808300992474,
+        "median_wall_ms": 478.0102499644272,
+        "cpu_ms": 771.1889999999999,
+        "cpu_pct": 162.4143616593715,
+        "rss_mb": 290.84375,
+        "bin_kb": 4895.939453125
+      },
+      "kova_dev": {
+        "wall_ms": 5.863166996277869,
+        "median_wall_ms": 6.239833019208163,
+        "cpu_ms": 4.909,
+        "cpu_pct": 83.72608187889574,
+        "rss_mb": 17.671875,
+        "bin_kb": 183.814453125
+      }
+    },
+    "sort": {
+      "lube_build": {
+        "wall_ms": 2.2774169920012355,
+        "median_wall_ms": 2.507292025256902,
+        "cpu_ms": 1.5859999999999999,
+        "cpu_pct": 69.6402988811607,
+        "rss_mb": 2.4375,
+        "bin_kb": 622.373046875
+      },
+      "blood_dev": {
+        "wall_ms": 555.1497910055332,
+        "median_wall_ms": 562.9319159779698,
+        "cpu_ms": 1001.4799999999999,
+        "cpu_pct": 180.39815851970988,
+        "rss_mb": 301.046875,
+        "bin_kb": 4931.0791015625
+      },
+      "kova_dev": {
+        "wall_ms": 7.002874976024032,
+        "median_wall_ms": 7.078166992869228,
+        "cpu_ms": 5.918999999999999,
+        "cpu_pct": 84.52242857776369,
+        "rss_mb": 16.578125,
+        "bin_kb": 184.0009765625
+      }
+    },
+    "maps": {
+      "lube_build": {
+        "wall_ms": 2.2363330353982747,
+        "median_wall_ms": 2.2364590549841523,
+        "cpu_ms": 1.486,
+        "cpu_pct": 66.44806370422168,
+        "rss_mb": 2.4375,
+        "bin_kb": 622.38671875
+      },
+      "blood_dev": {
+        "wall_ms": 511.70570799149573,
+        "median_wall_ms": 527.4927499704063,
+        "cpu_ms": 943.6629999999999,
+        "cpu_pct": 184.41517951870944,
+        "rss_mb": 295.09375,
+        "bin_kb": 4899.0947265625
+      },
+      "kova_dev": {
+        "wall_ms": 7.2163750301115215,
+        "median_wall_ms": 7.761291053611785,
+        "cpu_ms": 6.002,
+        "cpu_pct": 83.17195233002246,
+        "rss_mb": 17.453125,
+        "bin_kb": 185.5009765625
+      }
+    },
+    "strings": {
+      "lube_build": {
+        "wall_ms": 2.1149590029381216,
+        "median_wall_ms": 2.1305829868651927,
+        "cpu_ms": 1.367,
+        "cpu_pct": 64.63482261835574,
+        "rss_mb": 2.4375,
+        "bin_kb": 622.4453125
+      },
+      "blood_dev": {
+        "wall_ms": 471.75887500634417,
+        "median_wall_ms": 476.4462079619989,
+        "cpu_ms": 739.88,
+        "cpu_pct": 156.8343573801447,
+        "rss_mb": 296.4375,
+        "bin_kb": 4878.41015625
+      },
+      "kova_dev": {
+        "wall_ms": 5.517459008842707,
+        "median_wall_ms": 5.886707978788763,
+        "cpu_ms": 4.569,
+        "cpu_pct": 82.80985853591966,
+        "rss_mb": 16.328125,
+        "bin_kb": 183.89453125
+      }
+    }
+  },
+  "cold_release_compile": {
+    "hello": {
+      "lube_native": {
+        "wall_ms": 52.8369169915095,
+        "median_wall_ms": 53.19316702662036,
+        "cpu_ms": 100.022,
+        "cpu_pct": 189.3032479848754,
+        "rss_mb": 48.5625,
+        "bin_kb": 272.671875
+      },
+      "lube_fast": {
+        "wall_ms": 52.55600000964478,
+        "median_wall_ms": 52.93066700687632,
+        "cpu_ms": 91.931,
+        "cpu_pct": 174.92008521030775,
+        "rss_mb": 48.546875,
+        "bin_kb": 48.828125
+      },
+      "blood_release": {
+        "wall_ms": 495.5939580104314,
+        "median_wall_ms": 496.33208301384,
+        "cpu_ms": 737.657,
+        "cpu_pct": 148.84301716698363,
+        "rss_mb": 274.640625,
+        "bin_kb": 132.955078125
+      },
+      "kova_release": {
+        "wall_ms": 5.522874998860061,
+        "median_wall_ms": 6.072374992072582,
+        "cpu_ms": 4.529999999999999,
+        "cpu_pct": 82.02249735753581,
+        "rss_mb": 14.671875,
+        "bin_kb": 149.470703125
+      }
+    },
+    "fib": {
+      "lube_native": {
+        "wall_ms": 58.41570801567286,
+        "median_wall_ms": 58.57537500560284,
+        "cpu_ms": 99.27799999999999,
+        "cpu_pct": 169.95086317085094,
+        "rss_mb": 48.5625,
+        "bin_kb": 272.796875
+      },
+      "lube_fast": {
+        "wall_ms": 60.320916993077844,
+        "median_wall_ms": 61.33766699349508,
+        "cpu_ms": 109.72699999999999,
+        "cpu_pct": 181.90539114747173,
+        "rss_mb": 48.4375,
+        "bin_kb": 272.6875
+      },
+      "blood_release": {
+        "wall_ms": 499.58283302839845,
+        "median_wall_ms": 508.6920409812592,
+        "cpu_ms": 796.5759999999999,
+        "cpu_pct": 159.44823307303656,
+        "rss_mb": 290.484375,
+        "bin_kb": 165.390625
+      },
+      "kova_release": {
+        "wall_ms": 5.595333001110703,
+        "median_wall_ms": 5.792167037725449,
+        "cpu_ms": 4.702,
+        "cpu_pct": 84.03431929907708,
+        "rss_mb": 15.21875,
+        "bin_kb": 149.46875
+      }
+    },
+    "loop": {
+      "lube_native": {
+        "wall_ms": 62.03633302357048,
+        "median_wall_ms": 62.15266702929512,
+        "cpu_ms": 109.73699999999998,
+        "cpu_pct": 176.89149995101388,
+        "rss_mb": 48.46875,
+        "bin_kb": 272.796875
+      },
+      "lube_fast": {
+        "wall_ms": 64.36783302342519,
+        "median_wall_ms": 64.44329203804955,
+        "cpu_ms": 114.756,
+        "cpu_pct": 178.2815959615064,
+        "rss_mb": 48.5625,
+        "bin_kb": 272.671875
+      },
+      "blood_release": {
+        "wall_ms": 514.2939159995876,
+        "median_wall_ms": 525.3249580273405,
+        "cpu_ms": 800.067,
+        "cpu_pct": 155.56610239982723,
+        "rss_mb": 291.078125,
+        "bin_kb": 165.3916015625
+      },
+      "kova_release": {
+        "wall_ms": 5.753249977715313,
+        "median_wall_ms": 6.174459005706012,
+        "cpu_ms": 4.829,
+        "cpu_pct": 83.935167404592,
+        "rss_mb": 15.40625,
+        "bin_kb": 149.4697265625
+      }
+    },
+    "sieve": {
+      "lube_native": {
+        "wall_ms": 73.12579202698544,
+        "median_wall_ms": 73.46949999919161,
+        "cpu_ms": 121.333,
+        "cpu_pct": 165.92367294322742,
+        "rss_mb": 48.5,
+        "bin_kb": 272.734375
+      },
+      "lube_fast": {
+        "wall_ms": 71.87104196054861,
+        "median_wall_ms": 71.97133399313316,
+        "cpu_ms": 119.716,
+        "cpu_pct": 166.57056407463023,
+        "rss_mb": 48.609375,
+        "bin_kb": 272.625
+      },
+      "blood_release": {
+        "wall_ms": 514.2175829969347,
+        "median_wall_ms": 519.4491660222411,
+        "cpu_ms": 815.812,
+        "cpu_pct": 158.6511288169746,
+        "rss_mb": 289.90625,
+        "bin_kb": 165.486328125
+      },
+      "kova_release": {
+        "wall_ms": 6.681917002424598,
+        "median_wall_ms": 7.114499981980771,
+        "cpu_ms": 5.745,
+        "cpu_pct": 85.97832026221475,
+        "rss_mb": 16.703125,
+        "bin_kb": 149.470703125
+      }
+    },
+    "matmul": {
+      "lube_native": {
+        "wall_ms": 105.54658301407471,
+        "median_wall_ms": 106.18950001662597,
+        "cpu_ms": 148.81299999999996,
+        "cpu_pct": 140.99272164988577,
+        "rss_mb": 50.375,
+        "bin_kb": 272.75
+      },
+      "lube_fast": {
+        "wall_ms": 96.97758400579914,
+        "median_wall_ms": 97.30320796370506,
+        "cpu_ms": 140.697,
+        "cpu_pct": 145.08198099839908,
+        "rss_mb": 50.171875,
+        "bin_kb": 272.640625
+      },
+      "blood_release": {
+        "wall_ms": 511.91379100782797,
+        "median_wall_ms": 539.3719169660471,
+        "cpu_ms": 826.611,
+        "cpu_pct": 161.47464954452843,
+        "rss_mb": 289.453125,
+        "bin_kb": 165.5341796875
+      },
+      "kova_release": {
+        "wall_ms": 6.992666982114315,
+        "median_wall_ms": 7.382915995549411,
+        "cpu_ms": 6.076,
+        "cpu_pct": 86.89102477697071,
+        "rss_mb": 17.265625,
+        "bin_kb": 149.6279296875
+      }
+    },
+    "nbody": {
+      "lube_native": {
+        "wall_ms": 104.94229104369879,
+        "median_wall_ms": 105.7283750269562,
+        "cpu_ms": 136.093,
+        "cpu_pct": 129.6836562709783,
+        "rss_mb": 51.1875,
+        "bin_kb": 289.453125
+      },
+      "lube_fast": {
+        "wall_ms": 119.505750015378,
+        "median_wall_ms": 120.4884999897331,
+        "cpu_ms": 155.37800000000001,
+        "cpu_pct": 130.01717488907937,
+        "rss_mb": 51.96875,
+        "bin_kb": 289.34375
+      },
+      "blood_release": {
+        "wall_ms": 524.163999943994,
+        "median_wall_ms": 525.377958023455,
+        "cpu_ms": 850.707,
+        "cpu_pct": 162.29786862335004,
+        "rss_mb": 291.40625,
+        "bin_kb": 181.689453125
+      },
+      "kova_release": {
+        "wall_ms": 7.13625003118068,
+        "median_wall_ms": 7.2992079658433795,
+        "cpu_ms": 6.1659999999999995,
+        "cpu_pct": 86.40392325182931,
+        "rss_mb": 18.375,
+        "bin_kb": 149.626953125
+      }
+    },
+    "sort": {
+      "lube_native": {
+        "wall_ms": 63.03633301286027,
+        "median_wall_ms": 63.88420797884464,
+        "cpu_ms": 95.998,
+        "cpu_pct": 152.28994995697974,
+        "rss_mb": 48.515625,
+        "bin_kb": 289.21875
+      },
+      "lube_fast": {
+        "wall_ms": 62.92516703251749,
+        "median_wall_ms": 63.55062499642372,
+        "cpu_ms": 98.11399999999999,
+        "cpu_pct": 155.92171562977046,
+        "rss_mb": 48.6875,
+        "bin_kb": 289.21875
+      },
+      "blood_release": {
+        "wall_ms": 585.7826250139624,
+        "median_wall_ms": 592.6220839610323,
+        "cpu_ms": 981.218,
+        "cpu_pct": 167.50548037791532,
+        "rss_mb": 300.625,
+        "bin_kb": 181.7353515625
+      },
+      "kova_release": {
+        "wall_ms": 8.92499997280538,
+        "median_wall_ms": 9.335709037259221,
+        "cpu_ms": 7.917999999999999,
+        "cpu_pct": 88.7170871050563,
+        "rss_mb": 18.140625,
+        "bin_kb": 149.4697265625
+      }
+    },
+    "maps": {
+      "lube_native": {
+        "wall_ms": 53.80233400501311,
+        "median_wall_ms": 54.42687502363697,
+        "cpu_ms": 101.834,
+        "cpu_pct": 189.2743165947252,
+        "rss_mb": 48.484375,
+        "bin_kb": 272.859375
+      },
+      "lube_fast": {
+        "wall_ms": 53.15729201538488,
+        "median_wall_ms": 53.32816595910117,
+        "cpu_ms": 90.52,
+        "cpu_pct": 170.2870792850048,
+        "rss_mb": 48.703125,
+        "bin_kb": 272.859375
+      },
+      "blood_release": {
+        "wall_ms": 539.6717920084484,
+        "median_wall_ms": 543.3578749652952,
+        "cpu_ms": 997.358,
+        "cpu_pct": 184.80825100904786,
+        "rss_mb": 295.671875,
+        "bin_kb": 181.8291015625
+      },
+      "kova_release": {
+        "wall_ms": 10.00245800241828,
+        "median_wall_ms": 10.183457983657718,
+        "cpu_ms": 8.956000000000001,
+        "cpu_pct": 89.53799154002667,
+        "rss_mb": 18.375,
+        "bin_kb": 149.5634765625
+      }
+    },
+    "strings": {
+      "lube_native": {
+        "wall_ms": 54.408749972935766,
+        "median_wall_ms": 55.386624997481704,
+        "cpu_ms": 91.032,
+        "cpu_pct": 167.31132408901425,
+        "rss_mb": 48.625,
+        "bin_kb": 273.09375
+      },
+      "lube_fast": {
+        "wall_ms": 54.06870797742158,
+        "median_wall_ms": 54.51687501044944,
+        "cpu_ms": 93.31799999999998,
+        "cpu_pct": 172.5915108586808,
+        "rss_mb": 48.421875,
+        "bin_kb": 273.09375
+      },
+      "blood_release": {
+        "wall_ms": 522.8495419723913,
+        "median_wall_ms": 529.2865830124356,
+        "cpu_ms": 854.2449999999999,
+        "cpu_pct": 163.38256638371652,
+        "rss_mb": 296.890625,
+        "bin_kb": 214.05078125
+      },
+      "kova_release": {
+        "wall_ms": 7.16124998871237,
+        "median_wall_ms": 7.687875011470169,
+        "cpu_ms": 6.186999999999999,
+        "cpu_pct": 86.39553164254853,
+        "rss_mb": 17.171875,
+        "bin_kb": 149.51953125
+      }
+    }
+  },
+  "warm_release_compile": {
+    "hello": {
+      "blood_release_stdlib_cached": {
+        "wall_ms": 316.8904579943046,
+        "cpu_ms": 385.126,
+        "cpu_pct": 121.53284842894251,
+        "rss_mb": 183.328125
+      },
+      "blood_release_warm_db": {
+        "wall_ms": 92.43187500396743,
+        "cpu_ms": 157.399,
+        "cpu_pct": 170.28649477601098,
+        "rss_mb": 75.078125
+      },
+      "kova_release_cached_new_out": {
+        "wall_ms": 5.706374999135733,
+        "cpu_ms": 4.7219999999999995,
+        "cpu_pct": 82.74955642969796,
+        "rss_mb": 14.65625
+      },
+      "kova_release_warm_out": {
+        "wall_ms": 5.756166996434331,
+        "cpu_ms": 4.853,
+        "cpu_pct": 84.30957619899145,
+        "rss_mb": 14.625
+      }
+    },
+    "nbody": {
+      "blood_release_stdlib_cached": {
+        "wall_ms": 315.05266699241474,
+        "cpu_ms": 398.179,
+        "cpu_pct": 126.38490059491754,
+        "rss_mb": 200.765625
+      },
+      "blood_release_warm_db": {
+        "wall_ms": 93.5977500048466,
+        "cpu_ms": 152.295,
+        "cpu_pct": 162.71224467694358,
+        "rss_mb": 75.484375
+      },
+      "kova_release_cached_new_out": {
+        "wall_ms": 7.27362500037998,
+        "cpu_ms": 6.26,
+        "cpu_pct": 86.06437642403854,
+        "rss_mb": 18.28125
+      },
+      "kova_release_warm_out": {
+        "wall_ms": 7.264790998306125,
+        "cpu_ms": 6.281,
+        "cpu_pct": 86.45809633703834,
+        "rss_mb": 18.296875
+      }
+    }
+  },
+  "startup": {
+    "lube_interp": {
+      "first_launch_ms": 2.629166003316641,
+      "best_wall_ms": 1.6343750176019967,
+      "median_wall_ms": 1.7392910085618496,
+      "best_cpu_ms": 1.062,
+      "median_cpu_ms": 1.082,
+      "rss_mb": 1.875,
+      "bin_kb": 622.1640625
+    },
+    "lube_build": {
+      "first_launch_ms": 432.6130420085974,
+      "best_wall_ms": 2.1000829874537885,
+      "median_wall_ms": 2.394000010099262,
+      "best_cpu_ms": 1.356,
+      "median_cpu_ms": 1.4289999999999998,
+      "rss_mb": 1.859375,
+      "bin_kb": 622.251953125
+    },
+    "lube_native": {
+      "first_launch_ms": 444.08083299640566,
+      "best_wall_ms": 1.9859159947372973,
+      "median_wall_ms": 2.4229579721577466,
+      "best_cpu_ms": 1.202,
+      "median_cpu_ms": 1.404,
+      "rss_mb": 1.546875,
+      "bin_kb": 272.671875
+    },
+    "blood_dev": {
+      "first_launch_ms": 424.93700003251433,
+      "best_wall_ms": 2.230082987807691,
+      "median_wall_ms": 2.934542018920183,
+      "best_cpu_ms": 1.519,
+      "median_cpu_ms": 1.809,
+      "rss_mb": 1.609375,
+      "bin_kb": 4878.236328125
+    },
+    "blood_release": {
+      "first_launch_ms": 371.5589999919757,
+      "best_wall_ms": 2.0111670019105077,
+      "median_wall_ms": 2.467749989591539,
+      "best_cpu_ms": 1.254,
+      "median_cpu_ms": 1.474,
+      "rss_mb": 1.390625,
+      "bin_kb": 132.955078125
+    },
+    "kova_dev": {
+      "first_launch_ms": 366.5744580212049,
+      "best_wall_ms": 2.1459159906953573,
+      "median_wall_ms": 2.6474579935893416,
+      "best_cpu_ms": 1.269,
+      "median_cpu_ms": 1.5769999999999997,
+      "rss_mb": 1.484375,
+      "bin_kb": 166.642578125
+    },
+    "kova_release": {
+      "first_launch_ms": 368.10779199004173,
+      "best_wall_ms": 2.0247920183464885,
+      "median_wall_ms": 2.6923330151475966,
+      "best_cpu_ms": 1.222,
+      "median_cpu_ms": 1.5669999999999997,
+      "rss_mb": 1.484375,
+      "bin_kb": 149.470703125
+    }
+  },
+  "runtime": {
+    "hello": {
+      "lube_interp": {
+        "wall_ms": 1.6855830326676369,
+        "median_wall_ms": 1.8837499665096402,
+        "cpu_ms": 1.087,
+        "cpu_pct": 64.48807201622647,
+        "rss_mb": 1.875,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 1.5132499975152314,
+        "median_wall_ms": 1.5920419828034937,
+        "cpu_ms": 0.947,
+        "cpu_pct": 62.580538678670514,
+        "rss_mb": 1.546875,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 2.0152079523541033,
+        "median_wall_ms": 2.788541023619473,
+        "cpu_ms": 1.278,
+        "cpu_pct": 63.41777276668049,
+        "rss_mb": 1.375,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 1.7223330214619637,
+        "median_wall_ms": 2.032458025496453,
+        "cpu_ms": 1.0859999999999999,
+        "cpu_pct": 63.05400793385319,
+        "rss_mb": 1.390625,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 1.6518330085091293,
+        "median_wall_ms": 1.7872920143418014,
+        "cpu_ms": 1.071,
+        "cpu_pct": 64.83706249257222,
+        "rss_mb": 1.484375,
+        "same": true
+      }
+    },
+    "fib": {
+      "lube_interp": {
+        "wall_ms": 731.4495829632506,
+        "median_wall_ms": 739.3822079757228,
+        "cpu_ms": 729.9010000000001,
+        "cpu_pct": 99.7882857548463,
+        "rss_mb": 1.890625,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 14.032792008947581,
+        "median_wall_ms": 15.895541000645608,
+        "cpu_ms": 13.325,
+        "cpu_pct": 94.9561569180511,
+        "rss_mb": 1.59375,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 12.182792008388788,
+        "median_wall_ms": 14.665999973658472,
+        "cpu_ms": 11.494,
+        "cpu_pct": 94.34618921578483,
+        "rss_mb": 1.375,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 22.55204098764807,
+        "median_wall_ms": 22.736874991096556,
+        "cpu_ms": 21.895,
+        "cpu_pct": 97.08655643181947,
+        "rss_mb": 1.4375,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 21.658124984242022,
+        "median_wall_ms": 23.081124993041158,
+        "cpu_ms": 20.938,
+        "cpu_pct": 96.67503542081334,
+        "rss_mb": 1.53125,
+        "same": true
+      }
+    },
+    "loop": {
+      "lube_interp": {
+        "wall_ms": 387.5505839823745,
+        "median_wall_ms": 388.20975000271574,
+        "cpu_ms": 386.293,
+        "cpu_pct": 99.67550455750785,
+        "rss_mb": 1.890625,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 7.7802499872632325,
+        "median_wall_ms": 9.351334010716528,
+        "cpu_ms": 7.110999999999999,
+        "cpu_pct": 91.39809147059749,
+        "rss_mb": 1.59375,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 7.776000013109297,
+        "median_wall_ms": 9.19962499756366,
+        "cpu_ms": 7.016,
+        "cpu_pct": 90.22633729645013,
+        "rss_mb": 1.375,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 15.158874972257763,
+        "median_wall_ms": 16.20304095558822,
+        "cpu_ms": 14.445,
+        "cpu_pct": 95.29071271077684,
+        "rss_mb": 1.421875,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 15.912334027234465,
+        "median_wall_ms": 16.65995904477313,
+        "cpu_ms": 15.179,
+        "cpu_pct": 95.39141130409064,
+        "rss_mb": 1.53125,
+        "same": true
+      }
+    },
+    "sieve": {
+      "lube_interp": {
+        "wall_ms": 266.13979099784046,
+        "median_wall_ms": 281.696040998213,
+        "cpu_ms": 263.476,
+        "cpu_pct": 98.99910081545751,
+        "rss_mb": 78.234375,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 8.887625008355826,
+        "median_wall_ms": 9.921040968038142,
+        "cpu_ms": 8.03,
+        "cpu_pct": 90.35034660497581,
+        "rss_mb": 6.40625,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 8.68095800979063,
+        "median_wall_ms": 10.706500033847988,
+        "cpu_ms": 7.89,
+        "cpu_pct": 90.88858615721254,
+        "rss_mb": 6.1875,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 11.61854196107015,
+        "median_wall_ms": 12.871166982222348,
+        "cpu_ms": 10.78,
+        "cpu_pct": 92.78272640508746,
+        "rss_mb": 6.234375,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 10.697874997276813,
+        "median_wall_ms": 11.848124966491014,
+        "cpu_ms": 9.978000000000002,
+        "cpu_pct": 93.27085989077216,
+        "rss_mb": 6.28125,
+        "same": true
+      }
+    },
+    "matmul": {
+      "lube_interp": {
+        "wall_ms": 288.14479103311896,
+        "median_wall_ms": 295.7215000060387,
+        "cpu_ms": 286.82,
+        "cpu_pct": 99.54023425918302,
+        "rss_mb": 4.921875,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 5.3191669867374,
+        "median_wall_ms": 6.827667006291449,
+        "cpu_ms": 4.437999999999999,
+        "cpu_pct": 83.43411686577113,
+        "rss_mb": 3.078125,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 5.239915975835174,
+        "median_wall_ms": 6.551791972015053,
+        "cpu_ms": 4.340999999999999,
+        "cpu_pct": 82.84483987948109,
+        "rss_mb": 2.828125,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 5.102334020193666,
+        "median_wall_ms": 6.465958023909479,
+        "cpu_ms": 4.194,
+        "cpu_pct": 82.19767626739596,
+        "rss_mb": 2.90625,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 10.562708019278944,
+        "median_wall_ms": 12.128875008784235,
+        "cpu_ms": 9.885,
+        "cpu_pct": 93.5839557617043,
+        "rss_mb": 2.9375,
+        "same": true
+      }
+    },
+    "nbody": {
+      "lube_interp": {
+        "wall_ms": 387.13450002251193,
+        "median_wall_ms": 394.93149996269494,
+        "cpu_ms": 385.84999999999997,
+        "cpu_pct": 99.66820316390368,
+        "rss_mb": 2.171875,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 8.618582971394062,
+        "median_wall_ms": 10.562332987319678,
+        "cpu_ms": 7.989999999999998,
+        "cpu_pct": 92.70665521837647,
+        "rss_mb": 1.640625,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 8.694291987922043,
+        "median_wall_ms": 10.35662495996803,
+        "cpu_ms": 8.062,
+        "cpu_pct": 92.72750456505932,
+        "rss_mb": 1.359375,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 8.017375017516315,
+        "median_wall_ms": 8.214249974116683,
+        "cpu_ms": 7.351,
+        "cpu_pct": 91.68836413339251,
+        "rss_mb": 1.46875,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 9.297874988988042,
+        "median_wall_ms": 11.060375021770597,
+        "cpu_ms": 8.515,
+        "cpu_pct": 91.58006544597296,
+        "rss_mb": 1.53125,
+        "same": true
+      }
+    },
+    "sort": {
+      "lube_interp": {
+        "wall_ms": 24.278624972794205,
+        "median_wall_ms": 24.356374982744455,
+        "cpu_ms": 23.21,
+        "cpu_pct": 95.59849466766892,
+        "rss_mb": 34.59375,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 13.986459001898766,
+        "median_wall_ms": 15.518209023866802,
+        "cpu_ms": 12.833,
+        "cpu_pct": 91.7530305437411,
+        "rss_mb": 41.9375,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 14.499250042717904,
+        "median_wall_ms": 16.059499990660697,
+        "cpu_ms": 13.273,
+        "cpu_pct": 91.54266573026116,
+        "rss_mb": 41.9375,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 44.89108297275379,
+        "median_wall_ms": 45.737374981399626,
+        "cpu_ms": 43.738,
+        "cpu_pct": 97.4313763527299,
+        "rss_mb": 24.03125,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 26.799875020515174,
+        "median_wall_ms": 27.68470800947398,
+        "cpu_ms": 25.974999999999998,
+        "cpu_pct": 96.9220937788563,
+        "rss_mb": 13.453125,
+        "same": true
+      }
+    },
+    "maps": {
+      "lube_interp": {
+        "wall_ms": 32.159583002794534,
+        "median_wall_ms": 32.87850000197068,
+        "cpu_ms": 30.939,
+        "cpu_pct": 96.20460562971707,
+        "rss_mb": 30.546875,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 32.222041045315564,
+        "median_wall_ms": 33.04758301237598,
+        "cpu_ms": 31.025,
+        "cpu_pct": 96.2850241434672,
+        "rss_mb": 30.21875,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 32.3129590251483,
+        "median_wall_ms": 32.60999999474734,
+        "cpu_ms": 31.176,
+        "cpu_pct": 96.48141470342149,
+        "rss_mb": 30.234375,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 26.065082987770438,
+        "median_wall_ms": 27.012041013222188,
+        "cpu_ms": 24.915,
+        "cpu_pct": 95.5876488545613,
+        "rss_mb": 40.53125,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 35.91462504118681,
+        "median_wall_ms": 36.58775001531467,
+        "cpu_ms": 34.886,
+        "cpu_pct": 97.13591596736097,
+        "rss_mb": 26.578125,
+        "same": true
+      }
+    },
+    "strings": {
+      "lube_interp": {
+        "wall_ms": 10.507958009839058,
+        "median_wall_ms": 10.53387502906844,
+        "cpu_ms": 9.588,
+        "cpu_pct": 91.24513050987012,
+        "rss_mb": 16.546875,
+        "same": true
+      },
+      "lube_native": {
+        "wall_ms": 10.403166990727186,
+        "median_wall_ms": 12.053915997967124,
+        "cpu_ms": 9.568,
+        "cpu_pct": 91.97199284149137,
+        "rss_mb": 16.234375,
+        "same": true
+      },
+      "lube_fast": {
+        "wall_ms": 10.912541998550296,
+        "median_wall_ms": 12.697750004008412,
+        "cpu_ms": 10.223999999999998,
+        "cpu_pct": 93.69036106672701,
+        "rss_mb": 16.234375,
+        "same": true
+      },
+      "blood_release": {
+        "wall_ms": 11.321915953885764,
+        "median_wall_ms": 12.0324160088785,
+        "cpu_ms": 9.664,
+        "cpu_pct": 85.35657780327581,
+        "rss_mb": 19.078125,
+        "same": true
+      },
+      "kova_release": {
+        "wall_ms": 12.148208974394947,
+        "median_wall_ms": 13.557500031311065,
+        "cpu_ms": 11.282,
+        "cpu_pct": 92.86965694926161,
+        "rss_mb": 21.828125,
+        "same": true
+      }
+    }
+  }
+}

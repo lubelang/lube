@@ -1,0 +1,5 @@
+Package {
+    name: "fib"
+    version: "0.1.0"
+    entry: "fib.main"
+}

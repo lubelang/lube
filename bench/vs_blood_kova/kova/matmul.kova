@@ -1,0 +1,34 @@
+import std
+import std::stdout
+
+fn matmul(n: usize) f64 {
+    let nn: usize = n * n
+    var a = List<f64>.filled(nn, 0.0)
+    var b = List<f64>.filled(nn, 0.0)
+    var c = List<f64>.filled(nn, 0.0)
+    for i in 0..<n {
+        for j in 0..<n {
+            a[i * n + j] = f64((i * 7 + j * 13) % 97) * 0.01
+            b[i * n + j] = f64((i * 11 + j * 5) % 89) * 0.01
+        }
+    }
+    for i in 0..<n {
+        let row: usize = i * n
+        for k in 0..<n {
+            let aik: f64 = a[row + k]
+            let krow: usize = k * n
+            for j in 0..<n {
+                c[row + j] += aik * b[krow + j]
+            }
+        }
+    }
+    var sum: f64 = 0.0
+    for i in 0..<nn {
+        sum += c[i]
+    }
+    return sum
+}
+
+fn main(io: std::Io) !std::IoError {
+    try stdout::print("${matmul(250):.6}\n", io)
+}

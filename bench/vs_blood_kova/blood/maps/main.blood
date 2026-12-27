@@ -1,0 +1,15 @@
+namespace maps
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let m = Map.new<str, u64>()
+    for i in 0u64..500000 {
+        m.insert("k$i", i)
+    }
+    let total: u64 = 0
+    for i in 0u64..500000 {
+        if m.get_view("k$i") is .Some(v) {
+            total = total + v
+        }
+    }
+    std.sys.Stdio.write_out("${m.len()} $total\n")?
+}

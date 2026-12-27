@@ -1,0 +1,16 @@
+namespace loop_bench
+
+fn run(n: i64) -> i64 {
+    let total: i64 = 0
+    let i: i64 = 0
+    while i < n {
+        total = total + (i % 7)
+        i = i + 1
+    }
+    total
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = run(30000000)
+    std.sys.Stdio.write_out("$r\n")?
+}

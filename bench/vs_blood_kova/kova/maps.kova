@@ -1,0 +1,14 @@
+import std
+import std::stdout
+
+fn main(io: std::Io) !std::IoError {
+    var m = Map<String, u64>.new()
+    for i in 0..<500000 {
+        m->put("k${i}", u64(i))
+    }
+    var total: u64 = 0
+    for i in 0..<500000 {
+        total += m.at("k${i}")
+    }
+    try stdout::print("${m.len()} ${total}\n", io)
+}

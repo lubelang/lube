@@ -1,0 +1,6 @@
+import std
+import std::stdout
+
+fn main(io: std::Io) !std::IoError {
+    try stdout::print("hello\n", io)
+}

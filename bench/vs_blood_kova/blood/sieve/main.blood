@@ -1,0 +1,24 @@
+namespace sieve
+
+fn sieve(n: u64) -> u64 {
+    let flags = Vec.filled<bool>(n + 1, true)
+    let count: u64 = 0
+    let i: u64 = 2
+    while i <= n {
+        if flags[i] {
+            count = count + 1
+            let j = i * i
+            while j <= n {
+                flags[j] = false
+                j = j + i
+            }
+        }
+        i = i + 1
+    }
+    count
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = sieve(5000000)
+    std.sys.Stdio.write_out("$r\n")?
+}

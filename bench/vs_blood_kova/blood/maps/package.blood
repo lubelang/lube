@@ -1,0 +1,5 @@
+Package {
+    name: "maps"
+    version: "0.1.0"
+    entry: "maps.main"
+}

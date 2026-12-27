@@ -1,0 +1,24 @@
+import std
+import std::stdout
+
+fn sieve(n: usize) usize {
+    var flags = List<bool>.filled(n + 1, true)
+    var count: usize = 0
+    var i: usize = 2
+    for i <= n {
+        if flags[i] {
+            count += 1
+            var j: usize = i * i
+            for j <= n {
+                flags[j] = false
+                j += i
+            }
+        }
+        i += 1
+    }
+    return count
+}
+
+fn main(io: std::Io) !std::IoError {
+    try stdout::print("${sieve(5000000)}\n", io)
+}

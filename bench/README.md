@@ -40,3 +40,14 @@ python3 bench/vs_python/run.py --compare old.json     # each case's Lube time be
 ```
 
 See `vs_python/README.md` for how it measures and what it needs.
+
+## Lube against Blood and Kova
+
+`vs_blood_kova/` compares **Lube** (`lube`, `lube --build`, `lube --build --native`, and `lube --build --native --fast`), **Blood** (`--dev` and `--release` LLVM), and **Kova** (`dev` and `--release` native) across cold dev compile, cold & warm release compile, startup latency (`hello`), and 8 runtime calculation workloads (`fib`, `loop`, `sieve`, `matmul`, `nbody`, `sort`, `maps`, `strings`) with byte-for-byte stdout parity verification and `os.wait4` wall/CPU/RSS measurement.
+
+```sh
+python3 bench/vs_blood_kova/run.py                       # full 9-benchmark compile, startup & runtime suite
+python3 bench/vs_blood_kova/run.py hello fib matmul      # run specific workloads
+```
+
+See `vs_blood_kova/REPORT.md` and `vs_blood_kova/results.json` for full Apple Silicon tables and raw metrics.

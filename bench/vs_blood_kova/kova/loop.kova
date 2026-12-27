@@ -1,0 +1,16 @@
+import std
+import std::stdout
+
+fn run(n: i64) i64 {
+    var total: i64 = 0
+    var i: i64 = 0
+    for i < n {
+        total += i % 7
+        i += 1
+    }
+    return total
+}
+
+fn main(io: std::Io) !std::IoError {
+    try stdout::print("${run(30000000)}\n", io)
+}

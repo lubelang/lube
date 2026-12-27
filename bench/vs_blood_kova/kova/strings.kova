@@ -1,0 +1,17 @@
+import std
+import std::stdout
+
+fn main(io: std::Io) !std::IoError {
+    var parts = List<String>.new()
+    for i in 0..<300000 {
+        parts->push("item ${i}")
+    }
+    let joined: String = parts.join(",")
+    var count: usize = 0
+    for p in joined.split(",") {
+        if p.ends_with("7") {
+            count += 1
+        }
+    }
+    try stdout::print("${joined.len()} ${count}\n", io)
+}

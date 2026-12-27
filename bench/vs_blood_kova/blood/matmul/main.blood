@@ -1,0 +1,50 @@
+namespace matmul
+
+fn matmul(n: u64) -> f64 {
+    let nn = n * n
+    let a = Vec.filled<f64>(nn, 0.0)
+    let b = Vec.filled<f64>(nn, 0.0)
+    let c = Vec.filled<f64>(nn, 0.0)
+    for i in 0..n {
+        for j in 0..n {
+            a[i * n + j] = ((i * 7 + j * 13) % 97).to_f64() * 0.01
+            b[i * n + j] = ((i * 11 + j * 5) % 89).to_f64() * 0.01
+        }
+    }
+    for i in 0..n {
+        let row = i * n
+        for k in 0..n {
+            let aik = a[row + k]
+            let krow = k * n
+            for j in 0..n {
+                c[row + j] = c[row + j] + aik * b[krow + j]
+            }
+        }
+    }
+    let sum: f64 = 0.0
+    for i in 0..nn {
+        sum = sum + c[i]
+    }
+    sum
+}
+
+fn fmt_fixed6(x: f64) -> str {
+    let neg = x < 0.0
+    let ax = if neg { -x } else { x }
+    let scaled = std.f64.round(ax * 1000000.0).to_u64()
+    let whole = scaled / 1000000
+    let frac = scaled % 1000000
+    let fs = "$frac"
+    let out = if neg { "-$whole." } else { "$whole." }
+    let pad = 6 - fs.len()
+    for _ in 0..pad {
+        out.push("0")
+    }
+    out.push(fs)
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = fmt_fixed6(matmul(250))
+    std.sys.Stdio.write_out("$s\n")?
+}

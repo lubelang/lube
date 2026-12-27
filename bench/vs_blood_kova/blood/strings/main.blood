@@ -1,0 +1,16 @@
+namespace strings
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let parts = Vec.new<str>()
+    for i in 0u64..300000 {
+        parts.push("item $i")
+    }
+    let joined = std.text.join(parts, ",")
+    let count: u64 = 0
+    for p in joined.split(",") {
+        if p.ends_with("7") {
+            count = count + 1
+        }
+    }
+    std.sys.Stdio.write_out("${joined.len()} $count\n")?
+}
