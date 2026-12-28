@@ -33,9 +33,10 @@ Lube combines scripting ergonomics (no semicolons, `{expr}` string interpolation
 
 - [Install Script](https://lubelang.org/install.sh): One-line POSIX shell installer (`curl -fsSL https://lubelang.org/install.sh | sh`).
 - [Interactive Playground](https://lubelang.org/lab): Live WebSocket Lube runtime playground.
-- [Benchmarks](https://lubelang.org/benchmarks): Performance vs. `rustc -O3` (`0.6x` geometric mean with `--native --fast` beating Rust 10/10 and using less RAM on 8/10; `0.7x` checked `--native`), Blood `0.0.23` LLVM (`1.35x` faster execution geo mean, `215x` faster cold dev compile, `7.7x` faster cold release compile), Kova `0.2.0` (`1.47x` faster across 8/8 workloads), and Python 3 (`9.5x` faster 1-hr soak).
-- [Showcase](https://lubelang.org/showcase): Production desktop software (`Lube Code`, `Lube Git`), pure-C99 software 3D rendering (`gfx3d`), games, and audio demos.
-- [Lube Code (lcode)](https://lubecode.org): Native 3.44 MB VS Code-compatible IDE built in Lube and pure C99 (`https://github.com/lubelang/lube-code`).
+- [Benchmarks](https://lubelang.org/benchmarks): Performance vs. `rustc -O3` (`0.6x` geometric mean with `--native --fast` beating Rust 10/10 and using less RAM on 8/10; `0.7x` checked `--native`), Blood `0.0.23` LLVM (`1.35x` faster execution geo mean, `215x` faster cold dev compile, `7.7x` faster cold release compile), Kova `0.2.0` (`1.47x` faster across 8/8 workloads), and Python 3 (`9.5x` faster 1-hr soak). Public suites: [lube-benchmarks](https://github.com/lubelang/lube-benchmarks) and [lube-vs-blood-kova](https://github.com/lubelang/lube-vs-blood-kova).
+- [Showcase](https://lubelang.org/showcase): Production desktop software (`Lube Code`, `Lube Git`, `Lube Post`), pure-C99 software 3D rendering (`gfx3d`), games, and audio demos.
+- [Lube Code (lcode)](https://lubecode.org): Native 3.44 MB VS Code-compatible IDE built in Lube and pure C99 ([source](https://github.com/lubelang/lube-code)).
 - [Lube Git (lgit)](https://github.com/lubelang/lube-git): Native 3.9 MB GitHub Desktop-compatible Git client built in Lube and pure C99 (568 KB standalone binary, 290x smaller than Electron GitHub Desktop).
+- [Lube Post (lpost)](https://lubecode.org/lube-post): Native 4.2 MB Postman-compatible API client and `lpost run` CLI built in Lube and pure C99 ([source](https://github.com/lubelang/lube-post)).
 - [GitHub Repository](https://github.com/lubelang/lube): Official MIT-licensed source repository.
 - [Editor Tooling](https://github.com/lubelang/lube-editors): Official VS Code extension (`lube-editors`).

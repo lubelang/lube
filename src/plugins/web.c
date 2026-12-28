@@ -994,7 +994,7 @@ static const char *header_wrong(const char *name, const char *val) {
 static int answer(LubeVM *vm, App *a, Conn *c, LubeValue v, char *why, size_t size) {
     Buf body = {0}, extra = {0};
     const char *type = NULL;
-    int status = 200, how = OK;
+    int status = 200, how = OK, has_cc = 0;
     char typebuf[256], bad[64];
     if (lube->kind(v) == LUBE_NOTHING) {
         status = 204;
@@ -1047,6 +1047,9 @@ static int answer(LubeVM *vm, App *a, Conn *c, LubeValue v, char *why, size_t si
                     snprintf(why, size, "an answer's header '%s' %s", name, wrong);
                     how = WHY;
                 } else {
+                    int is_cc = strlen(name) == 13;
+                    for (int k = 0; is_cc && k < 13; k++) is_cc = (name[k] | 32) == "cache-control"[k];
+                    if (is_cc) has_cc = 1;
                     buf_fmt(&extra, "%s: %s\r\n", name, val);
                 }
             }
@@ -1058,7 +1061,7 @@ static int answer(LubeVM *vm, App *a, Conn *c, LubeValue v, char *why, size_t si
         goto done;
     }
     if (status == 204 || status == 304) body.n = 0, type = NULL;
-    buf_str(&extra, "Cache-Control: no-store\r\n");
+    if (!has_cc) buf_str(&extra, "Cache-Control: no-store\r\n");
     buf_add(&extra, "", 1);
     respond(a, c, status, type, body.p ? body.p : "", body.n, extra.p);
 done:

@@ -1075,35 +1075,88 @@ app.get("/favicon.ico", fn(req) => {
   body: ""
 })
 
+imut INDEXNOW_KEY = "8f4e2a9c1d7b3e605a2c8f194b7d0e3a"
+
+imut LLM_DOC_HEADERS = {
+  "Cache-Control": "public, max-age=3600",
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+  "X-Robots-Tag": "all"
+}
+
 app.get("/install.sh", fn(req) => {
   type: "text/x-shellscript; charset=utf-8",
+  headers: LLM_DOC_HEADERS,
   body: read_file(PUBLIC_DIR + "/install.sh")
 })
 
 app.get("/llms.txt", fn(req) => {
   type: "text/plain; charset=utf-8",
+  headers: LLM_DOC_HEADERS,
+  body: LLMS_TXT
+})
+
+app.get("/.well-known/llms.txt", fn(req) => {
+  type: "text/plain; charset=utf-8",
+  headers: LLM_DOC_HEADERS,
   body: LLMS_TXT
 })
 
 app.get("/llms-full.txt", fn(req) => {
   type: "text/plain; charset=utf-8",
+  headers: LLM_DOC_HEADERS,
   body: LLMS_FULL_TXT
 })
 
-app.get("/robots.txt", fn(req) => "User-agent: *\nAllow: /\nSitemap: https://lubelang.org/sitemap.xml\n")
+app.get("/" + INDEXNOW_KEY + ".txt", fn(req) => {
+  type: "text/plain; charset=utf-8",
+  headers: LLM_DOC_HEADERS,
+  body: INDEXNOW_KEY
+})
+
+app.get("/robots.txt", fn(req) => {
+  type: "text/plain; charset=utf-8",
+  headers: LLM_DOC_HEADERS,
+  body: join([
+    "User-agent: *",
+    "Allow: /",
+    "",
+    "User-agent: GPTBot",
+    "User-agent: ChatGPT-User",
+    "User-agent: OAI-SearchBot",
+    "User-agent: ClaudeBot",
+    "User-agent: Claude-User",
+    "User-agent: Claude-SearchBot",
+    "User-agent: PerplexityBot",
+    "User-agent: Perplexity-User",
+    "User-agent: Google-Extended",
+    "User-agent: Googlebot",
+    "User-agent: Bingbot",
+    "Allow: /",
+    "",
+    "# LLM Documentation Index (llmstxt.org)",
+    "# https://lubelang.org/llms.txt",
+    "# https://lubelang.org/llms-full.txt",
+    "Sitemap: https://lubelang.org/sitemap.xml",
+    ""
+  ], "\n")
+})
 
 app.get("/sitemap.xml", fn(req) {
   mut urls = ["/", "/lab", "/showcase", "/benchmarks", "/llms.txt", "/llms-full.txt",
               "/docs/language", "/docs/systems", "/docs/native-and-tooling",
               "/docs/plugins", "/docs/stdlib", "/docs/embedding-and-mobile",
-              "/docs/architecture-and-testing"]
+              "/docs/architecture-and-testing",
+              "/docs/language.md", "/docs/systems.md", "/docs/native-and-tooling.md",
+              "/docs/plugins.md", "/docs/stdlib.md", "/docs/embedding-and-mobile.md",
+              "/docs/architecture-and-testing.md"]
   mut xml = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
              "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
   for u in urls {
     xml.push("  <url><loc>https://lubelang.org" + u + "</loc></url>")
   }
   xml.push("</urlset>")
-  return {type: "application/xml; charset=utf-8", body: join(xml, "\n")}
+  return {type: "application/xml; charset=utf-8", headers: LLM_DOC_HEADERS, body: join(xml, "\n")}
 })
 
 app.page("/", fn(req) => HomePage(), {
@@ -1142,6 +1195,7 @@ for g in DOC_GUIDES {
   imut raw_md = DOCS_CACHE[slug].raw
   app.get("/docs/" + slug + ".md", fn(req) => {
     type: "text/markdown; charset=utf-8",
+    headers: LLM_DOC_HEADERS,
     body: raw_md
   })
   app.page("/docs/" + slug, fn(req) => DocsPage(slug), {
