@@ -1194,7 +1194,7 @@ for g in DOC_GUIDES {
   imut doc_title = DOCS_CACHE[slug].title + " — Lube Documentation"
   imut raw_md = DOCS_CACHE[slug].raw
   app.get("/docs/" + slug + ".md", fn(req) => {
-    type: "text/markdown; charset=utf-8",
+    type: "text/plain; charset=utf-8",
     headers: LLM_DOC_HEADERS,
     body: raw_md
   })
