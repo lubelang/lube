@@ -81,3 +81,4 @@ error: fixed(): digits must be between 0 and 20
 error: unsupported operand types for '<': str and Number
 0
 [[1, "too big: 5", "too big: 7"], 14, [1, 5, 1, 7]]
+[0, 79, true, 7, 99, true, 5, 17, 170, true, "lent_unwind", [10, 20, -1]]

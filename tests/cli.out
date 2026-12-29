@@ -2,13 +2,13 @@
 web: serving at http://127.0.0.1:PORT/
 HTTP/1.1 200 OK App(not started)
 --- version
-lube 0.1.1
+lube 0.1.2
 [exit 0]
 --- short version
-lube 0.1.1
+lube 0.1.2
 [exit 0]
 --- help
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -31,7 +31,7 @@ usage:
   lube -h, --help       show this help
 [exit 0]
 --- short help
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -56,7 +56,7 @@ usage:
 --- unknown option
 lube: unknown option '-x'
 
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -79,7 +79,7 @@ usage:
   lube -h, --help       show this help
 [exit 64]
 --- -e without code
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -136,7 +136,7 @@ tests/syntax_error.lube:2:16: syntax error: expected ')' to close the parameter 
 lube: cannot open file 'tests/does-not-exist.lube'
 [exit 66]
 --- check without a file
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -204,7 +204,7 @@ lube: cannot open file 'TMP/none.lube'
 lube: cannot write 'TMP/no/such/dir/app'
 [exit 73]
 --- build with bad options
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -462,7 +462,7 @@ built TMP/small_native: 1 file, N bytes
 modulo by zero
 [exit 0]
 --- build: --fast needs --native
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -630,10 +630,17 @@ shu64: '>>' count 64 is out of range for 64-bit integer (0..63)
 shadow_ufcs_err
 int_to_num_err
 i32_to_i64_err
+10.5 15
+19 5 10 17
+4
+10 11 9 9.5
+3 2
+onlyx_err
+27 1 46
 [exit 0]
 --- native hardening: built (-Werror)
-native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, DivRunner.run, DivRunner.caller, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_i8_sat, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
-not native: rej_shadow_ufcs (line 140), rej_int_to_num (line 141), rej_i32_to_i64 (line 142)
+native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, const_list_div_bail, const_list_int_ok, floor_div_modes, rec_cnt, call_rec_cnt, sum_pair_pts, bump_pair_pts, DivRunner.run, DivRunner.caller, the loop on line 238, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_i8_sat, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
+not native: make_iso_pt (line 181), rej_shadow_ufcs (line 140), rej_int_to_num (line 141), rej_i32_to_i64 (line 142)
 built TMP/nh_app: 1 file, N bytes
 45
 42 17 true
@@ -654,10 +661,17 @@ shu64: '>>' count 64 is out of range for 64-bit integer (0..63)
 shadow_ufcs_err
 int_to_num_err
 i32_to_i64_err
+10.5 15
+19 5 10 17
+4
+10 11 9 9.5
+3 2
+onlyx_err
+27 1 46
 [exit 0]
 --- native hardening: --fast built (-Werror)
-native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, DivRunner.run, DivRunner.caller, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_i8_sat, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
-not native: rej_shadow_ufcs (line 140), rej_int_to_num (line 141), rej_i32_to_i64 (line 142)
+native: slot_reuse_and_loops, int_abs, wrap_min_abs, multi_add_ovf, inf_lit_check, const_list_div_bail, const_list_int_ok, floor_div_modes, rec_cnt, call_rec_cnt, sum_pair_pts, bump_pair_pts, DivRunner.run, DivRunner.caller, the loop on line 238, sys_f64_cmp, sys_i64_neg, sys_i64_cast, sys_u16_wrap, sys_i8_sat, sys_shift_u64, sys_shift_u64_u, sys_whole_bnot, sys_whole_neg0, sys_whole_shl, sys_cmp_i64_f64, sys_cmp_u64_f64, sys_u64_for
+not native: make_iso_pt (line 181), rej_shadow_ufcs (line 140), rej_int_to_num (line 141), rej_i32_to_i64 (line 142)
 built TMP/nh_fast: 1 file, N bytes
 45
 42 17 true
@@ -678,6 +692,13 @@ shu64: '>>' count 64 is out of range for 64-bit integer (0..63)
 shadow_ufcs_err
 int_to_num_err
 i32_to_i64_err
+10.5 15
+19 5 10 17
+4
+10 11 9 9.5
+3 2
+onlyx_err
+27 1 46
 [exit 0]
 --- native hardening: --small --native (-Werror)
 native: the loop on line 23
@@ -706,6 +727,10 @@ aot_alias.lube:6: error: 'b' is passed with & more than once in this call
 --- native hardening: 1-file --native with spawn after source removed
 81
 [exit 0]
+--- native hardening: multi-file AOT main & impure module fallback
+12
+13
+[exit 0]
 --- isolates that fail with nobody joining, and one left waiting at the end
 lube: an isolate running boom() failed: division by zero
 lube: an isolate running boom() failed: division by zero
@@ -724,8 +749,13 @@ lube: an isolate running sq() failed: spawn() cannot run while an isolate is sta
 [3, 5, 7] ["x", "y"]
 [exit 0]
 --- isolates from the REPL
-Lube 0.1.1  (type exit() or press Ctrl-D to quit)
+Lube 0.1.2  (type exit() or press Ctrl-D to quit)
 >>> >>> 81
+>>> 
+[exit 0]
+--- REPL overriding 3-arg get after compiling OP_GET_DEFAULT
+Lube 0.1.2  (type exit() or press Ctrl-D to quit)
+>>> >>> >>> 10
 >>> 
 [exit 0]
 --- import a missing name
@@ -794,7 +824,7 @@ TMP/pkgs/unresolved/u.lube:3: error: 'break' can only be used inside a loop
     2 | print(Point(1, 2))
 [exit 70]
 --- package imports in the REPL
-Lube 0.1.1  (type exit() or press Ctrl-D to quit)
+Lube 0.1.2  (type exit() or press Ctrl-D to quit)
 >>> >>> Point {x: 1, y: 2}
 >>> 
 [exit 0]
@@ -1063,11 +1093,11 @@ watched 2 -> 10
 watched 10 -> 12
 watched 12 -> 20
 watched 20 -> 21
-a value 20 20 21
+a value 20 20 21 14
 done
 [exit 0]
 --- debugger without a file
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -1132,7 +1162,7 @@ lube: reloaded step.lube
 saw the change: true kept the state: true
 [exit 0]
 --- lube --hot without a file
-Lube 0.1.1 - a small, smooth scripting language
+Lube 0.1.2 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -1155,7 +1185,7 @@ usage:
   lube -h, --help       show this help
 [exit 64]
 --- repl
-Lube 0.1.1  (type exit() or press Ctrl-D to quit)
+Lube 0.1.2  (type exit() or press Ctrl-D to quit)
 >>> >>> 21
 >>> ... ... >>> 40
 >>> "text"
@@ -1173,11 +1203,11 @@ Lube 0.1.1  (type exit() or press Ctrl-D to quit)
 >>> >>> >>> >>> 
 [exit 0]
 --- repl empty input
-Lube 0.1.1  (type exit() or press Ctrl-D to quit)
+Lube 0.1.2  (type exit() or press Ctrl-D to quit)
 >>> 
 [exit 0]
 --- repl line without newline
-Lube 0.1.1  (type exit() or press Ctrl-D to quit)
+Lube 0.1.2  (type exit() or press Ctrl-D to quit)
 >>> 2
 >>> 
 [exit 0]

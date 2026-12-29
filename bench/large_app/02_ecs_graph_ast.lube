@@ -1,0 +1,321 @@
+// Heavy Large-App Benchmark 02: Game ECS World Ticks, Dynamic Graph Rewiring & Multi-Pass AST/SSA Optimizer
+// Refutes Claim 2 ("In-Place Mutation & Custom Allocators: game state ticks, arbitrary graph mutations, AST passes").
+// - Part A: 16,384 entities x 150 ticks with 4,096-cell intrusive spatial-hash linked-list rebuild & neighbor collisions
+// - Part B: 32,768-vertex / 131,072-edge cyclic directed graph with 200,000 live edge mutations & 25 relaxation sweeps
+// - Part C: 131,072-node compiler SSA/AST IR running 8 in-place constant-fold, strength-reduce, DCE & liveness passes
+
+class Entity {
+  mut px = 0
+  mut py = 0
+  mut vx = 0
+  mut vy = 0
+  mut hp = 0
+  mut next_ent = -1
+  constructor(px: Number, py: Number, vx: Number, vy: Number, hp: Number) {
+    this.px = px
+    this.py = py
+    this.vx = vx
+    this.vy = vy
+    this.hp = hp
+    this.next_ent = -1
+  }
+}
+
+class CellBucket {
+  mut head = -1
+  constructor() { this.head = -1 }
+}
+
+// --- Part A: Game State ECS with Intrusive Spatial Hash Grid ---
+fn run_ecs_ticks(&ents, &grid, ticks: Number): Number {
+  imut n_ent = len(ents)
+  mut t = 0
+  while t < ticks {
+    mut c = 0
+    while c < 4096 {
+      grid[c].head = -1
+      c += 1
+    }
+    mut i = 0
+    while i < n_ent {
+      imut cx = floor(ents[i].px / 1024) % 64
+      imut cy = floor(ents[i].py / 1024) % 64
+      imut cell = cy * 64 + cx
+      ents[i].next_ent = grid[cell].head
+      grid[cell].head = i
+      i += 1
+    }
+    i = 0
+    while i < n_ent {
+      imut x = ents[i].px
+      imut y = ents[i].py
+      imut cell = (floor(y / 1024) % 64) * 64 + (floor(x / 1024) % 64)
+      mut cur = grid[cell].head
+      mut steps = 0
+      mut fx = 0
+      mut fy = 0
+      mut dmg = 0
+      while cur >= 0 and steps < 6 {
+        if cur != i {
+          imut dx = x - ents[cur].px
+          imut dy = y - ents[cur].py
+          imut dist2 = dx * dx + dy * dy
+          if dist2 < 65536 {
+            fx += floor(dx / 16) + 1
+            fy += floor(dy / 16) - 1
+            dmg += 1
+          }
+        }
+        cur = ents[cur].next_ent
+        steps += 1
+      }
+      imut nvx = floor((ents[i].vx + fx) * 15 / 16)
+      imut nvy = floor((ents[i].vy + fy) * 15 / 16)
+      ents[i].vx = nvx
+      ents[i].vy = nvy
+      mut nx = (x + nvx) % 65536
+      if nx < 0 { nx += 65536 }
+      mut ny = (y + nvy) % 65536
+      if ny < 0 { ny += 65536 }
+      ents[i].px = nx
+      ents[i].py = ny
+      imut nhp = ents[i].hp - dmg
+      if nhp > 0 {
+        ents[i].hp = nhp
+      } else {
+        ents[i].hp = 500 + (i % 128)
+      }
+      i += 1
+    }
+    t += 1
+  }
+  mut h = 0
+  mut i = 0
+  while i < n_ent {
+    h = (h * 131 + ents[i].px + ents[i].py * 3 + ents[i].hp * 7) % 1073741824
+    i += 1
+  }
+  return h
+}
+
+class Vertex {
+  mut head = -1
+  mut rank = 1000
+  mut next_rank = 0
+  constructor() {
+    this.head = -1
+    this.rank = 1000
+    this.next_rank = 0
+  }
+}
+
+class Edge {
+  mut dst = 0
+  mut w = 1
+  mut next_e = -1
+  constructor(dst: Number, w: Number, next_e: Number) {
+    this.dst = dst
+    this.w = w
+    this.next_e = next_e
+  }
+}
+
+// --- Part B: Arbitrary Cyclic Directed Graph with Live Edge Rewiring & Relaxation ---
+fn run_graph_engine(&verts, &edges, rng_in: Number, mutations: Number, sweeps: Number): Number {
+  imut n_verts = len(verts)
+  imut n_edges = len(edges)
+  mut rng = rng_in
+  mut m = 0
+  while m < mutations {
+    rng = (rng * 1664525 + 1013904223) % 2147483648
+    imut ei = floor(rng / 8) % n_edges
+    imut new_to = (floor(rng / 2048) + m) % n_verts
+    edges[ei].dst = new_to
+    edges[ei].w = ((edges[ei].w * 5 + (rng % 32)) % 64) + 1
+    m += 1
+  }
+
+  mut s = 0
+  while s < sweeps {
+    mut v = 0
+    while v < n_verts {
+      verts[v].next_rank = 150 + floor(verts[v].rank / 8)
+      v += 1
+    }
+    mut u = 0
+    while u < n_verts {
+      imut base_r = verts[u].rank
+      mut cur = verts[u].head
+      while cur >= 0 {
+        imut dst = edges[cur].dst
+        verts[dst].next_rank += floor(base_r * edges[cur].w / 256)
+        cur = edges[cur].next_e
+      }
+      u += 1
+    }
+    v = 0
+    while v < n_verts {
+      verts[v].rank = verts[v].next_rank % 16777216
+      v += 1
+    }
+    s += 1
+  }
+
+  mut gh = 0
+  mut v = 0
+  while v < n_verts {
+    gh = (gh * 137 + verts[v].rank) % 1073741824
+    v += 1
+  }
+  return gh
+}
+
+class IrNode {
+  mut op = 0
+  mut lhs = 0
+  mut rhs = 0
+  mut val = 0
+  mut users = 0
+  constructor(op: Number, lhs: Number, rhs: Number, val: Number) {
+    this.op = op
+    this.lhs = lhs
+    this.rhs = rhs
+    this.val = val
+    this.users = 0
+  }
+}
+
+// --- Part C: Multi-Pass Compiler SSA/AST IR Optimizer (131,072 Nodes x 8 Passes) ---
+fn run_ast_passes(&ir, rounds: Number): Number {
+  imut n_nodes = len(ir)
+  mut pass = 0
+  while pass < rounds {
+    mut i = 0
+    while i < n_nodes {
+      imut k = ir[i].op
+      if k != 0 {
+        mut l = ir[i].lhs
+        mut r = ir[i].rhs
+        if ir[l].op == 5 { l = ir[l].lhs; ir[i].lhs = l }
+        if ir[r].op == 5 { r = ir[r].lhs; ir[i].rhs = r }
+
+        if ir[l].op == 0 and ir[r].op == 0 {
+          imut lv = ir[l].val
+          imut rv = ir[r].val
+          ir[i].op = 0
+          if k == 1 { ir[i].val = (lv + rv) % 65536 }
+          else if k == 2 { ir[i].val = (lv * rv) % 65536 }
+          else if k == 3 {
+            mut d = (lv - rv) % 65536
+            if d < 0 { d += 65536 }
+            ir[i].val = d
+          } else {
+            ir[i].val = (lv * 3 + rv * 5) % 65536
+          }
+        } else if k == 1 and ir[r].op == 0 and ir[r].val == 0 {
+          ir[i].op = 5
+          ir[i].lhs = l
+        } else if k == 2 and ir[r].op == 0 and ir[r].val == 1 {
+          ir[i].op = 5
+          ir[i].lhs = l
+        } else if k == 2 and ir[r].op == 0 and ir[r].val == 2 {
+          ir[i].op = 1
+          ir[i].lhs = l
+          ir[i].rhs = l
+        } else if k == 3 and l == r {
+          ir[i].op = 0
+          ir[i].val = 0
+        }
+      }
+      i += 1
+    }
+
+    i = 0
+    while i < n_nodes {
+      if i >= n_nodes - 1024 { ir[i].users = 1 } else { ir[i].users = 0 }
+      i += 1
+    }
+    i = n_nodes - 1
+    while i >= 0 {
+      if ir[i].users > 0 {
+        imut k = ir[i].op
+        if k >= 1 and k <= 4 {
+          ir[ir[i].lhs].users += 1
+          ir[ir[i].rhs].users += 1
+        } else if k == 5 {
+          ir[ir[i].lhs].users += 1
+        }
+      }
+      i -= 1
+    }
+
+    mut c = (pass * 97) % 2048
+    mut step = 0
+    while step < 256 {
+      ir[c].op = 0
+      ir[c].val = (ir[c].val + pass + 1) % 16
+      c = (c + 13) % 2048
+      step += 1
+    }
+    pass += 1
+  }
+
+  mut ah = 0
+  mut i = 0
+  while i < n_nodes {
+    if ir[i].users > 0 {
+      ah = (ah * 149 + ir[i].op * 17 + ir[i].val + ir[i].users) % 1073741824
+    }
+    i += 1
+  }
+  return ah
+}
+
+mut ents = []
+mut rng1 = 77123
+for i in 0..16384 {
+  rng1 = (rng1 * 1664525 + 1013904223) % 2147483648
+  imut px = rng1 % 65536
+  rng1 = (rng1 * 1664525 + 1013904223) % 2147483648
+  imut py = rng1 % 65536
+  imut vx = (floor(rng1 / 32) % 32) - 15
+  imut vy = (floor(rng1 / 1024) % 32) - 15
+  ents.push(Entity(px, py, vx, vy, 1000 + (i % 256)))
+}
+mut grid = []
+for _ in 0..4096 { grid.push(CellBucket()) }
+
+mut verts = []
+for _ in 0..32768 { verts.push(Vertex()) }
+mut edges = []
+mut rng2 = 991021
+for e in 0..131072 {
+  rng2 = (rng2 * 1664525 + 1013904223) % 2147483648
+  imut u = floor(rng2 / 16) % 32768
+  rng2 = (rng2 * 1664525 + 1013904223) % 2147483648
+  imut v = floor(rng2 / 16) % 32768
+  imut w = (floor(rng2 / 4096) % 64) + 1
+  edges.push(Edge(v, w, verts[u].head))
+  verts[u].head = e
+}
+
+mut ir = []
+mut rng3 = 424242
+for i in 0..131072 {
+  rng3 = (rng3 * 1664525 + 1013904223) % 2147483648
+  if i < 2048 or (rng3 % 4) == 0 {
+    ir.push(IrNode(0, 0, 0, floor(rng3 / 256) % 32))
+  } else {
+    imut op = (floor(rng3 / 64) % 4) + 1
+    mut l = i - 1 - (floor(rng3 / 1024) % 512)
+    mut r = i - 1 - (floor(rng3 / 524288) % 512)
+    if l < 0 { l = 0 }
+    if r < 0 { r = 0 }
+    ir.push(IrNode(op, l, r, 0))
+  }
+}
+
+imut ecs_chk = run_ecs_ticks(&ents, &grid, 150)
+imut graph_chk = run_graph_engine(&verts, &edges, rng2, 200000, 25)
+imut ast_chk = run_ast_passes(&ir, 8)
+print("ecs_graph_ast", ecs_chk, graph_chk, ast_chk)

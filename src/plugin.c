@@ -412,6 +412,11 @@ static ObjClass *foreign_class(Interp *I, LubeType *t) {
                 native_of(&t->methods[i]));
     c->constructor = t->ctor.fn ? native_of(&t->ctor) : NIL_VAL;
     c->foreign = t;
+    c->proto_index = NULL;
+    c->old_protos = NULL;
+    c->proto_entry_cap = c->proto_index_cap = 0;
+    c->fast_ctor_argc = -1;
+    c->fast_ctor_tmask = 0;
     list_push(I->classes, OBJ_VAL(c));  /* (kept until the end, as every class) */
     I->foreign_classes[t->id] = c;
     return c;
@@ -517,7 +522,7 @@ static LubeValue api_object_keys(LubeVM *vm, LubeValue o) {
     Value v = V(o);
     if (IS_MAP(v))
         for (size_t i = 0; i < AS_MAP(v)->used; i++)
-            if (MAP_LIVE(AS_MAP(v)->entries[i])) list_push(l, retain(AS_MAP(v)->entries[i].key));
+            if (map_entry_live(AS_MAP(v), i)) list_push(l, retain(map_entry_key(AS_MAP(v), i)));
     return L(OBJ_VAL(l));
 }
 

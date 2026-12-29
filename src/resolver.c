@@ -774,9 +774,13 @@ static void resolve_node(Resolver *R, Node *n) {
         if (raw && callee->as.var.kind == VAR_GLOBAL) {  /* a top-level fn (of this file, or made before): always callable */
             Value v;
             Origin origin;
-            n->as.call.known_fn = (map_get(R->own, OBJ_VAL(raw), &v) && IS_NUM(v) && v.as.number == 2 &&
-                                   callee->as.var.name == decl_key(R, raw)) ||
-                                  (global_is_frozen(R, callee->as.var.name, &origin) && origin == ORIGIN_FN);
+            if ((map_get(R->own, OBJ_VAL(raw), &v) && IS_NUM(v) && v.as.number == 2 &&
+                 callee->as.var.name == decl_key(R, raw)) ||
+                (global_is_frozen(R, callee->as.var.name, &origin) && origin == ORIGIN_FN))
+                n->as.call.known_fn = 1;
+            else if (!map_get(R->own, OBJ_VAL(raw), NULL) &&
+                     global_is_frozen(R, callee->as.var.name, &origin) && origin == ORIGIN_BUILTIN)
+                n->as.call.known_fn = 2;
         }
         break;
     }

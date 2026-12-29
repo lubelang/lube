@@ -586,3 +586,71 @@ fn lent_and_failed() {
   return [seen, acc.n, acc.log]
 }
 print(lent_and_failed())
+
+// compact ObjMap unshare (<=16 inline and >16 external), delete, fast constructors, in-place radix sort & lent_cd unwind
+class CtorFast {
+  mut b = false
+  mut k = 0
+  constructor(b: Bool) {
+    this.b = b
+    this.k = 7
+  }
+}
+class CtorMismatch {
+  mut k = 0
+  constructor() {
+    this.k = "bad"
+  }
+}
+class Wide17 {
+  mut f1 = 1
+  mut f2 = 2
+  mut f3 = 3
+  mut f4 = 4
+  mut f5 = 5
+  mut f6 = 6
+  mut f7 = 7
+  mut f8 = 8
+  mut f9 = 9
+  mut f10 = 10
+  mut f11 = 11
+  mut f12 = 12
+  mut f13 = 13
+  mut f14 = 14
+  mut f15 = 15
+  mut f16 = 16
+  mut f17 = 17
+}
+class EmptyCls {}
+class CtorCompound {
+  mut k = 1
+  constructor(x: Number) {
+    this.k += x
+  }
+}
+fn throw_lent_ref(&xs, v: Number): Number {
+  xs.push(v)
+  if v < 0 { throw "lent_unwind" }
+  return len(xs)
+}
+fn compact_and_sort_paths() {
+  imut s80 = sort((0..80) | map(fn(x) => (x * 37) % 80))
+  mut p1 = CtorFast(true)
+  mut p2 = p1
+  p2.k = 99
+  mut miss_err = ""
+  try { imut _m = p1.missing } catch e { miss_err = e }
+  try { imut _e = EmptyCls().nope } catch _ {}
+  imut cc = CtorCompound(4)
+  mut w17 = Wide17()
+  mut w17b = w17
+  w17b.f17 = 170
+  mut bad_ctor = ""
+  try { imut _b = CtorMismatch() } catch e { bad_ctor = e }
+  mut lref = [10]
+  imut _ok_len = throw_lent_ref(&lref, 20)
+  mut ref_err = ""
+  try { throw_lent_ref(&lref, -1) } catch e { ref_err = e }
+  return [s80[0], s80[79], p1.b, p1.k, p2.k, len(miss_err) > 0, cc.k, w17.f17, w17b.f17, len(bad_ctor) > 0, ref_err, lref]
+}
+print(compact_and_sort_paths())

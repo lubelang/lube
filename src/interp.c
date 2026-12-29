@@ -322,6 +322,12 @@ static int keys_same(Value a, Value b) { return text_equal(a, b); }
  * is entry f. -1 if the name is not found this way (the caller then looks
  * the slow way, which also explains what is wrong). */
 static inline int field_slot(ObjMap *m, ObjString *name) {
+    if (LUBE_LIKELY(m->shared_index != 0)) {
+        ObjString **pk = MAP_PKEYS(m);
+        for (uint32_t f = 0; f < m->used; f++)
+            if (pk[f] == name) return (int)f;
+        return -1;
+    }
     ObjClass *c = m->klass;
     for (int f = 0; f < c->nfields; f++)
         if (c->field_names[f] == name)
@@ -569,10 +575,17 @@ static inline int num_op(int op, double x, double y, Value *out) {
         if (y == 0) return 0;  /* the error comes from binary_op */
         *out = NUM_VAL(x / y);
         return 1;
-    case T_PERCENT:  /* positive whole numbers */
-        if (!(x > 0 && y > 0 && x < 9e15 && y < 9e15 && x == (double)(int64_t)x && y == (double)(int64_t)y)) return 0;
-        *out = NUM_VAL((double)((int64_t)x % (int64_t)y));
+    case T_PERCENT: {  /* non-negative whole numbers within 2^53 (excluding -0.0, which keeps its sign) */
+        uint64_t xb, yb;
+        memcpy(&xb, &x, 8);
+        memcpy(&yb, &y, 8);
+        if (LUBE_UNLIKELY(xb >= 0x4340000000000000ULL || yb - 1ULL >= 0x4340000000000000ULL - 1ULL)) return 0;
+        uint64_t ux = (uint64_t)x, uy = (uint64_t)y;
+        if (LUBE_UNLIKELY((double)ux != x || (double)uy != y)) return 0;
+        uint64_t rem = (uy & (uy - 1)) == 0 ? (ux & (uy - 1)) : (ux % uy);
+        *out = NUM_VAL((double)rem);
         return 1;
+    }
     case T_LT: *out = BOOL_VAL(x < y); return 1;
     case T_LE: *out = BOOL_VAL(x <= y); return 1;
     case T_GT: *out = BOOL_VAL(x > y); return 1;
@@ -672,9 +685,9 @@ static Value binary_op(Interp *I, TokenType op, Value a, Value b) {
             ObjMap *out = map_copy(AS_MAP(a));
             ObjMap *y = AS_MAP(b);
             for (size_t i = 0; i < y->used; i++) {
-                if (!MAP_LIVE(y->entries[i])) continue;
-                Value k = y->entries[i].key;
-                Value v = map_key_ok(out, k) ? lube_check_elem(I, type_name(a), out->vtype, y->entries[i].value)
+                if (!map_entry_live(y, i)) continue;
+                Value k = map_entry_key(y, i), yv = map_entry_val(y, i);
+                Value v = map_key_ok(out, k) ? lube_check_elem(I, type_name(a), out->vtype, yv)
                                              : bad_key(I, out, k);
                 if (IS_ERR(v)) {
                     release(OBJ_VAL(out));
@@ -980,7 +993,7 @@ static Value *navigate(Interp *I, Value *slot, Place *p, ObjMap **made, int *ele
             *elem = m->vtype;
             *holder = slot;
             *ftype = &m->klass->field_types[f];
-            slot = &m->entries[f].value;
+            slot = map_entry_valp(m, (size_t)f);
         } else if (IS_MAP(*slot)) {
             if (!map_key_ok(AS_MAP(*slot), key)) {
                 bad_key(I, AS_MAP(*slot), key);
@@ -1506,7 +1519,7 @@ static int fast_assign(Interp *I, PlaceDesc *pd, TokenType op, Value *rhs) {
         if (pd->is_field[i]) {
             int fs = IS_INSTANCE(*slot) ? field_slot(AS_MAP(*slot), AS_STRING(keys[i])) : -1;
             if (fs < 0 || (last && AS_MAP(*slot)->klass->field_types[fs].kind != TD_NUM)) return 0;
-            slot = &AS_MAP(*slot)->entries[fs].value;
+            slot = map_entry_valp(AS_MAP(*slot), (size_t)fs);
             numeric = 1;
         } else {
             double d = IS_NUM(keys[i]) ? keys[i].as.number : -1;
@@ -1773,7 +1786,7 @@ static int check_items(Interp *I, OnDesc *od);
  * op_return. */
 #if VM_SLIM_CALL
 #define FRAME_SLOW_RET(f) ((f)->slow_ret = 1)
-#define FRAME_LENT(f) ((f)->lent != NULL)
+#define FRAME_LENT(f) ((f)->lent != NULL || (f)->lent_cd != NULL)
 #else
 #define FRAME_SLOW_RET(f) ((void)0)
 #define FRAME_LENT(f) 0
@@ -1812,6 +1825,10 @@ LUBE_INLINE void frame_init(Interp *I, Frame *f, Frame *prev, ObjFunction *fn, F
     f->dbg_line = DBG_NO_LINE;
 #if VM_SLIM_CALL
     f->lent = NULL;
+    f->lent_cd = NULL;
+    f->lent_places = NULL;
+    f->fast_ret = 0;
+    f->unused_pad = 0;
 #endif
 }
 
@@ -2370,6 +2387,8 @@ static Value leave(Interp *I, Value r) {
     Loan *loans = f->loans;
 #if VM_SLIM_CALL
     const VarRef *lent = f->lent;
+    const CallDesc *lent_cd = f->lent_cd;
+    const PlaceDesc *lent_places = f->lent_places;
 #endif
     Value made = NIL_VAL;
     if (construct) {
@@ -2397,6 +2416,17 @@ static Value leave(Interp *I, Value r) {
         release(*root);
         *root = self;
     }
+    if (lent_cd) {
+        for (int i = lent_cd->nargs - 1; i >= 0; i--) {
+            int pi = lent_cd->place[i];
+            if (pi >= 0) {
+                Value v = I->stack[base + i], *root = &SLOT(lent_places[pi].var.index);
+                I->stack[base + i] = NIL_VAL;
+                release(*root);
+                *root = v;
+            }
+        }
+    }
 #endif
     if (!entry) pop_to(I, call_base);
     return r;
@@ -2413,9 +2443,7 @@ static Value new_instance(Interp *I, ObjClass *cls, int argc, ObjFunction **ctor
     while (d && min > 0 && d->has_default[min]) min--;
     if (argc < min || argc > max) return arity_error(I, cls->name->chars, min, max, argc);
     if (!stack_room(I, 1)) return lube_error(I, "stack overflow: too much recursion");
-    ObjMap *inst = new_map();
-    inst->klass = cls;
-    map_fill(inst, cls->field_names, cls->field_defaults, (size_t)cls->nfields);
+    ObjMap *inst = map_alloc_class(I->pool, cls);
     *ctor = d ? AS_FUNCTION(owner->constructor) : NULL;
     return OBJ_VAL(inst);
 }
@@ -2567,6 +2595,9 @@ LUBE_NOINLINE static int prep_method(Interp *I, MethodDesc *md, Value obj, Place
     }
     Value tm;
     if (IS_FOREIGN(obj) && map_get(AS_FOREIGN(obj)->klass->methods, OBJ_VAL(name), &tm)) {  /* sock.send(...) */
+        md->cache_class = AS_FOREIGN(obj)->klass;
+        md->cache_method = tm;
+        md->cache_epoch = I->epoch;
         if (have_place) place_free(place);
         return push_call(I, retain(tm), SELF_VALUE, obj, NULL);
     }
@@ -2756,6 +2787,11 @@ LUBE_NOINLINE static int class_begin(Interp *I, ClassDesc *cd) {
     c->methods = new_map();
     c->constructor = NIL_VAL;
     c->foreign = NULL;
+    c->proto_index = NULL;
+    c->old_protos = NULL;
+    c->proto_entry_cap = c->proto_index_cap = 0;
+    c->fast_ctor_argc = -1;
+    c->fast_ctor_tmask = 0;
     list_push(into ? I->hot_old : I->classes, OBJ_VAL(c));  /* keeps it alive until shutdown */
     for (int i = 0; i < inherited; i++, c->nfields++) {  /* the parent's fields come first */
         c->field_names[i] = parent->field_names[i];
@@ -2765,6 +2801,102 @@ LUBE_NOINLINE static int class_begin(Interp *I, ClassDesc *cd) {
     I->stack[I->sp++] = into ? retain(OBJ_VAL(into)) : NIL_VAL;
     I->stack[I->sp++] = retain(OBJ_VAL(c));
     return 0;
+}
+
+static unsigned fast_ann_tag(const TypeAnn *t) {
+    if (!t || !t->set) return 0;
+    switch (t->d.kind) {
+    case TD_NUM: return 1;
+    case TD_BOOL: return 2;
+    case TD_STR: return 3;
+    case TD_OBJECT: return 4;
+    case TD_LIST: return t->d.any ? 5 : 255;
+    case TD_MAP: return t->d.any ? 6 : 255;
+    default: return 255;
+    }
+}
+
+static unsigned fast_desc_tag(TypeDesc td) {
+    switch (td.kind) {
+    case TD_NUM: return 1;
+    case TD_BOOL: return 2;
+    case TD_STR: return 3;
+    case TD_OBJECT: return 4;
+    default: return 255;
+    }
+}
+
+static void prepare_class_ctor(ObjClass *c) {
+    c->fast_ctor_argc = -1;
+    c->fast_ctor_tmask = 0;
+    if (c->foreign || c->nfields > 16) return;
+    for (int f = 0; f < c->nfields; f++) {
+        c->fast_ctor_src[f] = -1;
+        c->fast_ctor_val[f] = c->field_defaults[f];
+        c->fast_ctor_ftag[f] = (unsigned char)fast_desc_tag(c->field_types[f]);
+    }
+    ObjClass *owner = c;
+    while (owner && IS_NIL(owner->constructor)) owner = owner->parent;
+    if (!owner) {
+        c->fast_ctor_argc = 1;
+        return;
+    }
+    FuncDecl *d = AS_FUNCTION(owner->constructor)->decl;
+    int argc = d->nparams - 1;
+    if (argc < 0 || argc > 8 || d->on_block || d->code.nhandlers || d->code.nlwatch) return;
+    uint32_t tmask = 0;
+    for (int i = 1; i <= argc; i++) {
+        if ((d->has_default && d->has_default[i]) || d->modes[i] != PARAM_LET) return;
+        unsigned pt = d->types ? fast_ann_tag(&d->types[i]) : 0;
+        if (pt == 255) return;
+        tmask |= pt << (4 * (i - 1));
+    }
+    const Code *code = &d->code;
+    int pc = 0;
+    while (pc < code->ncode) {
+        Instr in0 = code->code[pc];
+        if (OP_OF(in0) == OP_RETURN_NIL && pc == code->ncode - 1) {
+            c->fast_ctor_tmask = tmask;
+            c->fast_ctor_argc = argc + 1;
+            return;
+        }
+        if (OP_OF(in0) != OP_CONST) return;
+        Value fk = code->consts[ARG_OF(in0)];
+        if (!IS_HSTR(fk)) return;
+        int fi = -1;
+        for (int j = 0; j < c->nfields; j++)
+            if (c->field_names[j] == AS_STRING(fk)) { fi = j; break; }
+        if (fi < 0) return;
+        pc++;
+        if (pc >= code->ncode) return;
+        int src_arg = -1;
+        Instr in1 = code->code[pc];
+        if (OP_OF(in1) == OP_LOCAL) {
+            int slot = ARG_OF(in1);
+            if (slot < 1 || slot > argc || c->fast_ctor_ftag[fi] == 255) return;
+            src_arg = slot - 1;
+            pc++;
+        } else if (OP_OF(in1) != OP_ASSIGN_DROP) {
+            return;
+        }
+        if (pc >= code->ncode || OP_OF(code->code[pc]) != OP_ASSIGN_DROP) return;
+        const AssignDesc *ad = &code->assigns[ARG_OF(code->code[pc])];
+        const PlaceDesc *pd = &code->places[ad->place];
+        if (ad->op != T_ASSIGN || pd->nkeys != 1 || !pd->is_field[0] ||
+            pd->var.kind != VAR_LOCAL || pd->var.index != 0)
+            return;
+        if (src_arg < 0) {
+            if (ad->kconst < 0) return;
+            Value lit = code->consts[ad->kconst], accepted;
+            if (!desc_accepts(c->field_types[fi], lit, &accepted) || accepted.type != lit.type) return;
+            c->fast_ctor_src[fi] = -1;
+            c->fast_ctor_val[fi] = accepted;
+        } else {
+            if (ad->kconst >= 0) return;
+            c->fast_ctor_src[fi] = (signed char)src_arg;
+        }
+        pc++;
+    }
 }
 
 static int class_end(Interp *I, ClassDesc *cd) {
@@ -2795,6 +2927,9 @@ static int class_end(Interp *I, ClassDesc *cd) {
         into->field_types = c->field_types;
         into->methods = c->methods;
         into->constructor = c->constructor;
+        into->proto_index = c->proto_index;
+        into->proto_entry_cap = c->proto_entry_cap;
+        into->proto_index_cap = c->proto_index_cap;
         c->parent = old.parent;
         c->nfields = old.nfields;
         c->field_names = old.field_names;
@@ -2802,9 +2937,25 @@ static int class_end(Interp *I, ClassDesc *cd) {
         c->field_types = old.field_types;
         c->methods = old.methods;
         c->constructor = old.constructor;
+        c->proto_index = old.proto_index;
+        c->proto_entry_cap = old.proto_entry_cap;
+        c->proto_index_cap = old.proto_index_cap;
         for (size_t i = 0; i < into->methods->used; i++) AS_FUNCTION(into->methods->entries[i].value)->decl->owner = into;
         if (!IS_NIL(into->constructor)) AS_FUNCTION(into->constructor)->decl->owner = into;
+        for (size_t i = 0; i < I->classes->count; i++) {
+            ObjClass *sub = AS_CLASS(I->classes->items[i]);
+            if (sub != into && is_subclass(sub, into) && sub->proto_index) {
+                void **node = xmalloc(sizeof(void *) * 2);
+                node[0] = sub->old_protos;
+                node[1] = (ObjString **)(void *)sub->proto_index - sub->proto_entry_cap;
+                sub->old_protos = node;
+                sub->proto_index = NULL;
+                sub->proto_entry_cap = sub->proto_index_cap = 0;
+            }
+            prepare_class_ctor(sub);
+        }
     } else {
+        prepare_class_ctor(c);
         map_set(I->globals, retain(OBJ_VAL(cd->key)), retain(OBJ_VAL(c)));
         map_set(I->constants, retain(OBJ_VAL(cd->key)), NUM_VAL(ORIGIN_CLASS));
     }
@@ -2894,10 +3045,30 @@ static Value global_error(Interp *I, ObjString *name, Value *g) {
 
 /* What OP_CALL's plain call checks (see FuncDecl.fast_argc), worked out at d's first call. */
 LUBE_NOINLINE static void decl_prepare(FuncDecl *d) {
-    int unchecked = !d->types && !d->native && !d->ret.set && !d->strict;
     d->frame_need = d->nslots + d->code.maxstack;
-    d->fast_argc = d->plain && unchecked ? d->nparams + 1 : -1;
-    d->fast_margc = d->plain_method && unchecked ? d->nparams + 1 : -1;
+    d->fast_argc = d->fast_margc = d->fast_ref_argc = -1;
+    d->fast_tmask = 0;
+    unsigned rtag = d->ret.set ? fast_ann_tag(&d->ret) : (d->strict ? 7u : 0u);
+    d->fast_ret = (unsigned char)rtag;
+    if (d->native || d->is_ctor || d->on_block || d->is_component || d->nparams > 8 || rtag == 255) return;
+    uint32_t tmask = 0;
+    int first = d->is_method ? 1 : 0, any_ref = 0;
+    for (int i = first; i < d->nparams; i++) {
+        if (d->has_default && d->has_default[i]) return;
+        if (d->modes[i] == PARAM_VAR) return;
+        if (d->modes[i] == PARAM_REF) {
+            if (d->is_method || (d->types && d->types[i].set)) return;
+            any_ref = 1;
+            continue;
+        }
+        unsigned pt = d->types ? fast_ann_tag(&d->types[i]) : 0;
+        if (pt == 255) return;
+        tmask |= pt << (4 * i);
+    }
+    d->fast_tmask = tmask;
+    if (d->is_method) d->fast_margc = d->nparams + 1;
+    else if (any_ref) d->fast_ref_argc = d->nparams + 1;
+    else d->fast_argc = d->nparams + 1;
 }
 
 /* A jump's target (see JUMP_ARG): pc0 is the instruction's own first word. */
@@ -2984,6 +3155,10 @@ LUBE_NOINLINE static int op_method_prep(Interp *I, Code *code, MethodDesc *md) {
         if (root && IS_INSTANCE(*root) && AS_MAP(*root)->klass == md->cache_class && md->cache_epoch == I->epoch &&
             !IS_NIL(md->cache_method) && place_changeable(I, &place)) {
             push_call(I, retain(md->cache_method), SELF_LEND, NIL_VAL, &place);
+            return 0;
+        }
+        if (root && IS_FOREIGN(*root) && AS_FOREIGN(*root)->klass == md->cache_class && !IS_NIL(md->cache_method)) {
+            push_call(I, retain(md->cache_method), SELF_VALUE, retain(*root), NULL);
             return 0;
         }
         if (root && IS_PACKAGE(*root) && md->cache_pkg == AS_PACKAGE(*root)->name) {
@@ -3501,6 +3676,48 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
         case OP_INTERP:
             op_interp(I, ARG_OF(in));
             break;
+        case OP_INTERP_LOCAL:
+            PUSH(retain(K(ARG_OF(in))));
+            PUSH(retain(I->stack[f->base + (int)*ip++]));
+            op_interp(I, 2);
+            break;
+        case OP_BUILTIN_1: {
+            int gk = ARG_OF(in);
+            Value fnv = global_value(I, code, gk);
+            if (IS_ERR(fnv)) goto error;
+            Value a0 = TOP;
+            TOP = fnv;
+            PUSH(a0);
+            int st = op_call(I, f, code, INSTR(OP_CALL_FN, 1 | ((gk + 1) << 8)));
+            if (st < 0) goto error;
+            if (st) SWITCH_FRAME();
+            break;
+        }
+        case OP_GET_DEFAULT: {
+            int arg = ARG_OF(in), gk = arg & 0xffff;
+            int mk = (arg >> 16) & 3, kk = (arg >> 18) & 3, dk = (arg >> 20) & 3;
+            uint32_t w1 = ip[0];
+            int mi = (int)(w1 & 0xffffu), di = (int)(w1 >> 16), ki = (int)ip[1];
+            ip += 2;
+            Value kv = kk == OPND_STACK ? POP() : NIL_VAL;
+            Value fnv = global_value(I, code, gk);
+            if (IS_ERR(fnv)) { if (kk == OPND_STACK) release(kv); goto error; }
+            Value mv = mk == OPND_LOCAL ? retain(I->stack[f->base + mi]) : global_value(I, code, mi);
+            if (IS_ERR(mv)) { release(fnv); if (kk == OPND_STACK) release(kv); goto error; }
+            if (kk != OPND_STACK) kv = retain(kk == OPND_LOCAL ? I->stack[f->base + ki] : K(ki));
+            Value dv = retain(dk == OPND_LOCAL ? I->stack[f->base + di] : K(di));
+            PUSH(fnv);
+            PUSH(mv);
+            PUSH(kv);
+            PUSH(dv);
+            int st = op_call(I, f, code, INSTR(OP_CALL_FN, 3 | ((gk + 1) << 8)));
+            if (st < 0) goto error;
+            if (st) {
+                f->pc = ip - 1;
+                SWITCH_FRAME();
+            }
+            break;
+        }
         case OP_LIST:
         case OP_TYPED_LIST: {
             int n = ARG_OF(in);
@@ -3768,7 +3985,7 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             if (IS_ERR(obj)) goto error;
             ObjString *name = AS_STRING(K(*ip++));
             int fs = IS_INSTANCE(obj) ? field_slot(AS_MAP(obj), name) : -1;
-            r = fs >= 0 ? retain(AS_MAP(obj)->entries[fs].value) : field_get(I, obj, name);
+            r = fs >= 0 ? retain(map_entry_val(AS_MAP(obj), (size_t)fs)) : field_get(I, obj, name);
             if (global) release(obj);
             if (IS_ERR(r)) goto error;
             PUSH(r);
@@ -3778,7 +3995,7 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             Value obj = POP();
             int fs = IS_INSTANCE(obj) ? field_slot(AS_MAP(obj), AS_STRING(K(ARG_OF(in)))) : -1;
             if (fs >= 0) {  /* a field of an instance: no hashing */
-                r = retain(AS_MAP(obj)->entries[fs].value);
+                r = retain(map_entry_val(AS_MAP(obj), (size_t)fs));
                 release(obj);
                 PUSH(r);
                 break;
@@ -4005,12 +4222,12 @@ LUBE_NOINLINE static int vm_step(Interp *I) {
             } else {  /* a map or object: keys (and values) */
                 ObjMap *m = AS_MAP(it);
                 size_t i = (size_t)pos;
-                while (i < m->used && !MAP_LIVE(m->entries[i])) i++;
+                while (i < m->used && !map_entry_live(m, i)) i++;
                 if (i >= m->used) {
                     done = 1;
                 } else {
-                    first = retain(m->entries[i].key);
-                    second = two ? retain(m->entries[i].value) : NIL_VAL;
+                    first = retain(map_entry_key(m, i));
+                    second = two ? retain(map_entry_val(m, i)) : NIL_VAL;
                     pos = (double)(i + 1);
                 }
             }
@@ -4319,10 +4536,11 @@ static void vm_stats_print(void) {
     X(OP_DEF_LOCAL) X(OP_CLEAR) X(OP_NEED_VALUE) X(OP_LIST) X(OP_MAP) X(OP_CHECK_KEY) X(OP_BINARY) X(OP_BINARY2)     \
     X(OP_CMP_JUMP) X(OP_SET_LOCAL) X(OP_NEG) X(OP_NOT) X(OP_BNOT) X(OP_SET_UNSAFE) X(OP_JUMP) X(OP_JUMP_IF_FALSE) X(OP_AND) X(OP_OR) X(OP_LOOP)  \
     X(OP_INDEX) X(OP_INDEX2) X(OP_FIELD_LOCAL) X(OP_FIELD) X(OP_CLOSURE) X(OP_CHECK_CALLABLE) X(OP_CALL)             \
-    X(OP_CALL_FN) X(OP_RETURN) X(OP_RETURN_NIL) X(OP_FOR_PREP) X(OP_FOR_NEXT) X(OP_WATCH_BEFORE) X(OP_WATCH_AFTER)   \
+    X(OP_CALL_FN) X(OP_CALL_PREP) X(OP_RETURN) X(OP_RETURN_NIL) X(OP_FOR_PREP) X(OP_FOR_NEXT) X(OP_WATCH_BEFORE) X(OP_WATCH_AFTER)   \
     X(OP_ARG_DEFAULT) X(OP_PUSH_CHECK) X(OP_PUSH_DO) X(OP_INTERP) X(OP_METHOD_PREP) X(OP_INVOKE) X(OP_ASSIGN)        \
     X(OP_ASSIGN_DROP) X(OP_THROW) X(OP_SET_GLOBAL) X(OP_ASSIGN_GLOBAL) X(OP_GPUSH_CHECK) X(OP_GPUSH_DO)             \
-    X(OP_BINARY2G) X(OP_CMP_JUMPG) X(OP_INDEX2G) X(OP_FIELD_GLOBAL)
+    X(OP_BINARY2G) X(OP_CMP_JUMPG) X(OP_INDEX2G) X(OP_FIELD_GLOBAL)                                                  \
+    X(OP_INTERP_LOCAL) X(OP_BUILTIN_1) X(OP_GET_DEFAULT)
 
 /* What execute() returns when vm_step, op_return or vm_unwind says the frame it was entered for is done. */
 static Value vm_result(Interp *I, int st) {
@@ -5203,14 +5421,18 @@ void lube_define(Interp *I, const char *name, Value v) {
     I->epoch++;
 }
 
-static Interp main_vm;
-static TypeDesc main_vm_decl[LUBE_STACK_MAX];
+static Interp *main_vm_ptr;
+static TypeDesc *main_vm_decl_ptr;
 
 Interp *lube_new(char *stack_base) {
     lube_pool_vm_open();
     int use_main = 0;
     uint64_t id = lube_next_id(&use_main);
-    Interp *I = use_main ? &main_vm : (Interp *)lube_pages(sizeof(Interp));
+    if (use_main && !main_vm_ptr) {
+        main_vm_ptr = (Interp *)lube_pages(sizeof(Interp));
+        main_vm_decl_ptr = (TypeDesc *)lube_pages(sizeof(TypeDesc) * LUBE_STACK_MAX);
+    }
+    Interp *I = use_main ? main_vm_ptr : (Interp *)lube_pages(sizeof(Interp));
     I->pool = lube_pool_current();
     I->id = id;
     I->is_main = (unsigned char)use_main;
@@ -5225,7 +5447,7 @@ Interp *lube_new(char *stack_base) {
     I->rng = 0;  /* seeded lazily on first random() */
     sb_init(&I->trace);
 
-    I->decl = use_main ? main_vm_decl : (TypeDesc *)lube_pages(sizeof(TypeDesc) * LUBE_STACK_MAX);
+    I->decl = use_main ? main_vm_decl_ptr : (TypeDesc *)lube_pages(sizeof(TypeDesc) * LUBE_STACK_MAX);
     I->strings = new_map();
     I->globals = new_map();
     I->constants = new_map();
@@ -5303,7 +5525,7 @@ size_t lube_free(Interp *I) {
     if (I->bundle) release(OBJ_VAL(I->bundle));
     if (I->imports_found) release(OBJ_VAL(I->imports_found));
     free(I->global_types);
-    if (I != &main_vm) lube_pages_free(I->decl, sizeof(TypeDesc) * LUBE_STACK_MAX);
+    if (I != main_vm_ptr) lube_pages_free(I->decl, sizeof(TypeDesc) * LUBE_STACK_MAX);
     for (int t = 0; t < LUBE_TM_TYPES; t++)
         if (I->tmethods[t]) release(OBJ_VAL(I->tmethods[t]));
     for (int i = 0; i < I->narenas; i++) arena_free(I->arenas[i]);
@@ -5327,8 +5549,8 @@ size_t lube_free(Interp *I) {
     lube_api_unbind(I);
     for (int i = 0; i < I->nloan_pool; i++) free(I->loan_pool[i]);
     free(I->loan_pool);
-    if (I == &main_vm) {
-        memset(&main_vm, 0, offsetof(Interp, stack));
+    if (I == main_vm_ptr) {
+        memset(main_vm_ptr, 0, offsetof(Interp, stack));
         lube_release_main_vm();
     } else {
         lube_pages_free(I, sizeof(Interp));

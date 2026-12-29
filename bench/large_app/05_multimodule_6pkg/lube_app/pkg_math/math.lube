@@ -1,0 +1,47 @@
+package pkg_math
+
+class SimNode {
+  mut u = 0
+  mut v = 0
+  mut temp = 0
+  mut signal = 0
+  mut risk = 0
+  mut energy = 0
+  constructor(u: Number, v: Number, temp: Number) {
+    this.u = u
+    this.v = v
+    this.temp = temp
+    this.signal = 0
+    this.risk = 0
+    this.energy = 0
+  }
+}
+
+class GlobalTelemetry {
+  mut total_flux = 0
+  mut alerts = 0
+  mut max_risk = 0
+  constructor() {
+    this.total_flux = 0
+    this.alerts = 0
+    this.max_risk = 0
+  }
+}
+
+fn clamp_band(val: Number, lo: Number, hi: Number): Number {
+  if val < lo { return lo }
+  if val > hi { return hi }
+  return val
+}
+
+fn nonlinear_flux(u: Number, v: Number, temp: Number): Number {
+  imut prod = floor(u * v / 64)
+  imut thermal = floor(temp * 3 / 8)
+  return clamp_band(prod + thermal, -32768, 32768)
+}
+
+fn mix_hash(h: Number, val: Number): Number {
+  mut v = val % 1000000007
+  if v < 0 { v += 1000000007 }
+  return (h * 131 + v) % 1000000007
+}

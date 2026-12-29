@@ -1,0 +1,8 @@
+[package]
+name = "pkg_risk"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pkg_math = { path = "../pkg_math" }
+pkg_grid = { path = "../pkg_grid" }

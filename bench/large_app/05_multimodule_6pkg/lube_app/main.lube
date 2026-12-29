@@ -1,0 +1,43 @@
+// Heavy Large-App Benchmark 05: 6-Package Multi-Physics, DSP & Risk Simulation Pipeline
+// Refutes Claim 5 ("LLVM Whole-Program & Cross-Crate Optimization: C99 misses noalias across dependency trees").
+// Crosses 6 separate packages (`pkg_math`, `pkg_grid`, `pkg_phys`, `pkg_dsp`, `pkg_risk`, `main`)
+// over 1,500 timesteps x 4,096 coupled nodes (> 24.5 million cross-package calls & stencil borrows).
+import pkg_math.SimNode
+import pkg_math.GlobalTelemetry
+import pkg_math.mix_hash
+import pkg_phys.step_physics
+import pkg_dsp.filter_signals
+import pkg_risk.evaluate_risk
+
+fn run_pipeline(&nodes, &telem, steps: Number): Number {
+  mut s = 0
+  while s < steps {
+    step_physics(&nodes, &telem, s)
+    filter_signals(&nodes, s)
+    evaluate_risk(&nodes, &telem, 1800)
+    s += 1
+  }
+  mut h = 0
+  imut n = len(nodes)
+  mut i = 0
+  while i < n {
+    h = mix_hash(h, nodes[i].u + nodes[i].v * 3 + nodes[i].signal * 7 + nodes[i].risk * 11)
+    i += 1
+  }
+  return h
+}
+
+mut nodes = []
+mut rng = 551029
+for i in 0..4096 {
+  rng = (rng * 1664525 + 1013904223) % 2147483648
+  imut u = (floor(rng / 64) % 2048) - 1024
+  rng = (rng * 1664525 + 1013904223) % 2147483648
+  imut v = (floor(rng / 64) % 2048) - 1024
+  imut temp = (floor(rng / 1024) % 1024) + (i % 64)
+  nodes.push(SimNode(u, v, temp))
+}
+mut telem = GlobalTelemetry()
+
+imut chk = run_pipeline(&nodes, &telem, 1500)
+print("multimodule_6pkg", telem.total_flux, telem.alerts, telem.max_risk, chk)

@@ -172,6 +172,37 @@ Value lube_nv_list2(void *mp_ptr, Value a, Value b) {
     return OBJ_VAL(l);
 }
 
+ObjMap *lube_alloc_instance(void *mp_ptr, size_t entry_cap) {
+    int inline_ent = entry_cap > 0 && sizeof(ObjMap) + entry_cap * sizeof(Value) <= 20 * 16;
+    size_t obj_sz = inline_ent ? sizeof(ObjMap) + entry_cap * sizeof(Value) : sizeof(ObjMap);
+#if POOL_CLASSES > 0
+    MemPool *mp = (MemPool *)mp_ptr;
+    unsigned char cls, ecls;
+    ObjMap *m = (ObjMap *)pool_get_from(mp, obj_sz, &cls);
+    m->obj.rc = 1;
+    m->obj.type = OBJ_MAP;
+    m->obj.pool = cls;
+    mp->live++;
+    m->entries = inline_ent ? (MapEntry *)(void *)(m + 1)
+                            : (entry_cap ? (MapEntry *)pool_get_from(mp, entry_cap * sizeof(Value), &ecls) : NULL);
+#else
+    (void)mp_ptr;
+    ObjMap *m = (ObjMap *)alloc_object(obj_sz, OBJ_MAP);
+    m->entries = inline_ent ? (MapEntry *)(void *)(m + 1)
+                            : (entry_cap ? (MapEntry *)lube_block_alloc(entry_cap * sizeof(Value)) : NULL);
+#endif
+    m->used = m->count = 0;
+    m->entry_cap = (uint32_t)entry_cap;
+    m->index = NULL;
+    m->index_cap = 0;
+    m->dict = 0;
+    m->ktype = m->vtype = TT_ANY;
+    m->internal = 0;
+    m->shared_index = inline_ent ? 2 : 0;
+    m->klass = NULL;
+    return m;
+}
+
 Obj *alloc_object(size_t size, ObjType type) {
     MemPool *mp = &mem_pool;
     unsigned char cls;
@@ -242,13 +273,19 @@ void obj_destroy(Obj *first) {
             if (l->items != l->inline_items) block_free_to(mp, l->items, l->capacity * sizeof(Value));
         } else if (o->type == OBJ_MAP) {
             ObjMap *m = (ObjMap *)o;
-            for (size_t i = 0; i < m->used; i++) {
-                if (!MAP_LIVE(m->entries[i])) continue;
-                drop(&fl, m->entries[i].key);
-                drop(&fl, m->entries[i].value);
+            if (m->shared_index) {
+                Value *vals = MAP_CVALS(m);
+                for (size_t i = 0; i < m->used; i++) drop(&fl, vals[i]);
+                if (m->shared_index == 1) block_free_to(mp, m->entries, (size_t)m->entry_cap * sizeof(Value));
+            } else {
+                for (size_t i = 0; i < m->used; i++) {
+                    if (!MAP_LIVE(m->entries[i])) continue;
+                    drop(&fl, m->entries[i].key);
+                    drop(&fl, m->entries[i].value);
+                }
+                block_free_to(mp, m->entries, (size_t)m->entry_cap * sizeof(MapEntry));
+                block_free_to(mp, m->index, m->index_cap ? MAP_INDEX_BYTES((size_t)m->index_cap) : 0);
             }
-            block_free_to(mp, m->entries, m->entry_cap * sizeof(MapEntry));
-            block_free_to(mp, m->index, m->index_cap ? MAP_INDEX_BYTES(m->index_cap) : 0);
         } else if (o->type == OBJ_FUNCTION) {
             ObjFunction *f = (ObjFunction *)o;
             for (int i = 0; i < f->ncaptures; i++) drop(&fl, f->captures[i]);
@@ -262,6 +299,14 @@ void obj_destroy(Obj *first) {
             free(c->field_names);
             free(c->field_defaults);
             free(c->field_types);
+            if (c->proto_index) free((ObjString **)(void *)c->proto_index - c->proto_entry_cap);
+            void **op = (void **)c->old_protos;
+            while (op) {
+                void **next = (void **)op[0];
+                free(op[1]);
+                free(op);
+                op = next;
+            }
         } else if (o->type == OBJ_BYTES) {
             ObjBytes *b = (ObjBytes *)o;
             block_free_to(mp, b->data, b->cap);

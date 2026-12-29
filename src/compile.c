@@ -372,12 +372,49 @@ static void compile_call(Comp *C, Node *n) {
     if (done >= 0) quick_push_end(C, done);
 }
 
+static int operand_kind(Node *n, int line);
+static int operand_index(Comp *C, Node *n, int kind);
+
 static void compile_call_slow(Comp *C, Node *n) {
     Node *callee = n->as.call.callee;
+    NodeList *args = &n->as.call.args;
+    if (n->as.call.known_fn == 2 && !has_ref(args) && callee->kind == N_VAR && callee->as.var.kind == VAR_GLOBAL) {
+        int gk = name_const(C, callee->as.var.name);
+        int fop = LUBE_BUILTIN_FAST_OP(callee->as.var.name->chars);
+        if (gk < 65536 && fop >= 5 && args->count == 1 && is_quiet(args->items[0])) {
+            compile_expr(C, args->items[0], 1);
+            C->line = n->line;
+            emit(C, OP_BUILTIN_1, gk, 0);
+            stack_effect(C, 1);
+            stack_effect(C, -1);
+            return;
+        }
+        if (gk < 65536 && fop == 3 && args->count == 3) {
+            int mk = operand_kind(args->items[0], n->line);
+            int kk = operand_kind(args->items[1], n->line);
+            int dk = operand_kind(args->items[2], n->line);
+            if (kk == OPND_GLOBAL) kk = OPND_STACK;
+            if ((mk == OPND_LOCAL || mk == OPND_GLOBAL) && (dk == OPND_CONST || dk == OPND_LOCAL) &&
+                (kk != OPND_STACK || is_quiet(args->items[1]))) {
+                int mi = operand_index(C, args->items[0], mk);
+                int di = operand_index(C, args->items[2], dk);
+                int ki = kk == OPND_STACK ? 0 : operand_index(C, args->items[1], kk);
+                if (mi < 65536 && di < 65536 && ki < 65536) {
+                    if (kk == OPND_STACK) compile_expr(C, args->items[1], 1);
+                    C->line = n->line;
+                    emit(C, OP_GET_DEFAULT, gk | (mk << 16) | (kk << 18) | (dk << 20), kk == OPND_STACK ? 0 : 1);
+                    word(C, (Instr)((uint32_t)mi | ((uint32_t)di << 16)));
+                    word(C, (Instr)ki);
+                    stack_effect(C, 3);
+                    stack_effect(C, -3);
+                    return;
+                }
+            }
+        }
+    }
     if (callee->kind == N_VAR) compile_var(C, &callee->as.var, 1);  /* a class named here is called */
     else compile_expr(C, callee, 1);
     C->line = n->line;
-    NodeList *args = &n->as.call.args;
     int name = callee->kind == N_VAR ? name_const(C, callee->as.var.name) + 1 : 0;
     /* a top-level fn: callable when the call is made, unless something has replaced it since (an import
      * can): OP_CALL_FN checks that only then, with the name in the instruction for the message */
@@ -587,6 +624,17 @@ static void compile_expr(Comp *C, Node *n, int want_value) {
         emit(C, OP_CONST, literal_const(C, n->as.literal), 1);
         break;
     case N_INTERP:
+        if (n->as.items.count == 2 && n->as.items.items[0]->kind == N_LITERAL &&
+            IS_STRING(n->as.items.items[0]->as.literal) &&
+            n->as.items.items[1]->kind == N_VAR && n->as.items.items[1]->as.var.kind == VAR_LOCAL) {
+            int k0 = literal_const(C, n->as.items.items[0]->as.literal);
+            if (IS_SSTR(C->consts[k0])) {
+                emit2(C, OP_INTERP_LOCAL, k0, n->as.items.items[1]->as.var.index, 1);
+                stack_effect(C, 1);
+                stack_effect(C, -1);
+                break;
+            }
+        }
         for (int i = 0; i < n->as.items.count; i++) compile_expr(C, n->as.items.items[i], 1);
         emit(C, OP_INTERP, n->as.items.count, 1 - n->as.items.count);
         break;

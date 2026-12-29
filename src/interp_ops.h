@@ -357,21 +357,53 @@ VM_OP(OP_ASSIGN_GLOBAL) {  /* x[i] op= value, a statement, x a global var: with 
     int before = ad->before;
     if (LUBE_LIKELY(!before && !(I->nwatchers | I->nfwatch))) {
         const PlaceDesc *pd = &CODE->places[ad->place];
-        if (LUBE_LIKELY(ad->op == T_ASSIGN && pd->nkeys == 1 && !pd->is_field[0] && pd->var.kind == VAR_GLOBAL &&
-                        pd->var.cepoch == I->epoch && pd->var.corigin < 0)) {
-            Value key = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
-            if (LUBE_LIKELY(IS_SSTR(key))) {
+        if (LUBE_LIKELY(pd->var.kind == VAR_GLOBAL && pd->var.cepoch == I->epoch && pd->var.corigin < 0)) {
+            if (ad->op == T_ASSIGN && pd->nkeys == 1 && !pd->is_field[0]) {
+                Value key = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
+                if (LUBE_LIKELY(IS_SSTR(key))) {
+                    Value *root = global_cached(I, &pd->var);
+                    if (LUBE_LIKELY(root && IS_MAP(*root) && root->as.obj->rc == 1)) {
+                        ObjMap *m = AS_MAP(*root);
+                        if (LUBE_LIKELY(!m->klass && m->vtype == TT_ANY && m->ktype == TT_ANY)) {
+                            Value rhs = ad->kconst >= 0 ? retain(K(ad->kconst)) : PEEK(1);
+                            Value *slot = map_slot_sstr(m, key);
+                            Value old = *slot;
+                            *slot = rhs;
+                            DROP(ad->kconst >= 0 ? 1 : 2);
+                            ip += 1;
+                            RELEASE_AT(old);
+                        }
+                    }
+                }
+            } else if (pd->nkeys == 2 && !pd->is_field[0] && pd->is_field[1]) {
+                Value idx = ad->kconst >= 0 ? PEEK(2) : PEEK(3);
+                Value fkey = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
+                Value rhs = ad->kconst >= 0 ? K(ad->kconst) : PEEK(1);
                 Value *root = global_cached(I, &pd->var);
-                if (LUBE_LIKELY(root && IS_MAP(*root) && root->as.obj->rc == 1)) {
-                    ObjMap *m = AS_MAP(*root);
-                    if (LUBE_LIKELY(!m->klass && m->vtype == TT_ANY && m->ktype == TT_ANY)) {
-                        Value rhs = ad->kconst >= 0 ? retain(K(ad->kconst)) : PEEK(1);
-                        Value *slot = map_slot_sstr(m, key);
-                        Value old = *slot;
-                        *slot = rhs;
-                        DROP(ad->kconst >= 0 ? 1 : 2);
-                        ip += 1;
-                        RELEASE_AT(old);
+                if (LUBE_LIKELY(root && IS_LIST(*root) && root->as.obj->rc == 1 && IS_NUM(idx) && IS_NUM(rhs) &&
+                                IS_HSTR(fkey) && AS_STRING(fkey)->obj.rc > 1)) {
+                    double d = idx.as.number;
+                    ObjList *l = AS_LIST(*root);
+                    if (LUBE_LIKELY(d >= 0 && d < (double)l->count && d == (double)(size_t)d)) {
+                        Value elem = l->items[(size_t)d];
+                        if (LUBE_LIKELY(IS_INSTANCE(elem) && elem.as.obj->rc == 1)) {
+                            ObjMap *m = AS_MAP(elem);
+                            int fs = field_slot(m, AS_STRING(fkey));
+                            if (LUBE_LIKELY(fs >= 0)) {
+                                int fk = m->klass->field_types[fs].kind;
+                                Value *dst = map_entry_valp(m, (size_t)fs);
+                                if (fk == TD_NUM &&
+                                    (ad->op == T_ASSIGN ||
+                                     (IS_NUM(*dst) && num_op(compound_base(ad->op), dst->as.number, rhs.as.number, &rhs)))) {
+                                    AS_STRING(fkey)->obj.rc--;
+                                    Value old = *dst;
+                                    *dst = rhs;
+                                    DROP(ad->kconst >= 0 ? 2 : 3);
+                                    ip += 1;
+                                    RELEASE_AT(old);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -389,20 +421,93 @@ VM_OP2(OP_ASSIGN, OP_ASSIGN_DROP) {  /* DROP: a statement (the value is not kept
     if (OP_OF(in) == OP_ASSIGN_DROP) {
         const AssignDesc *ad = &CODE->assigns[ARG_OF(in)];
         const PlaceDesc *pd = &CODE->places[ad->place];
-        if (ad->op == T_ASSIGN && pd->nkeys == 1 && !pd->is_field[0] && pd->var.kind == VAR_LOCAL &&
-            pd->var.changeable && pd->var.origin != ORIGIN_THIS && !(pd->var.watch && pd->var.watch->n)) {
-            Value key = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
+        if (pd->var.kind == VAR_LOCAL && pd->var.changeable &&
+            !(pd->var.origin == ORIGIN_THIS && f->this_locked) && !(pd->var.watch && pd->var.watch->n)) {
             Value *root = &LOCAL(pd->var.index);
-            if (LUBE_LIKELY(IS_SSTR(key) && IS_MAP(*root) && root->as.obj->rc == 1)) {
-                ObjMap *m = AS_MAP(*root);
-                if (LUBE_LIKELY(!m->klass && m->vtype == TT_ANY && m->ktype == TT_ANY)) {
-                    Value rhs = ad->kconst >= 0 ? retain(K(ad->kconst)) : PEEK(1);
-                    Value *slot = map_slot_sstr(m, key);
-                    Value old = *slot;
-                    *slot = rhs;
-                    DROP(ad->kconst >= 0 ? 1 : 2);
-                    ip += 1;
-                    RELEASE_AT(old);
+            if (pd->nkeys == 1 && !pd->is_field[0]) {
+                Value key = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
+                if (ad->op == T_ASSIGN && IS_SSTR(key) && IS_MAP(*root) && root->as.obj->rc == 1) {
+                    ObjMap *m = AS_MAP(*root);
+                    if (LUBE_LIKELY(!m->klass && m->vtype == TT_ANY && m->ktype == TT_ANY)) {
+                        Value rhs = ad->kconst >= 0 ? retain(K(ad->kconst)) : PEEK(1);
+                        Value *slot = map_slot_sstr(m, key);
+                        Value old = *slot;
+                        *slot = rhs;
+                        DROP(ad->kconst >= 0 ? 1 : 2);
+                        ip += 1;
+                        RELEASE_AT(old);
+                    }
+                } else if (ad->op == T_ASSIGN && IS_NUM(key) && IS_LIST(*root) && root->as.obj->rc == 1) {
+                    double d = key.as.number;
+                    ObjList *l = AS_LIST(*root);
+                    Value rhs = ad->kconst >= 0 ? K(ad->kconst) : PEEK(1);
+                    if (LUBE_LIKELY(d >= 0 && d < (double)l->count && d == (double)(size_t)d &&
+                                    (l->elem == TT_ANY || (l->elem == TT_NUMBER && IS_NUM(rhs))))) {
+                        Value old = l->items[(size_t)d];
+                        l->items[(size_t)d] = rhs;
+                        DROP(ad->kconst >= 0 ? 1 : 2);
+                        ip += 1;
+                        RELEASE_AT(old);
+                    }
+                }
+            } else if (pd->nkeys == 1 && pd->is_field[0]) {
+                Value fkey = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
+                if (LUBE_LIKELY(IS_INSTANCE(*root) && root->as.obj->rc == 1 && IS_HSTR(fkey) &&
+                                AS_STRING(fkey)->obj.rc > 1)) {
+                    ObjMap *m = AS_MAP(*root);
+                    int fs = field_slot(m, AS_STRING(fkey));
+                    if (LUBE_LIKELY(fs >= 0)) {
+                        int fk = m->klass->field_types[fs].kind;
+                        Value *dst = map_entry_valp(m, (size_t)fs);
+                        Value rhs = ad->kconst >= 0 ? K(ad->kconst) : PEEK(1);
+                        if (ad->op == T_ASSIGN) {
+                            if ((fk == TD_NUM && IS_NUM(rhs)) || (fk == TD_BOOL && IS_BOOL(rhs)) ||
+                                (fk == TD_STR && (IS_SSTR(rhs) || IS_HSTR(rhs)))) {
+                                AS_STRING(fkey)->obj.rc--;
+                                Value old = *dst;
+                                *dst = rhs;
+                                DROP(ad->kconst >= 0 ? 1 : 2);
+                                ip += 1;
+                                RELEASE_AT(old);
+                            }
+                        } else if (fk == TD_NUM && IS_NUM(*dst) && IS_NUM(rhs) &&
+                                   num_op(compound_base(ad->op), dst->as.number, rhs.as.number, &rhs)) {
+                            AS_STRING(fkey)->obj.rc--;
+                            *dst = rhs;
+                            DROP(ad->kconst >= 0 ? 1 : 2);
+                            NEXT(1);
+                        }
+                    }
+                }
+            } else if (pd->nkeys == 2 && !pd->is_field[0] && pd->is_field[1]) {
+                Value idx = ad->kconst >= 0 ? PEEK(2) : PEEK(3);
+                Value fkey = ad->kconst >= 0 ? PEEK(1) : PEEK(2);
+                Value rhs = ad->kconst >= 0 ? K(ad->kconst) : PEEK(1);
+                if (LUBE_LIKELY(IS_LIST(*root) && root->as.obj->rc == 1 && IS_NUM(idx) && IS_NUM(rhs) &&
+                                IS_HSTR(fkey) && AS_STRING(fkey)->obj.rc > 1)) {
+                    double d = idx.as.number;
+                    ObjList *l = AS_LIST(*root);
+                    if (LUBE_LIKELY(d >= 0 && d < (double)l->count && d == (double)(size_t)d)) {
+                        Value elem = l->items[(size_t)d];
+                        if (LUBE_LIKELY(IS_INSTANCE(elem) && elem.as.obj->rc == 1)) {
+                            ObjMap *m = AS_MAP(elem);
+                            int fs = field_slot(m, AS_STRING(fkey));
+                            if (LUBE_LIKELY(fs >= 0)) {
+                                int fk = m->klass->field_types[fs].kind;
+                                Value *dst = map_entry_valp(m, (size_t)fs);
+                                if (fk == TD_NUM &&
+                                    (ad->op == T_ASSIGN ||
+                                     (IS_NUM(*dst) && num_op(compound_base(ad->op), dst->as.number, rhs.as.number, &rhs)))) {
+                                    AS_STRING(fkey)->obj.rc--;
+                                    Value old = *dst;
+                                    *dst = rhs;
+                                    DROP(ad->kconst >= 0 ? 2 : 3);
+                                    ip += 1;
+                                    RELEASE_AT(old);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -411,6 +516,89 @@ VM_OP2(OP_ASSIGN, OP_ASSIGN_DROP) {  /* DROP: a statement (the value is not kept
     if (op_assign(I, f, CODE, ARG_OF(in), OP_OF(in) == OP_ASSIGN_DROP) < 0) GO_RAISE();
     LOAD_SP();
     NEXT(1);
+}
+
+VM_OP(OP_INTERP_LOCAL) {
+    Value a = K(ARG_OF(in)), b = LOCAL((int)ip[1]);
+    if (LUBE_LIKELY(b.type == VAL_NUM)) {
+        double d = b.as.number;
+        if (LUBE_LIKELY(d >= 0.0 && d < 4294967296.0)) {
+            uint32_t u = (uint32_t)d;
+            if (LUBE_LIKELY((double)u == d)) {
+                static const char p2[] =
+                    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+                    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+                    "8081828384858687888990919293949596979899";
+                char tmp[12], *end = tmp + sizeof tmp, *p = end;
+                while (u >= 100) {
+                    uint32_t q = u / 100;
+                    memcpy(p -= 2, p2 + 2 * (u - q * 100), 2);
+                    u = q;
+                }
+                if (u >= 10) memcpy(p -= 2, p2 + 2 * u, 2);
+                else *--p = (char)('0' + u);
+                size_t dn = (size_t)(end - p), len0 = SSTR_LEN(a);
+                if (LUBE_LIKELY(len0 + dn <= LUBE_SSTR_MAX)) {
+                    Value out = a;
+                    out.ikind = (unsigned char)(len0 + dn);
+                    memcpy(SSTR_CHARS(&out) + len0, p, dn);
+                    PUSH(out);
+                    NEXT(2);
+                }
+            }
+        }
+    }
+    GO_SLOW();
+}
+
+VM_OP(OP_BUILTIN_1) {
+    const Value *fn = global_operand(I, CODE, ARG_OF(in));
+    if (LUBE_LIKELY(fn && IS_NATIVE(*fn))) {
+        unsigned fop = AS_NATIVE(*fn)->fast_op;
+        Value a = TOP;
+        if (fop >= 5 && fop <= 7) {
+            if (LUBE_LIKELY(IS_NUM(a))) {
+                double x = a.as.number;
+                TOP = NUM_VAL(fop == 5 ? floor(x) : fop == 6 ? ceil(x) : fabs(x));
+                NEXT(1);
+            }
+        } else if (fop == 8) {
+            double ln = IS_LIST(a) ? (double)AS_LIST(a)->count : IS_MAP(a) ? (double)AS_MAP(a)->count
+                      : IS_TEXT(a) ? (double)text_len(a) : IS_BYTES(a) ? (double)AS_BYTES(a)->len : -1.0;
+            if (LUBE_LIKELY(ln >= 0.0)) {
+                TOP = NUM_VAL(ln);
+                ip += 1;
+                RELEASE_AT(a);
+            }
+        } else if (fop == 9) {
+            if (IS_NUM(a)) NEXT(1);
+            if (IS_INT(a)) { TOP = NUM_VAL(numeric_value(a)); NEXT(1); }
+            if (IS_BOOL(a)) { TOP = NUM_VAL(a.as.boolean ? 1.0 : 0.0); NEXT(1); }
+        }
+    }
+    GO_SLOW();
+}
+
+VM_OP(OP_GET_DEFAULT) {
+    int arg = ARG_OF(in), gk = arg & 0xffff;
+    int mk = (arg >> 16) & 3, kk = (arg >> 18) & 3, dk = (arg >> 20) & 3;
+    uint32_t w1 = ip[1];
+    int mi = (int)(w1 & 0xffffu), di = (int)(w1 >> 16), ki = (int)ip[2];
+    const Value *fn = global_operand(I, CODE, gk);
+    const Value *mp = mk == OPND_LOCAL ? &LOCAL(mi) : global_operand(I, CODE, mi);
+    if (LUBE_LIKELY(fn && mp && IS_NATIVE(*fn) && AS_NATIVE(*fn)->fast_op == 3 && IS_MAP(*mp))) {
+        Value kv = kk == OPND_LOCAL ? LOCAL(ki) : kk == OPND_CONST ? K(ki) : TOP;
+        ObjMap *m = AS_MAP(*mp);
+        if (LUBE_LIKELY(IS_SSTR(kv) && (!m->dict || m->ktype == TT_ANY || m->ktype == TT_STRING))) {
+            Value *found = map_find_sstr(m, kv);
+            Value dv = dk == OPND_LOCAL ? LOCAL(di) : K(di);
+            Value res = retain(found ? *found : dv);
+            if (kk == OPND_STACK) TOP = res;
+            else PUSH(res);
+            NEXT(3);
+        }
+    }
+    GO_SLOW();
 }
 
 VM_OP(OP_INTERP) {
@@ -675,7 +863,7 @@ VM_OP(OP_FIELD_GLOBAL) {
     if (LUBE_UNLIKELY(!obj)) GO_SLOW();
     int fs = IS_INSTANCE(*obj) ? field_slot(AS_MAP(*obj), AS_STRING(K(ip[1]))) : -1;
     if (LUBE_UNLIKELY(fs < 0)) GO_PART(field_global_other);
-    PUSH(retain(AS_MAP(*obj)->entries[fs].value));
+    PUSH(retain(map_entry_val(AS_MAP(*obj), (size_t)fs)));
     NEXT(2);
 }
 
@@ -693,7 +881,7 @@ VM_OP(OP_FIELD_LOCAL) {
     Value obj = LOCAL(ARG_OF(in));
     int fs = IS_INSTANCE(obj) ? field_slot(AS_MAP(obj), AS_STRING(K(ip[1]))) : -1;
     if (LUBE_UNLIKELY(fs < 0)) GO_PART(field_local_other);
-    PUSH(retain(AS_MAP(obj)->entries[fs].value));
+    PUSH(retain(map_entry_val(AS_MAP(obj), (size_t)fs)));
     NEXT(2);
 }
 
@@ -712,7 +900,7 @@ VM_OP(OP_FIELD) {
     Value obj = TOP;
     int fs = IS_INSTANCE(obj) ? field_slot(AS_MAP(obj), AS_STRING(K(ARG_OF(in)))) : -1;
     if (LUBE_UNLIKELY(fs < 0)) GO_PART(field_other);
-    TOP = retain(AS_MAP(obj)->entries[fs].value);
+    TOP = retain(map_entry_val(AS_MAP(obj), (size_t)fs));
     ip += 1;
     RELEASE_AT(obj);
 }
@@ -730,10 +918,51 @@ VM_OP(OP_CHECK_CALLABLE) {
     NEXT(1);
 }
 
+static inline int fast_type_ok(unsigned tag, Value v) {
+    switch (tag) {
+    case 0: return 1;
+    case 1: return IS_NUM(v);
+    case 2: return IS_BOOL(v);
+    case 3: return IS_STRING(v);
+    case 4: return IS_OBJ(v) && !IS_STRING(v);
+    case 5: return IS_LIST(v);
+    case 6: return IS_MAP(v) && AS_MAP(v)->dict;
+    default: return IS_NIL(v);
+    }
+}
+
+static inline TypeDesc fast_desc_of(Value v) {
+    if (IS_NUM(v)) return (TypeDesc){TD_NUM, 0, 0, 0, NULL};
+    if (IS_SSTR(v)) return (TypeDesc){TD_STR, 0, 0, 0, NULL};
+    if (IS_BOOL(v)) return (TypeDesc){TD_BOOL, 0, 0, 0, NULL};
+    if (IS_MAP(v) && !AS_MAP(v)->klass && !AS_MAP(v)->dict) return (TypeDesc){TD_OBJECT, 0, 0, 0, NULL};
+    if (IS_LIST(v)) return (TypeDesc){TD_LIST, (unsigned char)AS_LIST(v)->elem, 0, 0, NULL};
+    return desc_of(v);
+}
+
 /* f(args). FN: a top-level fn (argc | name constant + 1 << 8). */
 VM_PART(call_other) {  /* a class, a function with more to check, a built-in that changes its argument: the long way */
     SYNC();
     GO_CALLED(op_call(I, f, CODE, *ip));
+}
+
+VM_PART(call_class) {
+    int argc = OP_OF(in) == OP_CALL_FN ? ARG_OF(in) & 0xff : ARG_OF(in);
+    Value *cv = SP - argc - 1;
+    ObjClass *cls = AS_CLASS(*cv);
+    if (LUBE_UNLIKELY(cls->fast_ctor_argc != argc + 1)) GO_PART(call_other);
+    uint32_t tm = cls->fast_ctor_tmask;
+    for (int i = 0; tm; tm >>= 4, i++)
+        if (LUBE_UNLIKELY(!fast_type_ok(tm & 0xfu, cv[1 + i]))) GO_PART(call_other);
+    for (int fi = 0; fi < cls->nfields; fi++) {
+        int si = cls->fast_ctor_src[fi];
+        if (si >= 0 && LUBE_UNLIKELY(!fast_type_ok(cls->fast_ctor_ftag[fi], cv[1 + si]))) GO_PART(call_other);
+    }
+    ObjMap *inst = map_new_instance(I->pool, cls, cv + 1);
+    for (int i = 0; i <= argc; i++) release(cv[i]);
+    *cv = OBJ_VAL(inst);
+    SET_SP(cv + 1);
+    NEXT(1);
 }
 
 VM_PART(call_native) {  /* a built-in that changes none of its arguments, given as many as it takes: called here */
@@ -742,6 +971,73 @@ VM_PART(call_native) {  /* a built-in that changes none of its arguments, given 
     ObjNative *nf = AS_NATIVE(*cv);
     if (LUBE_UNLIKELY(nf->changes_first || argc < nf->min_args || (nf->max_args >= 0 && argc > nf->max_args)))
         GO_PART(call_other);  /* (the errors, and what & lends) */
+    if (nf->fast_op >= 5 && argc == 1 && nf->obj.rc > 1) {
+        if (nf->fast_op <= 7 && IS_NUM(cv[1])) {
+            double x = cv[1].as.number;
+            double r = nf->fast_op == 5 ? floor(x) : nf->fast_op == 6 ? ceil(x) : fabs(x);
+            nf->obj.rc--;
+            *cv = NUM_VAL(r);
+            SET_SP(cv + 1);
+            NEXT(1);
+        }
+        if (nf->fast_op == 9) {
+            Value a1 = cv[1];
+            if (IS_NUM(a1) || IS_INT(a1) || IS_BOOL(a1)) {
+                double r = IS_NUM(a1) ? a1.as.number : IS_INT(a1) ? numeric_value(a1) : (a1.as.boolean ? 1.0 : 0.0);
+                nf->obj.rc--;
+                *cv = NUM_VAL(r);
+                SET_SP(cv + 1);
+                NEXT(1);
+            }
+        }
+        if (nf->fast_op == 8) {
+            Value a1 = cv[1];
+            double ln = -1;
+            if (IS_LIST(a1)) ln = (double)AS_LIST(a1)->count;
+            else if (IS_MAP(a1)) ln = (double)AS_MAP(a1)->count;
+            else if (IS_TEXT(a1)) ln = (double)text_len(a1);
+            else if (IS_BYTES(a1)) ln = (double)AS_BYTES(a1)->len;
+            if (LUBE_LIKELY(ln >= 0)) {
+                nf->obj.rc--;
+                *cv = NUM_VAL(ln);
+                SET_SP(cv + 1);
+                ip += 1;
+                RELEASE_AT(a1);
+            }
+        }
+    }
+    if ((nf->fast_op == 3 || nf->fast_op == 4) && IS_MAP(cv[1]) && IS_SSTR(cv[2])) {
+        ObjMap *m = AS_MAP(cv[1]);
+        if ((!m->dict || m->ktype == TT_ANY || m->ktype == TT_STRING) && nf->obj.rc > 1 &&
+            (argc == 2 || cv[3].type != VAL_OBJ || cv[3].as.obj->rc > 1)) {
+            Value *found = map_find_sstr(m, cv[2]);
+            if (nf->fast_op == 4) {
+                nf->obj.rc--;
+                Value mv = cv[1];
+                *cv = BOOL_VAL(found != NULL);
+                SET_SP(cv + 1);
+                ip += 1;
+                RELEASE_AT(mv);
+            } else if (found) {
+                Value r = retain(*found);
+                if (argc == 3 && cv[3].type == VAL_OBJ) cv[3].as.obj->rc--;
+                nf->obj.rc--;
+                Value mv = cv[1];
+                *cv = r;
+                SET_SP(cv + 1);
+                ip += 1;
+                RELEASE_AT(mv);
+            } else if (argc == 3) {
+                Value r = cv[3];
+                nf->obj.rc--;
+                Value mv = cv[1];
+                *cv = r;
+                SET_SP(cv + 1);
+                ip += 1;
+                RELEASE_AT(mv);
+            }
+        }
+    }
     SYNC();
     Value r = (I->calling = nf)->fn(I, argc, cv + 1);
     if (IS_ERR(r)) GO_RAISE();
@@ -762,9 +1058,14 @@ VM_OP2(OP_CALL, OP_CALL_FN) {
         FuncDecl *d = fn->decl;
         int nb = (int)(cv - I->stack) + 1;
 #if VM_SLIM_CALL
-        /* a plain function, every argument given, nothing to check about them or about what it returns
+        /* a plain function, every argument given, inline parameter & return checks
          * (FuncDecl.fast_argc, worked out at its first call, the long way), and room for its frame: here */
         if (LUBE_LIKELY(d->fast_argc == argc + 1 && !f->last && nb + d->frame_need <= LUBE_STACK_MAX)) {
+            if (LUBE_UNLIKELY(d->fast_tmask)) {
+                uint32_t tm = d->fast_tmask;
+                for (int i = 0; tm; tm >>= 4, i++)
+                    if (LUBE_UNLIKELY(!fast_type_ok(tm & 0xfu, cv[1 + i]))) GO_PART(call_other);
+            }
             Value *top = cv + 1 + d->nslots;
             for (Value *p = SP; p < top; p++) *p = NIL_VAL;
             SET_SP(top);
@@ -776,11 +1077,14 @@ VM_OP2(OP_CALL, OP_CALL_FN) {
             nf->slots = cv + 1;
             nf->loans = NULL;
             nf->lent = NULL;
+            nf->lent_cd = NULL;
+            nf->lent_places = NULL;
             nf->nloans = 0;
             nf->dbg_line = DBG_NO_LINE;
             nf->this_locked = nf->construct = nf->entry = nf->block = nf->slow_ret = 0;
             nf->unsafe_depth = 0;
-            nf->unused[0] = nf->unused[1] = 0;
+            nf->fast_ret = d->fast_ret;
+            nf->unused_pad = 0;
             nf->base = nb;
             nf->opbase = nb + d->nslots;
             nf->argc = argc;
@@ -810,7 +1114,18 @@ VM_OP2(OP_CALL, OP_CALL_FN) {
 #endif
     }
     if (IS_NATIVE(*cv)) GO_PART(call_native);
+    if (IS_CLASS(*cv)) GO_PART(call_class);
     GO_PART(call_other);
+}
+
+VM_OP(OP_CALL_PREP) {
+    if (LUBE_UNLIKELY(I->npending >= I->cap_pending)) GO_SLOW();
+    PendingCall *p = &I->pending[I->npending++];
+    p->callee = (int)(SP - I->stack) - 1;
+    p->has_slot = 0;
+    p->mode = SELF_NONE;
+    p->place.nkeys = 0;
+    NEXT(1);
 }
 
 /* x.name(: x a local holding an instance of the class last seen here, whose method that is (as op_method_prep
@@ -862,6 +1177,14 @@ VM_PART(method_prep_global) {
             }
             NEXT(1);
         }
+    } else if (IS_FOREIGN(*root)) {
+        if (AS_FOREIGN(*root)->klass == md->cache_class && !IS_NIL(md->cache_method)) {
+            I->npending++;
+            p->mode = SELF_VALUE;
+            PUSH(retain(md->cache_method));
+            PUSH(retain(*root));
+            NEXT(1);
+        }
     } else if ((root->type == VAL_STR || (root->type == VAL_OBJ && !IS_MAP(*root) && !LUBE_OWN_METHODS(OBJ_TYPE(*root)))) &&
                md->fallback.kind == VAR_GLOBAL) {
         Value *fn = global_cached(I, &md->fallback);
@@ -904,6 +1227,17 @@ VM_OP(OP_METHOD_PREP) {
                 p->mode = SELF_LOCKED;
                 PUSH(retain(*root));
             }
+            NEXT(1);
+        }
+        if (pd->nkeys == 0 && rv->kind == VAR_LOCAL && IS_FOREIGN(*root) &&
+            AS_FOREIGN(*root)->klass == md->cache_class && !IS_NIL(md->cache_method) && I->npending < I->cap_pending) {
+            PendingCall *p = &I->pending[I->npending++];
+            p->callee = (int)(SP - I->stack);
+            p->has_slot = 1;
+            p->place.nkeys = 0;
+            p->mode = SELF_VALUE;
+            PUSH(retain(md->cache_method));
+            PUSH(retain(*root));
             NEXT(1);
         }
         /* xs.push(, s.ends_with(: x a local that is no Object or instance, and `name` a built-in (as op_method_prep
@@ -965,7 +1299,27 @@ VM_PART(invoke_native) {
     if (LUBE_UNLIKELY(cd->refs || !pc->has_slot || !(self || pc->mode == SELF_NONE) || argc < nf->min_args ||
                       (nf->max_args >= 0 && argc > nf->max_args) || (lend ? !root : nf->changes_first)))
         GO_PART(invoke_other);  /* (the errors, and the other ways to lend) */
-    if (nf->fast_op && !lend && argc == 2 && IS_SSTR(cv[2 - self]) && IS_SSTR(cv[3 - self])) {
+    if (nf->changes_first == 2 && lend && argc == 2 && IS_LIST(*root) && nf->obj.rc > 1) {
+        int elem = AS_LIST(*root)->elem;
+        Value item = cv[2];
+        if (LUBE_LIKELY(elem == TT_ANY ||
+                        ((elem == TT_NUMBER || elem == TT_STRING || elem == TT_BOOL) && PUSH_FITS(elem, item)))) {
+            if (LUBE_UNLIKELY(root->as.obj->rc != 1)) make_unique(root);
+            ObjList *l = AS_LIST(*root);
+            if (LUBE_LIKELY(l->count < l->capacity)) l->items[l->count++] = item;
+            else list_push(l, item);
+            I->npending--;
+            nf->obj.rc--;
+            if (OP_OF(ip[1]) == OP_POP) {
+                SET_SP(cv);
+                NEXT(2);
+            }
+            *cv = NIL_VAL;
+            SET_SP(cv + 1);
+            NEXT(1);
+        }
+    }
+    if ((nf->fast_op == 1 || nf->fast_op == 2) && !lend && argc == 2 && IS_SSTR(cv[2 - self]) && IS_SSTR(cv[3 - self])) {
         Value sa = cv[2 - self], sb = cv[3 - self];
         size_t sl = SSTR_LEN(sa), pl = SSTR_LEN(sb);
         int ok;
@@ -981,6 +1335,42 @@ VM_PART(invoke_native) {
         SET_SP(cv + 1);
         ip += 1;
         RELEASE_AT(fnv);
+    }
+    if ((nf->fast_op == 3 || nf->fast_op == 4) && !lend && IS_MAP(cv[2 - self]) && IS_SSTR(cv[3 - self])) {
+        ObjMap *m = AS_MAP(cv[2 - self]);
+        Value *defp = cv + 4 - self;
+        if ((!m->dict || m->ktype == TT_ANY || m->ktype == TT_STRING) && nf->obj.rc > 1 &&
+            (argc == 2 || defp->type != VAL_OBJ || defp->as.obj->rc > 1)) {
+            Value *found = map_find_sstr(m, cv[3 - self]);
+            if (nf->fast_op == 4) {
+                I->npending--;
+                nf->obj.rc--;
+                Value mv = cv[2 - self];
+                *cv = BOOL_VAL(found != NULL);
+                SET_SP(cv + 1);
+                ip += 1;
+                RELEASE_AT(mv);
+            } else if (found) {
+                Value r = retain(*found);
+                if (argc == 3 && defp->type == VAL_OBJ) defp->as.obj->rc--;
+                I->npending--;
+                nf->obj.rc--;
+                Value mv = cv[2 - self];
+                *cv = r;
+                SET_SP(cv + 1);
+                ip += 1;
+                RELEASE_AT(mv);
+            } else if (argc == 3) {
+                Value r = *defp;
+                I->npending--;
+                nf->obj.rc--;
+                Value mv = cv[2 - self];
+                *cv = r;
+                SET_SP(cv + 1);
+                ip += 1;
+                RELEASE_AT(mv);
+            }
+        }
     }
     I->npending--;
     if (lend) {  /* x is lent to it (in use meanwhile) */
@@ -1004,6 +1394,93 @@ VM_PART(invoke_native) {
     NEXT(1);
 }
 
+VM_PART(invoke_ref) {
+#if VM_SLIM_CALL
+    const CallDesc *cd = &CODE->calls[ARG_OF(in)];
+    PendingCall *pc = &I->pending[I->npending - 1];
+    Value *cv = I->stack + pc->callee;
+    ObjFunction *fn = AS_FUNCTION(*cv);
+    FuncDecl *d = fn->decl;
+    int argc = cd->nargs, nb = pc->callee + 1;
+    if (LUBE_LIKELY(pc->mode == SELF_NONE && !f->last && nb + d->frame_need <= LUBE_STACK_MAX)) {
+        const PlaceDesc *places = CODE->places;
+        Value *vp = cv + 1;
+        uint32_t tm = d->fast_tmask;
+        int seen[8], nseen = 0, ok = 1;
+        for (int i = 0; i < argc; i++, tm >>= 4) {
+            int pi = cd->place[i];
+            if (pi >= 0) {
+                if (LUBE_UNLIKELY(d->modes[i] != PARAM_REF)) { ok = 0; break; }
+                const PlaceDesc *pd = &places[pi];
+                const VarRef *rv = &pd->var;
+                if (LUBE_UNLIKELY(pd->nkeys != 0 || rv->kind != VAR_LOCAL || !rv->changeable ||
+                                  (rv->origin == ORIGIN_THIS && f->this_locked) || (rv->watch && rv->watch->n) ||
+                                  IS_NIL(LOCAL(rv->index)))) {
+                    ok = 0;
+                    break;
+                }
+                for (int m = 0; m < nseen; m++)
+                    if (LUBE_UNLIKELY(seen[m] == rv->index)) { ok = 0; break; }
+                if (!ok) break;
+                seen[nseen++] = rv->index;
+            } else {
+                if (LUBE_UNLIKELY(d->modes[i] == PARAM_REF || !fast_type_ok(tm & 0xfu, *vp))) {
+                    ok = 0;
+                    break;
+                }
+                vp++;
+            }
+        }
+        if (LUBE_LIKELY(ok)) {
+            I->npending--;
+            Value *src_p = SP;
+            for (int i = argc - 1; i >= 0; i--) {
+                int pi = cd->place[i];
+                if (pi < 0) {
+                    cv[1 + i] = *--src_p;
+                } else {
+                    int idx = places[pi].var.index;
+                    Value lv = LOCAL(idx);
+                    LOCAL(idx) = NIL_VAL;
+                    cv[1 + i] = lv;
+                    I->decl[nb + i] = fast_desc_of(lv);
+                }
+            }
+            Value *top = cv + 1 + d->nslots;
+            for (Value *p = cv + 1 + argc; p < top; p++) *p = NIL_VAL;
+            SET_SP(top);
+            f->pc = ip;
+            Frame *nf = f + 1;
+            nf->prev = f;
+            nf->fn = fn;
+            nf->proto = d;
+            nf->slots = cv + 1;
+            nf->loans = NULL;
+            nf->lent = NULL;
+            nf->lent_cd = cd;
+            nf->lent_places = places;
+            nf->nloans = 0;
+            nf->dbg_line = DBG_NO_LINE;
+            nf->this_locked = nf->construct = nf->entry = nf->block = 0;
+            nf->slow_ret = 3;
+            nf->unsafe_depth = 0;
+            nf->fast_ret = d->fast_ret;
+            nf->unused_pad = 0;
+            nf->base = nb;
+            nf->opbase = nb + d->nslots;
+            nf->argc = argc;
+            nf->call_base = nb - 1;
+            nf->pending = I->npending;
+            SET_FRAME(nf);
+            ip = d->code.code;
+            CALL_REGS(d, cv + 1);
+            NEXT_AT();
+        }
+    }
+#endif
+    GO_PART(invoke_other);
+}
+
 VM_OP(OP_INVOKE) {
 #if VM_SLIM_CALL
     const CallDesc *cd = &CODE->calls[ARG_OF(in)];
@@ -1023,6 +1500,11 @@ VM_OP(OP_INVOKE) {
         if (LUBE_LIKELY(d->fast_margc == argc + 1 && !f->last && nb + d->frame_need <= LUBE_STACK_MAX &&
                         (lend ? root != NULL && (!d->owner || (IS_INSTANCE(*root) && AS_MAP(*root)->klass == d->owner))
                               : pc->mode == SELF_LOCKED))) {
+            if (LUBE_UNLIKELY(d->fast_tmask)) {
+                uint32_t tm = d->fast_tmask >> 4;
+                for (int i = 1; tm; tm >>= 4, i++)
+                    if (LUBE_UNLIKELY(!fast_type_ok(tm & 0xfu, cv[1 + i]))) GO_PART(invoke_other);
+            }
             I->npending--;
             if (lend) {
                 cv[1] = *root;  /* (its arguments are in place after it) */
@@ -1039,13 +1521,16 @@ VM_OP(OP_INVOKE) {
             nf->slots = cv + 1;
             nf->loans = NULL;
             nf->lent = lend ? rv : NULL;
+            nf->lent_cd = NULL;
+            nf->lent_places = NULL;
             nf->nloans = 0;
             nf->dbg_line = DBG_NO_LINE;
             nf->this_locked = (unsigned char)!lend;
             nf->construct = nf->entry = nf->block = 0;
             nf->slow_ret = lend ? 2 : 0;
             nf->unsafe_depth = 0;
-            nf->unused[0] = nf->unused[1] = 0;
+            nf->fast_ret = d->fast_ret;
+            nf->unused_pad = 0;
             nf->base = nb;
             nf->opbase = nb + d->nslots;
             nf->argc = argc;
@@ -1057,9 +1542,11 @@ VM_OP(OP_INVOKE) {
             NEXT_AT();
         }
     }
+    if (cd->refs && !pc->has_slot && IS_FUNCTION(*cv) && AS_FUNCTION(*cv)->decl->fast_ref_argc == cd->nargs + 1)
+        GO_PART(invoke_ref);
     if (IS_NATIVE(*cv)) {
         ObjNative *nf = AS_NATIVE(*cv);
-        if (nf->fast_op && !cd->refs && pc->has_slot && pc->mode == SELF_VALUE && cd->nargs == 1 &&
+        if ((nf->fast_op == 1 || nf->fast_op == 2) && !cd->refs && pc->has_slot && pc->mode == SELF_VALUE && cd->nargs == 1 &&
             IS_SSTR(cv[1]) && IS_SSTR(cv[2])) {
             Value sa = cv[1], sb = cv[2];
             size_t sl = SSTR_LEN(sa), pl = SSTR_LEN(sb);
@@ -1149,11 +1636,48 @@ VM_PART(return_lent) {
     NEXT_AT();
 }
 
+VM_PART(return_ref_lent) {
+    ObjFunction *callee = f->fn;
+    const CallDesc *cd = f->lent_cd;
+    const PlaceDesc *places = f->lent_places;
+    Value *bot = f->slots, *p = SP;
+    int argc = f->argc;
+    Value *arg_end = bot + argc;
+    while (p > arg_end) {
+        Value gone = *--p;
+        release(gone);
+    }
+    Frame *caller = f->prev;
+    Value *cslots = caller->slots;
+    for (int i = argc - 1; i >= 0; i--) {
+        int pi = cd->place[i];
+        if (pi >= 0) {
+            Value *dst = &cslots[places[pi].var.index], old = *dst;
+            *dst = bot[i];
+            release(old);
+        } else {
+            release(bot[i]);
+        }
+    }
+    SET_SP(bot);
+    SET_FRAME(caller);
+    ip = caller->pc + 1;
+    CALL_REGS(caller->proto, cslots);
+    if (--callee->obj.rc == 0) obj_destroy(&callee->obj);
+    NEXT_AT();
+}
+
 VM_PART(return_other) {  /* (a frame with more to do when it ends: see Frame.slow_ret) */
     Value v = POP();
-    if (f->slow_ret == 2) {
-        f->slots[-1] = v;
-        GO_PART(return_lent);
+    if (!f->fast_ret || fast_type_ok(f->fast_ret, v)) {
+        if (f->slow_ret == 2) {
+            f->slots[-1] = v;
+            GO_PART(return_lent);
+        }
+        if (f->slow_ret == 3) {
+            f->slots[-1] = v;
+            GO_PART(return_ref_lent);
+        }
     }
     SYNC();
     GO_RETURNED(op_return(I, f, v));
@@ -1161,6 +1685,7 @@ VM_PART(return_other) {  /* (a frame with more to do when it ends: see Frame.slo
 
 VM_OP(OP_RETURN) {
     if (LUBE_UNLIKELY(f->slow_ret)) GO_PART(return_other);
+    if (LUBE_UNLIKELY(f->fast_ret && !fast_type_ok(f->fast_ret, TOP))) GO_PART(return_other);
     CHECK_PLAIN_RETURN();
     Value v = POP();
     f->slots[-1] = v;
@@ -1168,16 +1693,22 @@ VM_OP(OP_RETURN) {
 }
 
 VM_PART(return_nil_other) {
-    if (f->slow_ret == 2) {
-        f->slots[-1] = NIL_VAL;
-        GO_PART(return_lent);
+    if (!f->fast_ret || f->fast_ret == 7) {
+        if (f->slow_ret == 2) {
+            f->slots[-1] = NIL_VAL;
+            GO_PART(return_lent);
+        }
+        if (f->slow_ret == 3) {
+            f->slots[-1] = NIL_VAL;
+            GO_PART(return_ref_lent);
+        }
     }
     SYNC();
     GO_RETURNED(op_return(I, f, NIL_VAL));
 }
 
 VM_OP(OP_RETURN_NIL) {
-    if (LUBE_UNLIKELY(f->slow_ret)) GO_PART(return_nil_other);
+    if (LUBE_UNLIKELY(f->slow_ret || (f->fast_ret && f->fast_ret != 7))) GO_PART(return_nil_other);
     CHECK_PLAIN_RETURN();
     f->slots[-1] = NIL_VAL;
     PLAIN_RETURN();
@@ -1240,18 +1771,18 @@ VM_PART(for_next_other) {
     } else if (IS_MAP(st[0])) {  /* keys (and values) */
         ObjMap *m = AS_MAP(st[0]);
         size_t i = (size_t)st[1].as.number;
-        while (i < m->used && !MAP_LIVE(m->entries[i])) i++;
+        while (i < m->used && !map_entry_live(m, i)) i++;
         if (i >= m->used) {
             GOTO_ARG(in);
             NEXT_AT();
         }
-        Value key = retain(m->entries[i].key), *ks = &LOCAL(s1), kold = *ks;
+        Value key = retain(map_entry_key(m, i)), *ks = &LOCAL(s1), kold = *ks;
         st[1] = NUM_VAL((double)(i + 1));
         st[2] = NUM_VAL(k + 1);
         *ks = key;
         if (s2 >= 0) {
             Value *vs = &LOCAL(s2), vold = *vs;
-            *vs = retain(m->entries[i].value);
+            *vs = retain(map_entry_val(m, i));
             release(kold);
             release(vold);
         } else {

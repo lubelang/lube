@@ -1,0 +1,15 @@
+package pkg_dsp
+import pkg_math.clamp_band
+
+fn filter_signals(&nodes, phase: Number) {
+  imut n = len(nodes)
+  imut bias = (phase * 7) % 32
+  mut i = 0
+  while i < n {
+    imut raw = nodes[i].u - nodes[i].v + floor(nodes[i].temp / 4) + bias
+    imut sig = clamp_band(floor((nodes[i].signal * 3 + raw) / 4), -32768, 32768)
+    nodes[i].signal = sig
+    nodes[i].energy = floor(nodes[i].energy * 7 / 8) + floor(abs(sig) / 8)
+    i += 1
+  }
+}

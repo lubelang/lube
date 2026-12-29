@@ -61,6 +61,23 @@
       return;
     }
 
+    var rateBtn = e.target.closest("[data-vid-rate]");
+    if (rateBtn) {
+      var rate = parseFloat(rateBtn.getAttribute("data-vid-rate") || "1");
+      var frame = rateBtn.closest(".ide-frame");
+      var vid = frame ? frame.querySelector("video") : null;
+      if (vid && rate > 0) {
+        vid.playbackRate = rate;
+        if (vid.paused) vid.play().catch(function () {});
+      }
+      if (frame) {
+        var btns = frame.querySelectorAll("[data-vid-rate]");
+        for (var k = 0; k < btns.length; k++) btns[k].classList.remove("active");
+      }
+      rateBtn.classList.add("active");
+      return;
+    }
+
     var copyBtn = e.target.closest("[data-copy]");
     if (copyBtn) {
       var targetId = copyBtn.getAttribute("data-copy");

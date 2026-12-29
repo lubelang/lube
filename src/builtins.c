@@ -89,7 +89,7 @@ static ObjList *to_list(Interp *I, Value v, const char *fn) {
         ObjList *out = new_list();
         list_reserve(out, m->count);
         for (size_t i = 0; i < m->used; i++)
-            if (MAP_LIVE(m->entries[i])) out->items[out->count++] = retain(m->entries[i].key);
+            if (map_entry_live(m, i)) out->items[out->count++] = retain(map_entry_key(m, i));
         return out;
     }
     lube_error(I, "%s() expects a List, Range, str or Object, got %s", fn, type_name(v));
@@ -513,17 +513,22 @@ static int sort_before(Interp *I, Value cmp, Value b, Value a) {
  * in their first order (as a stable sort leaves them). 0 when there is a nan. */
 static int radix_numbers(ObjList *src, ObjList *out) {
     size_t n = src->count;
-    list_reserve(out, n);
+    int inplace = (src == out);
+    if (!inplace) list_reserve(out, n);
     /* out->items holds n * sizeof(Value) >= 16 * n bytes, enough for both n-element uint64_t ping-pong buffers! */
+    const Value * restrict items = src->items;
+    if (inplace) {
+        for (size_t i = 0; i < n; i++)
+            if (LUBE_UNLIKELY(items[i].as.number != items[i].as.number)) return 0;
+    }
     uint64_t *base = (uint64_t *)(void *)out->items;
     uint64_t *k = base, *t = base + n;
     unsigned char *signs = NULL;
     size_t zeros = 0, (*count)[2048] = xmalloc(6 * sizeof *count);
     memset(count, 0, 6 * sizeof *count);
-    const Value * restrict items = src->items;
     for (size_t i = 0; i < n; i++) {
         double x = items[i].as.number;
-        if (LUBE_UNLIKELY(x != x)) {
+        if (!inplace && LUBE_UNLIKELY(x != x)) {
             free(signs);
             free(count);
             return 0;
@@ -805,6 +810,8 @@ NATIVE(n_sort) {
     if (numbers && src->elem != TT_NUMBER)
         for (size_t i = 0; i < n && numbers; i++) numbers = IS_NUM(src->items[i]);
     if (numbers) {  /* the common case, without a comparison call for each pair */
+        if (IS_LIST(argv[0]) && src->obj.rc == 2 && n >= 64 && radix_numbers(src, src))
+            return OBJ_VAL(src);  /* uniquely owned input list: sorted in place with 0 extra Value[] allocation */
         ObjList *out = new_list();
         out->elem = src->elem;
         Value result = sort_numbers(I, src, out) < 0 ? ERR_VAL : OBJ_VAL(out);
@@ -936,7 +943,7 @@ NATIVE(n_keys) {
     out->elem = m->ktype;
     list_reserve(out, m->count);
     for (size_t i = 0; i < m->used; i++)
-        if (MAP_LIVE(m->entries[i])) out->items[out->count++] = retain(m->entries[i].key);
+        if (map_entry_live(m, i)) out->items[out->count++] = retain(map_entry_key(m, i));
     return OBJ_VAL(out);
 }
 
@@ -948,7 +955,7 @@ NATIVE(n_values) {
     out->elem = m->vtype;
     list_reserve(out, m->count);
     for (size_t i = 0; i < m->used; i++)
-        if (MAP_LIVE(m->entries[i])) out->items[out->count++] = retain(m->entries[i].value);
+        if (map_entry_live(m, i)) out->items[out->count++] = retain(map_entry_val(m, i));
     return OBJ_VAL(out);
 }
 
@@ -965,7 +972,7 @@ NATIVE(n_items) {
     ObjMap *m = AS_MAP(argv[0]);
     ObjList *out = new_list();
     for (size_t i = 0; i < m->used; i++)
-        if (MAP_LIVE(m->entries[i])) list_push(out, OBJ_VAL(pair(m->entries[i].key, m->entries[i].value)));
+        if (map_entry_live(m, i)) list_push(out, OBJ_VAL(pair(map_entry_key(m, i), map_entry_val(m, i))));
     return OBJ_VAL(out);
 }
 
@@ -1632,13 +1639,14 @@ static Value build_map(Interp *I, Value src, int dict, const char *fn) {
     if (IS_MAP(src)) {
         ObjMap *from = AS_MAP(src);
         for (size_t i = 0; i < from->used; i++) {
-            if (!MAP_LIVE(from->entries[i])) continue;
-            if (!map_key_ok(m, from->entries[i].key)) {
+            if (!map_entry_live(from, i)) continue;
+            Value fk = map_entry_key(from, i), fv = map_entry_val(from, i);
+            if (!map_key_ok(m, fk)) {
                 release(OBJ_VAL(m));
                 return lube_error(I, "%s(): %s cannot be an object key (keys must be str, Number or Bool)", fn,
-                                  a_type(from->entries[i].key));
+                                  a_type(fk));
             }
-            map_set(m, retain(from->entries[i].key), retain(from->entries[i].value));
+            map_set(m, retain(fk), retain(fv));
         }
         return OBJ_VAL(m);
     }
@@ -1934,7 +1942,7 @@ void register_builtins(Interp *I) {
         for (size_t i = 0; BUILTINS[i].name; i++) {
             ObjNative *n = new_native(BUILTINS[i].name, BUILTINS[i].fn, BUILTINS[i].min, BUILTINS[i].max,
                                       BUILTINS[i].changes_first);
-            n->fast_op = !strcmp(BUILTINS[i].name, "ends_with") ? 1 : !strcmp(BUILTINS[i].name, "starts_with") ? 2 : 0;
+            n->fast_op = (unsigned char)LUBE_BUILTIN_FAST_OP(BUILTINS[i].name);
             lube_define(I, BUILTINS[i].name, OBJ_VAL(n));
         }
         lube_define(I, "PI", NUM_VAL(3.14159265358979323846));
@@ -1946,8 +1954,7 @@ void register_builtins(Interp *I) {
         if (!lube_name_used(BUILTINS[i].name)) continue;
         ObjNative *n = &builtin_slots[i];
         if (!n->obj.rc) {
-            unsigned char fop = !strcmp(BUILTINS[i].name, "ends_with") ? 1
-                              : !strcmp(BUILTINS[i].name, "starts_with") ? 2 : 0;
+            unsigned char fop = (unsigned char)LUBE_BUILTIN_FAST_OP(BUILTINS[i].name);
             lube_static_native(n, BUILTINS[i].name, BUILTINS[i].fn, BUILTINS[i].min, BUILTINS[i].max,
                                BUILTINS[i].changes_first, fop);
         }

@@ -498,8 +498,9 @@ static uint32_t hash_at(Value v, int depth) {
         ObjMap *m = AS_MAP(v);
         h ^= (uint32_t)m->count ^ (uint32_t)((uintptr_t)m->klass >> 4);
         for (size_t i = 0; i < m->used && depth < HASH_DEPTH; i++)
-            if (MAP_LIVE(m->entries[i]))  /* a sum does not depend on the order */
-                h += mix64(((uint64_t)hash_at(m->entries[i].key, depth + 1) << 32) | hash_at(m->entries[i].value, depth + 1));
+            if (map_entry_live(m, i))  /* a sum does not depend on the order */
+                h += mix64(((uint64_t)hash_at(map_entry_key(m, i), depth + 1) << 32) |
+                           hash_at(map_entry_val(m, i), depth + 1));
     } else if (IS_RANGE(v)) {
         ObjRange *r = AS_RANGE(v);
         h ^= hash_double(r->start) + 3u * hash_double(r->end) + 7u * hash_double(r->step) + (uint32_t)r->inclusive;
@@ -552,6 +553,7 @@ ObjMap *new_map(void) {
     m->dict = 0;
     m->ktype = m->vtype = TT_ANY;
     m->internal = 0;
+    m->shared_index = 0;
     m->klass = NULL;
     return m;
 }
@@ -572,8 +574,8 @@ static long map_probe_ex(ObjMap *m, Value key, uint32_t h, long *insert_slot) {
         uint64_t match = lube_zero_bytes(w ^ tagw);
         while (match) {
             size_t slot = (pos + LUBE_FIRST_BYTE(match)) & mask;
-            MapEntry *me = &m->entries[m->index[slot]];
-            if (keys_equal(me->key, key)) return (long)slot;
+            Value ek = map_entry_key(m, (size_t)m->index[slot]);
+            if (keys_equal(ek, key)) return (long)slot;
             match &= match - 1;
         }
         if (insert_slot && first_free < 0) {
@@ -593,8 +595,8 @@ static long map_probe_ex(ObjMap *m, Value key, uint32_t h, long *insert_slot) {
             uint8_t c = ctrl[pos + k];
             if (c == tag) {
                 size_t slot = (pos + k) & mask;
-                MapEntry *me = &m->entries[m->index[slot]];
-                if (keys_equal(me->key, key)) return (long)slot;
+                Value ek = map_entry_key(m, (size_t)m->index[slot]);
+                if (keys_equal(ek, key)) return (long)slot;
             } else if (!(c & 0x80u)) {
                 if (insert_slot && first_free < 0) first_free = (long)((pos + k) & mask);
                 if (c == MAP_CTRL_EMPTY) {
@@ -622,21 +624,21 @@ static void map_resize(ObjMap *m, size_t want) {
         if (i != j) m->entries[j] = m->entries[i];
         j++;
     }
-    m->used = j;
+    m->used = (uint32_t)j;
 
     /* index entries are 32-bit, and sizes must not overflow (the limit is on items, not on room) */
     if (want > ((size_t)1 << 30) || (m->count >= LUBE_MAX_ITEMS && !m->internal)) lube_out_of_memory();
     size_t cap = 4;  /* (small ones, and their index, come from memory.c's free lists) */
     while (cap < want) cap *= 2;
     /* Free the old index BEFORE growing entries so the allocator can reuse or expand in place (lower peak RSS). */
-    lube_block_free(m->index, m->index_cap ? MAP_INDEX_BYTES(m->index_cap) : 0);
+    lube_block_free(m->index, m->index_cap ? MAP_INDEX_BYTES((size_t)m->index_cap) : 0);
+    m->entries = lube_block_realloc(m->entries, (size_t)m->entry_cap * sizeof(MapEntry), cap * sizeof(MapEntry));
     m->index = NULL;
     m->index_cap = 0;
-    m->entries = lube_block_realloc(m->entries, m->entry_cap * sizeof(MapEntry), cap * sizeof(MapEntry));
-    m->entry_cap = cap;
+    m->entry_cap = (uint32_t)cap;
     size_t icap = cap * 2;
     m->index = lube_block_alloc(MAP_INDEX_BYTES(icap));
-    m->index_cap = icap;
+    m->index_cap = (uint32_t)icap;
     memset(MAP_CTRL(m), MAP_CTRL_EMPTY, icap + 8);
     for (size_t e = 0; e < m->used; e++) {
         uint32_t h = hash_value(m->entries[e].key);
@@ -651,20 +653,71 @@ void map_reserve(ObjMap *m, size_t n) {
     if (n > m->entry_cap) map_resize(m, n);
 }
 
-/* A new map's first n entries: keys[i] (strs, no two alike: a class's field names) with values[i], both
- * retained. No key is looked for, and each hash is its str's own. */
-void map_fill(ObjMap *m, ObjString **keys, const Value *values, size_t n) {
-    if (!n) return;
-    map_reserve(m, n);
+static void ensure_class_proto(ObjClass *cls) {
+    size_t n = (size_t)cls->nfields;
+    size_t cap = 4;
+    while (cap < n) cap *= 2;
+    size_t icap = cap * 2, ibytes = MAP_INDEX_BYTES(icap);
+    ObjString **pkeys = xmalloc(n * sizeof(ObjString *) + ibytes);
+    for (size_t e = 0; e < n; e++) pkeys[e] = cls->field_names[e];
+    ObjMap tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.index = (int32_t *)(void *)(pkeys + n);
+    tmp.index_cap = (uint32_t)icap;
+    memset(MAP_CTRL(&tmp), MAP_CTRL_EMPTY, icap + 8);
     for (size_t e = 0; e < n; e++) {
-        uint32_t h = string_hash(keys[e]);
-        size_t slot = map_find_free(m, h);
-        m->index[slot] = (int32_t)e;
-        map_ctrl_set(m, slot, MAP_TAG(h));
-        m->entries[e].key = retain(OBJ_VAL(keys[e]));
-        m->entries[e].value = retain(values[e]);
+        uint32_t h = string_hash(cls->field_names[e]);
+        size_t slot = map_find_free(&tmp, h);
+        tmp.index[slot] = (int32_t)e;
+        map_ctrl_set(&tmp, slot, MAP_TAG(h));
     }
-    m->used = m->count = n;
+    cls->proto_entry_cap = n;
+    cls->proto_index_cap = icap;
+    cls->proto_index = tmp.index;
+}
+
+ObjMap *map_alloc_class(void *mp, ObjClass *cls) {
+    size_t n = (size_t)cls->nfields;
+    if (!n) {
+        ObjMap *m = lube_alloc_instance(mp, 0);
+        m->klass = cls;
+        return m;
+    }
+    if (LUBE_UNLIKELY(!cls->proto_index)) ensure_class_proto(cls);
+    ObjMap *m = lube_alloc_instance(mp, cls->proto_entry_cap);
+    m->klass = cls;
+    m->index = cls->proto_index;
+    m->index_cap = (uint32_t)cls->proto_index_cap;
+    if (!m->shared_index) m->shared_index = 1;
+    const Value *vals = cls->field_defaults;
+    Value *dst = MAP_CVALS(m);
+    for (size_t e = 0; e < n; e++) dst[e] = retain(vals[e]);
+    m->used = m->count = (uint32_t)n;
+    return m;
+}
+
+ObjMap *map_new_instance(void *mp, ObjClass *cls, const Value *argv) {
+    size_t n = (size_t)cls->nfields;
+    if (!n) {
+        ObjMap *m = lube_alloc_instance(mp, 0);
+        m->klass = cls;
+        return m;
+    }
+    if (LUBE_UNLIKELY(!cls->proto_index)) ensure_class_proto(cls);
+    ObjMap *m = lube_alloc_instance(mp, cls->proto_entry_cap);
+    m->klass = cls;
+    m->index = cls->proto_index;
+    m->index_cap = (uint32_t)cls->proto_index_cap;
+    if (!m->shared_index) m->shared_index = 1;
+    const signed char *srcs = cls->fast_ctor_src;
+    const Value *defs = cls->fast_ctor_val;
+    Value *dst = MAP_CVALS(m);
+    for (size_t e = 0; e < n; e++) {
+        int si = srcs[e];
+        dst[e] = retain(si >= 0 ? argv[si] : defs[e]);
+    }
+    m->used = m->count = (uint32_t)n;
+    return m;
 }
 
 void lube_builtin_put(Interp *I, LubeStaticKey *sk, const char *name, Value v) {
@@ -695,7 +748,8 @@ void lube_builtin_put(Interp *I, LubeStaticKey *sk, const char *name, Value v) {
 }
 
 void lube_builtins_finish(Interp *I) {
-    size_t n = I->strings->used, ibytes = MAP_INDEX_BYTES(I->strings->index_cap);
+    uint32_t n = I->strings->used;
+    size_t ibytes = MAP_INDEX_BYTES((size_t)I->strings->index_cap);
     I->strings->count = I->globals->used = I->globals->count = I->constants->used = I->constants->count = n;
     memcpy(I->globals->index, I->strings->index, ibytes);
     memcpy(I->constants->index, I->strings->index, ibytes);
@@ -705,7 +759,7 @@ void lube_builtins_finish(Interp *I) {
 Value *map_find(ObjMap *m, Value key) {
     if (IS_SSTR(key)) return map_find_sstr(m, key);
     long slot = map_probe(m, key, hash_value(key));
-    return slot < 0 ? NULL : &m->entries[m->index[slot]].value;
+    return slot < 0 ? NULL : map_entry_valp(m, (size_t)m->index[slot]);
 }
 
 int map_get(ObjMap *m, Value key, Value *out) {
@@ -719,9 +773,9 @@ int map_get(ObjMap *m, Value key, Value *out) {
 Value *map_slot_sstr_slow(ObjMap *m, Value key, uint32_t h) {
     long ins = -1;
     long slot = map_probe_ex(m, key, h, &ins);
-    if (slot >= 0) return &m->entries[m->index[slot]].value;
+    if (slot >= 0) return map_entry_valp(m, (size_t)m->index[slot]);
     if (m->used >= m->entry_cap) {
-        map_resize(m, m->count + 1 + m->count / 2);
+        map_resize(m, (size_t)m->count + 1 + (size_t)m->count / 2);
         ins = (long)map_find_free(m, h);
     }
     MapEntry *n = &m->entries[m->used];
@@ -741,9 +795,9 @@ Value *map_slot(ObjMap *m, Value key) {
     uint32_t h = hash_value(key);
     long ins = -1;
     long slot = map_probe_ex(m, key, h, &ins);
-    if (slot >= 0) return &m->entries[m->index[slot]].value;
+    if (slot >= 0) return map_entry_valp(m, (size_t)m->index[slot]);
     if (m->used >= m->entry_cap) {
-        map_resize(m, m->count + 1 + m->count / 2);
+        map_resize(m, (size_t)m->count + 1 + (size_t)m->count / 2);
         ins = (long)map_find_free(m, h);
     }
     MapEntry *n = &m->entries[m->used];
@@ -763,15 +817,15 @@ void map_set(ObjMap *m, Value key, Value value) {
     long ins = -1;
     long slot = map_probe_ex(m, key, h, &ins);
     if (slot >= 0) {
-        MapEntry *e = &m->entries[m->index[slot]];
-        Value old = e->value;
-        e->value = value;
+        Value *vp = map_entry_valp(m, (size_t)m->index[slot]);
+        Value old = *vp;
+        *vp = value;
         release(old);
         release(key);
         return;
     }
     if (m->used >= m->entry_cap) {
-        map_resize(m, m->count + 1 + m->count / 2);
+        map_resize(m, (size_t)m->count + 1 + (size_t)m->count / 2);
         ins = (long)map_find_free(m, h);
     }
     MapEntry *e = &m->entries[m->used];
@@ -786,7 +840,8 @@ void map_set(ObjMap *m, Value key, Value value) {
 /* Removes `key`. The removed value is handed to *removed if given (the
  * caller then owns it), otherwise released. Returns 0 if it was missing. */
 int map_delete(ObjMap *m, Value key, Value *removed) {
-    long slot = map_probe(m, key, hash_value(key));
+    uint32_t h = hash_value(key);
+    long slot = map_probe(m, key, h);
     if (slot < 0) return 0;
     MapEntry *e = &m->entries[m->index[slot]];
     Value old_key = e->key, old_value = e->value;
@@ -796,7 +851,7 @@ int map_delete(ObjMap *m, Value key, Value *removed) {
     m->count--;
     if (m->count == 0) {  /* empty again: forget the tombstones */
         m->used = 0;
-        memset(MAP_CTRL(m), MAP_CTRL_EMPTY, m->index_cap + 8);
+        memset(MAP_CTRL(m), MAP_CTRL_EMPTY, (size_t)m->index_cap + 8);
     }
     release(old_key);
     if (removed) *removed = old_value;
@@ -805,6 +860,22 @@ int map_delete(ObjMap *m, Value key, Value *removed) {
 }
 
 ObjMap *map_copy(ObjMap *src) {
+    if (src->shared_index) {
+        size_t ecap = src->entry_cap, used = src->used;
+        ObjMap *m = lube_alloc_instance(lube_pool_current(), ecap);
+        m->dict = src->dict;
+        m->ktype = src->ktype;
+        m->vtype = src->vtype;
+        m->klass = src->klass;
+        m->index = src->index;
+        m->index_cap = src->index_cap;
+        if (!m->shared_index) m->shared_index = 1;
+        const Value *sv = MAP_CVALS(src);
+        Value *dv = MAP_CVALS(m);
+        for (size_t i = 0; i < used; i++) dv[i] = retain(sv[i]);
+        m->used = m->count = (uint32_t)used;
+        return m;
+    }
     ObjMap *m = new_map();
     m->dict = src->dict;  /* a copy of a Map[K, V] (or of an instance) keeps its kind */
     m->ktype = src->ktype;
@@ -1125,10 +1196,10 @@ int values_equal(Value a, Value b) {
             ObjMap *p = AS_MAP(x), *q = AS_MAP(y);
             if (p->count != q->count || p->klass != q->klass) { equal = 0; break; }
             for (size_t i = 0; i < p->used && equal; i++) {
-                if (!MAP_LIVE(p->entries[i])) continue;
+                if (!map_entry_live(p, i)) continue;
                 Value other;
-                if (!map_get(q, p->entries[i].key, &other)) equal = 0;
-                else PUSH_PAIR(p->entries[i].value, other);
+                if (!map_get(q, map_entry_key(p, i), &other)) equal = 0;
+                else PUSH_PAIR(map_entry_val(p, i), other);
             }
             break;
         }
@@ -1358,18 +1429,18 @@ static void append_inner(StrBuf *sb, Value v, int quote, int depth) {
         sb_putc(sb, '{');
         int first = 1;
         for (size_t i = 0; i < m->used; i++) {
-            MapEntry *e = &m->entries[i];
-            if (!MAP_LIVE(*e)) continue;
+            if (!map_entry_live(m, i)) continue;
             if (!first) sb_puts(sb, ", ");
             first = 0;
+            Value ek = map_entry_key(m, i);
             StrTemp kt;
-            ObjString *ks = IS_STRING(e->key) ? text_in(e->key, &kt) : NULL;
+            ObjString *ks = IS_STRING(ek) ? text_in(ek, &kt) : NULL;
             if (ks && is_bare_key(ks))
                 sb_putn(sb, ks->chars, ks->length);
             else
-                append_inner(sb, e->key, 1, depth + 1);
+                append_inner(sb, ek, 1, depth + 1);
             sb_puts(sb, ": ");
-            append_inner(sb, e->value, 1, depth + 1);
+            append_inner(sb, map_entry_val(m, i), 1, depth + 1);
         }
         sb_putc(sb, '}');
         return;

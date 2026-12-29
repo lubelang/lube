@@ -214,6 +214,12 @@ printf 'class B {\n  mut a = 1\n}\nfn alias(&x, &y) { x.a += y.a }\nmut b = B()\
 run "native hardening: AOT main rejects & aliasing so VM catches it" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast "$2/aot_alias.lube" -o "$2/nh_alias" >/dev/null && "$2/nh_alias"' sh "$ABS" "$TMP" "$SRC" "$NCW"
 printf 'fn sq(n: Number): Number => n * n\nprint(spawn(sq, 9).join())\n' >"$TMP/one_iso.lube"
 run "native hardening: 1-file --native with spawn after source removed" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native "$2/one_iso.lube" -o "$2/one_iso" >/dev/null && rm "$2/one_iso.lube" && cd / && "$2/one_iso"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+mkdir -p "$TMP/mpkg/sub"
+printf 'imut MSCALE = 3\nclass MBox {\n  mut v = 0\n}\nfn mscale(x: Number): Number => x * MSCALE\n' >"$TMP/mpkg/sub/pure.lube"
+printf 'import "sub/pure"\nmut mb = MBox()\nmb.v = 4\nprint(mscale(mb.v))\n' >"$TMP/mpkg/aot_ok.lube"
+printf 'mut mstate = 7\nfn mget(): Number => mstate\n' >"$TMP/mpkg/sub/impure.lube"
+printf 'import "sub/pure"\nimport "sub/impure"\nprint(mscale(2) + mget())\n' >"$TMP/mpkg/aot_vm.lube"
+run "native hardening: multi-file AOT main & impure module fallback" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast "$2/mpkg/aot_ok.lube" -o "$2/mpkg_ok" >/dev/null && LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast "$2/mpkg/aot_vm.lube" -o "$2/mpkg_vm" >/dev/null && "$2/mpkg_ok" && "$2/mpkg_vm"' sh "$ABS" "$TMP" "$SRC" "$NCW"
 
 # ---- isolates (several write at once, so their lines are sorted) ----
 run "isolates that fail with nobody joining, and one left waiting at the end" sh -c '"$1" -e "$2" 2>&1 | sort' sh "$ABS" 'fn boom(n) => 1 / n
@@ -244,6 +250,7 @@ mkdir -p "$TMP/lib"
 printf 'fn double(n: Number): Number => n * 2\n' >"$TMP/lib/double.lube"
 run "a built program with isolates" sh -c '"$1" --build "$2/iso.lube" -o "$2/iso" >/dev/null && rm -r "$2/lib" && cd / && "$2/iso" x y' sh "$ABS" "$TMP"
 feed "isolates from the REPL" 'fn sq(n) => n * n\nspawn(sq, 9).join()\n' "$LUBE"
+feed "REPL overriding 3-arg get after compiling OP_GET_DEFAULT" 'fn cg(m) => get(m, "a", 9)\nfn get(m, k, d) => d + 1\ncg({})\n' "$LUBE"
 
 # ---- packages ----
 SHAPES="$PWD/tests"

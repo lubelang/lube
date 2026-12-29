@@ -1,0 +1,20 @@
+package pkg_phys
+import pkg_math.clamp_band
+import pkg_grid.sample_stencil
+
+fn step_physics(&nodes, &telem, step_id: Number) {
+  imut n = len(nodes)
+  imut drive = ((step_id * 19) % 64) - 32
+  mut i = 0
+  while i < n {
+    imut lap = sample_stencil(nodes, i, n)
+    imut nu = clamp_band(floor(nodes[i].u * 15 / 16) + floor(lap / 4) + drive, -16384, 16384)
+    imut nv = clamp_band(floor(nodes[i].v * 15 / 16) - floor(lap / 8) + ((i % 17) - 8), -16384, 16384)
+    imut nt = clamp_band(floor(nodes[i].temp * 31 / 32) + floor(abs(nu - nv) / 16), 0, 32768)
+    nodes[i].u = nu
+    nodes[i].v = nv
+    nodes[i].temp = nt
+    telem.total_flux += abs(lap)
+    i += 1
+  }
+}

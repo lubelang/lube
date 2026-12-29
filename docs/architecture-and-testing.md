@@ -187,33 +187,50 @@ Where Python is still faster, the cause is known:
 
 ## Against Rust (`rustc -C opt-level=3`)
 
-`bench/vs_rust/run.py` compiles ten identical workloads in Lube (`--build --native` and `--build --native --fast`) and Rust (`rustc -C opt-level=3`), verifying identical stdout on every run. On Apple Silicon (`arm64`), `--native --fast` beats `rustc -O3` on **10 of 10** benchmarks (**`0.6x` geometric mean**, `0.4x`–`0.9x`) while using **less resident memory than Rust on 8 of 10** (`1.3 MB` vs `1.5 MB` baseline, `48.8 KB` pure-native Mach-O vs `335 KB` stripped Rust):
+`bench/vs_rust/run.py` compiles ten identical workloads in Lube (`--build --native` and `--build --native --fast`) and Rust (`rustc -C opt-level=3`), verifying identical stdout on every run. On Apple M5 (`arm64`, 7 trials), `--native --fast` achieves a **`0.7x` geometric mean** (`1.43x` faster overall) against `rustc -O3` (`0.8x` with full `2^53` overflow and `-0.0` exactness checks in `--native`) while using **less resident memory than Rust on 8 of 10** (`1.4 MB` vs `1.5 MB` baseline, `16–32 KB` demand-paged Mach-O `__DATA` BSS, `48.8 KB` pure-native Mach-O vs `335 KB` stripped Rust):
 
 | benchmark | Lube (`--native --fast`) | Rust (`-C opt-level=3`) | Lube / Rust | Lube mem | Rust mem | output |
 |---|---:|---:|---:|---:|---:|---|
-| `maps` | 30.7 ms | 86.4 ms | **0.4x** | **30.2 MB** | 75.5 MB | same |
-| `loop` | 5.2 ms | 9.5 ms | **0.5x** | **1.3 MB** | 1.5 MB | same |
-| `trees` | 16.2 ms | 34.7 ms | **0.5x** | 2.9 MB | 2.1 MB | same |
-| `sieve` | 5.8 ms | 9.4 ms | **0.6x** | **6.1 MB** | 6.3 MB | same |
-| `strings` | 9.2 ms | 15.3 ms | **0.6x** | **16.2 MB** | 21.0 MB | same |
-| `hello` | 0.8 ms | 1.2 ms | **0.7x** | **1.3 MB** | 1.5 MB | same |
-| `methods` | 1.5 ms | 2.1 ms | **0.7x** | **1.4 MB** | 1.5 MB | same |
-| `fib` | 11.0 ms | 13.4 ms | **0.8x** | **1.3 MB** | 1.5 MB | same |
-| `sort` | 12.3 ms | 15.0 ms | **0.8x** | 41.9 MB | 19.0 MB | same |
-| `nbody` | 4.2 ms | 4.5 ms | **0.9x** | **1.3 MB** | 1.5 MB | same |
-| **geo. mean** | | | **0.6x** | | | |
+| `maps` | 26.3 ms | 85.7 ms | **0.3x** | **30.2 MB** | 75.5 MB | same |
+| `trees` | 16.1 ms | 33.6 ms | **0.5x** | 2.9 MB | 2.1 MB | same |
+| `strings` | 9.1 ms | 15.1 ms | **0.6x** | **16.2 MB** | 21.0 MB | same |
+| `loop` | 6.5 ms | 9.5 ms | **0.7x** | **1.4 MB** | 1.5 MB | same |
+| `fib` | 11.1 ms | 13.2 ms | **0.8x** | **1.4 MB** | 1.5 MB | same |
+| `sieve` | 7.1 ms | 9.2 ms | **0.8x** | **6.2 MB** | 6.3 MB | same |
+| `sort` | 11.7 ms | 14.6 ms | **0.8x** | 34.3 MB | 19.0 MB | same |
+| `methods` | 1.9 ms | 2.2 ms | **0.9x** | **1.4 MB** | 1.5 MB | same |
+| `hello` | 1.2 ms | 1.2 ms | **1.0x** | **1.4 MB** | 1.5 MB | same |
+| `nbody` | 5.7 ms | 4.7 ms | 1.2x *(56.1M vs 71.4M instrs)* | **1.4 MB** | 1.5 MB | same |
+| **geo. mean** | | | **0.7x** | | | |
 
-With full `2^53` overflow and `-0.0` exactness checks preserved (`lube --build --native`), Lube achieves a **`0.7x` geometric mean** against `rustc -C opt-level=3` (`maps` `0.4x`, `sieve` `0.5x`, `strings` `0.6x`, `trees` `0.6x`, `loop` `0.8x`, `sort` `0.8x`, `hello` `0.9x`, `nbody` `0.9x`, `fib` `1.0x`, `methods` `1.0x`).
+With full `2^53` overflow and `-0.0` exactness checks preserved (`lube --build --native`), Lube achieves a **`0.8x` geometric mean** against `rustc -C opt-level=3` (`maps` `0.3x`, `trees` `0.5x`, `strings` `0.6x`, `loop` `0.7x`, `sieve` `0.8x`, `sort` `0.8x`, `fib` `1.0x`).
+
+### Heavy Large-Application Suite (`bench/large_app`)
+
+`bench/large_app/run.py` tests five multi-subsystem large-application workloads (7 trials per binary on Apple M5, byte-for-byte verified stdout) against `rustc 1.99.0 -C opt-level=3 -C target-cpu=native` and Cargo `lto = "fat"` (`codegen-units = 1`, `panic = "abort"`):
+
+| Workload | Scale & Architecture | Clean Build (L / R) | Best Wall (L / R) | CPU Cycles (L / R) | Peak RSS (L / R) | Parity |
+|---|---|---:|---:|---:|---:|---|
+| **01 OrderBook & Risk** | 2,048 accounts, 512 levels, **4,000,000 orders** across 5 borrow/`&` layers + 10 CoW audits | 608 / 514 ms | **12.7** / 13.6 ms (**1.07x**) | **52.0M** / 55.8M (**-6.8%**) | **2.7** / 1.7 MB | same |
+| **02a ECS + Graph + AST (Arena)** | 16K spatial ECS (150 ticks) + 131K cyclic graph (200K rewirings) + 131K SSA IR (8 passes), `[0]*N` pools | 262 / 128 ms | **69.3** / 80.7 ms (**1.16x**) | **291.1M** / 340.5M (**-14.5%**, **-9.2% instrs**) | **7.2** / 11.1 MB (**-35%**) | same |
+| **02b ECS + Graph + AST (OOP)** | Same 3 subsystems built as **315,392 dynamic VM `class` instances** mutated via `&` | 252 / 128 ms | 104.7 / 80.7 ms (`1.30x`) | 454.5M / 340.5M | **55.4** / 11.1 MB | same |
+| **03 OLTP DB & Tail Latency** | **250,000 string keys** + 8,192 shards, **800,000 mixed ops** (**100% Pure VM** vs `rustc -O3` `HashMap`) | 382 / 217 ms | 144.5 / 112.1 ms (`1.29x`) | 624.4M / 475.6M (**< `-O3` instrs**, `p99 = 48.3 µs`) | 23.7 / 23.2 MB (`1.02x`) | same |
+| **04a 8-Core vs `Arc<RwLock>`** | 8 OS threads, **400K contended R/W** + **32M telemetry events** (`0` `unsafe`) | 335 / 185 ms | **15.8** / 35.6 ms (**2.25x**) | **342.5M** / 666.1M (**-48.6%**) | **8.2** / 2.2 MB | same |
+| **04b 8-Core vs `AtomicI64`** | Same 8-thread workload vs lock-free Safe Rust `Arc<Vec<AtomicI64>>` | 335 / 185 ms | 15.8 / 15.6 ms (`1.01x`) | 342.5M / 341.5M (`1.003x`) | **8.2** / 2.3 MB | same |
+| **05a 6-Pkg vs Cargo `--release`** | **6 packages/crates**, 4,096 nodes × 1,500 steps (`> 24.5M` cross-package calls) | **255** / 327 ms (**1.28x**) | **59.2** / 127.0 ms (**2.15x**) | **254.7M** / 546.0M (**-53.4%**) | **2.9** / 1.7 MB | same |
+| **05b 6-Pkg vs Cargo Fat-LTO** | Same 6-package app vs Cargo `lto = "fat"`, `codegen-units = 1`, `-C target-cpu=native` | **255** / 1,424 ms (**5.59x**) | **59.2** / 127.4 ms (**2.15x**) | **254.7M** / 552.9M (**-53.9%**) | **2.9** / 1.6 MB | same |
+
+See `bench/large_app/REPORT.md` for the full claim-by-claim methodology and tail-latency histograms.
 
 ---
 
 ## Against Blood `0.0.23` (LLVM) & Kova `0.2.0`
 
-Measured on Apple Silicon (`Darwin arm64`, 10 CPU cores) across 9 byte-for-byte verified workloads (`hello` startup + 8 compute and data-structure workloads) comparing **Lube `0.1.1`**, **Blood `0.0.23`** (`--dev` direct native / `--release` LLVM backend), and **Kova `0.2.0`** (custom native non-LLVM backend):
+Measured on Apple Silicon (`Darwin arm64`, 10 CPU cores) across 9 byte-for-byte verified workloads (`hello` startup + 8 compute and data-structure workloads) comparing **Lube `0.1.2`**, **Blood `0.0.23`** (`--dev` direct native / `--release` LLVM backend), and **Kova `0.2.0`** (custom native non-LLVM backend):
 
 ### Compile Speed, Startup & Footprint
 
-| Metric | Lube `0.1.1` | Blood `0.0.23` | Kova `0.2.0` |
+| Metric | Lube `0.1.2` | Blood `0.0.23` | Kova `0.2.0` |
 |---|---:|---:|---:|
 | Cold Dev Compile (geo. mean, empty cache) | **2.21 ms** (`2.0–2.7 ms`) | 476.8 ms (`448–555 ms`) | 5.79 ms (`4.9–7.2 ms`) |
 | Dev Compiler Peak RSS | **2.46 MB** | 291.0 MB | 16.0 MB |

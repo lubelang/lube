@@ -51,3 +51,19 @@ python3 bench/vs_blood_kova/run.py hello fib matmul      # run specific workload
 ```
 
 See `vs_blood_kova/REPORT.md` and `vs_blood_kova/results.json` for full Apple Silicon tables and raw metrics.
+
+## Heavy Large-Application Suite (CoW & `&` vs. Rust Scaling)
+
+`large_app/` benchmarks Lube (`lube --build --native --fast` and pure VM dynamic maps) against optimized Rust (`rustc -C opt-level=3 -C target-cpu=native` and a 6-crate Cargo workspace with `lto = "fat"` + `codegen-units = 1`) across 5 multi-subsystem workloads:
+
+1. **`01_orderbook_risk`** — 5-layer limit order book, margin risk & settlement engine (2,048 accounts, 512 price levels, 4,000,000 order events + periodic CoW snapshot audits).
+2. **`02_ecs_graph_ast`** — 16,384-entity spatial-hash game ECS (150 ticks), 32,768-vertex / 131,072-edge dynamic cyclic graph (200,000 live edge rewirings + 25 sweeps), and 131,072-node multi-pass compiler AST/SSA IR optimizer (8 passes), in both flat SoA arena (`02b_ecs_graph_ast_arena.lube`) and 315,392-instance OOP `class` form.
+3. **`03_oltp_db_latency`** — 250,000-record dynamic string-keyed OLTP database & merchant ledger (800,000 mixed lookups, transfers, multi-point reads, and dynamic insert/delete churn across 4,000 timed request windows with `p50`/`p95`/`p99`/`p99.9` tail latency).
+4. **`04_multicore_shared_state`** — 8-core concurrent shared-state telemetry engine (400,000 contended live shared-memory reads/writes + 32,000,000 parallel events across `sync.SharedBuf`, `sync.AtomicInt`, and `sync.Barrier` with **0 lines of `unsafe`**) vs Safe Rust `Arc<RwLock<Vec<i64>>>` and `Arc<Vec<AtomicI64>>`.
+5. **`05_multimodule_6pkg`** — 6-package Lube simulation pipeline (`> 24.5M` cross-package calls & stencil borrows) vs a 6-crate Cargo workspace (`cargo build --release` and `lto = "fat"` + `codegen-units = 1`).
+
+```sh
+python3 bench/large_app/run.py --runs 5
+```
+
+See `large_app/REPORT.md` and `large_app/results.json` for the complete claim-by-claim empirical refutation and hardware counter tables.

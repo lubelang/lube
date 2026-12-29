@@ -425,6 +425,45 @@ html[data-theme="light"] .icon-moon {
   background: var(--bg-elev);
 }
 
+/* --- App Hero Frame & Timelapse Video --- */
+.ide-frame {
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.ide-hero-shot,
+.timelapse-video {
+  width: 100%;
+  display: block;
+  background: #0b0c0e;
+}
+
+.timelapse-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mini-btn {
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.mini-btn.active,
+.mini-btn:hover {
+  color: var(--text);
+  border-color: var(--border-hi);
+  background: var(--surface-hover);
+}
+
 .stat-strip {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -992,6 +1031,10 @@ html[data-theme="light"] .icon-moon {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   margin-top: 14px;
+}
+
+.bench-table-wrap + .bench-grid {
+  margin-top: 20px;
 }
 
 .bench-table {

@@ -1,0 +1,25 @@
+package pkg_grid
+import pkg_math.nonlinear_flux
+
+fn sample_stencil(nodes, idx: Number, n: Number): Number {
+  imut im2 = (idx + n - 2) % n
+  imut im1 = (idx + n - 1) % n
+  imut ip1 = (idx + 1) % n
+  imut ip2 = (idx + 2) % n
+
+  imut f_m2 = nonlinear_flux(nodes[im2].u, nodes[im2].v, nodes[im2].temp)
+  imut f_m1 = nonlinear_flux(nodes[im1].u, nodes[im1].v, nodes[im1].temp)
+  imut f_0  = nonlinear_flux(nodes[idx].u, nodes[idx].v, nodes[idx].temp)
+  imut f_p1 = nonlinear_flux(nodes[ip1].u, nodes[ip1].v, nodes[ip1].temp)
+  imut f_p2 = nonlinear_flux(nodes[ip2].u, nodes[ip2].v, nodes[ip2].temp)
+
+  return floor((f_m1 * 4 + f_p1 * 4 - f_m2 - f_p2 - f_0 * 6) / 8)
+}
+
+fn neighbor_spread(nodes, idx: Number, n: Number): Number {
+  imut im1 = (idx + n - 1) % n
+  imut ip1 = (idx + 1) % n
+  imut du = abs(nodes[ip1].u - nodes[im1].u)
+  imut ds = abs(nodes[ip1].signal - nodes[im1].signal)
+  return du + floor(ds / 2)
+}

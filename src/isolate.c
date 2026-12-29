@@ -169,8 +169,8 @@ static int encode(Interp *I, Message *m, Value v, int depth) {
         }
         put_u32(sb, mp->count);
         for (size_t i = 0; i < mp->used; i++) {
-            if (!MAP_LIVE(mp->entries[i])) continue;
-            if (encode(I, m, mp->entries[i].key, depth + 1) < 0 || encode(I, m, mp->entries[i].value, depth + 1) < 0)
+            if (!map_entry_live(mp, i)) continue;
+            if (encode(I, m, map_entry_key(mp, i), depth + 1) < 0 || encode(I, m, map_entry_val(mp, i), depth + 1) < 0)
                 return -1;
         }
     } else if (IS_RANGE(v)) {
@@ -626,7 +626,7 @@ struct ProgFile {               /* a source the program ran, kept for new isolat
     size_t len;
 };
 
-typedef struct {                /* what a new isolate loads: shared by the isolates started together */
+typedef struct Program {        /* what a new isolate loads: shared by the isolates started together */
     int refs;
     struct ProgFile *files;     /* the top-level sources, in order */
     int nfiles;
@@ -670,7 +670,14 @@ void lube_note_program(Interp *I, const char *path, const char *text, size_t len
     f->len = len;
 }
 
+static void program_release(Program *p);
+static void world_init(void);
+
 void lube_free_program(Interp *I) {
+    if (I->snap_prog) {
+        program_release(I->snap_prog);
+        I->snap_prog = NULL;
+    }
     for (int i = 0; i < I->nprogram; i++) {
         free(I->program[i].path);
         free(I->program[i].text);
@@ -960,7 +967,18 @@ NATIVE(n_spawn) {
         return ERR_VAL;
     }
     world_init();
-    Program *p = snapshot(I);
+    Program *p;
+    if (!I->hot && I->snap_prog && I->snap_epoch == I->epoch && I->snap_prog->nfiles == I->nprogram) {
+        p = I->snap_prog;
+    } else {
+        if (I->snap_prog) program_release(I->snap_prog);
+        p = snapshot(I);
+        lock_acquire(world);
+        p->refs++;
+        lock_release(world);
+        I->snap_prog = p;
+        I->snap_epoch = I->epoch;
+    }
     Value r = start_isolate(I, d, m, 0, p);
     return r;
 }

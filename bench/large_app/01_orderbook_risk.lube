@@ -1,0 +1,215 @@
+// Heavy Large-App Benchmark 01: Multi-Layer Limit Order Book, Margin Risk & Settlement Engine
+// Refutes Claim 1 (Zero-Cost Borrowing vs Hidden Clones) & Claim 3 (p99 Tail Latency).
+// 2,048 institutional accounts, 512 price levels, 4,000,000 order events across 1,000 batches
+// traversing a 5-layer call hierarchy mixing read-only borrows and in-place `&` mutations.
+import sys
+
+class Account {
+  mut cash = 0
+  mut pos = 0
+  mut margin = 0
+  mut trades = 0
+  mut limit = 0
+  constructor(cash: Number, pos: Number, limit: Number) {
+    this.cash = cash
+    this.pos = pos
+    this.margin = 0
+    this.trades = 0
+    this.limit = limit
+  }
+}
+
+class PriceLevel {
+  mut bid_qty = 0
+  mut ask_qty = 0
+  mut fills = 0
+  mut vwap_num = 0
+  constructor(bid_qty: Number, ask_qty: Number) {
+    this.bid_qty = bid_qty
+    this.ask_qty = ask_qty
+    this.fills = 0
+    this.vwap_num = 0
+  }
+}
+
+class Summary {
+  mut filled_qty = 0
+  mut notional = 0
+  mut rejects = 0
+  mut audits = 0
+  constructor() {
+    this.filled_qty = 0
+    this.notional = 0
+    this.rejects = 0
+    this.audits = 0
+  }
+}
+
+// Layer 5 (Read-only borrow): inspects surrounding book liquidity without copying `levels`
+fn inspect_book_depth(levels, price_idx: Number): Number {
+  imut b0 = price_idx % 512
+  imut b1 = (price_idx + 1) % 512
+  imut b2 = (price_idx + 511) % 512
+  imut l0 = levels[b0]
+  imut l1 = levels[b1]
+  imut l2 = levels[b2]
+  return l0.bid_qty + l0.ask_qty + l1.bid_qty + l2.ask_qty
+}
+
+// Layer 4 (Read-only borrow): evaluates account margin & exposure without copying `accounts`
+fn check_margin_risk(accounts, acct_id: Number, side: Number, qty: Number, price: Number, depth: Number): Bool {
+  imut a = accounts[acct_id]
+  mut next_pos = a.pos - qty
+  if side == 0 { next_pos = a.pos + qty }
+  imut abs_pos = abs(next_pos)
+  imut needed_margin = floor(abs_pos * price / 4)
+  if needed_margin > a.limit { return false }
+  if side == 0 and a.cash < floor(qty * price / 8) { return false }
+  if depth <= 0 { return false }
+  return true
+}
+
+// Layer 3 (In-place `&` mutation): matches order against resting liquidity and replenishes market maker depth
+fn match_order_level(&levels, side: Number, price_idx: Number, qty: Number, price: Number): Number {
+  mut filled = 0
+  if side == 0 {
+    imut avail = levels[price_idx].ask_qty
+    if qty <= avail { filled = qty } else { filled = avail }
+    levels[price_idx].ask_qty = avail - filled + (qty % 8) + 1
+    levels[price_idx].bid_qty += floor(qty / 4) + 1
+  } else {
+    imut avail = levels[price_idx].bid_qty
+    if qty <= avail { filled = qty } else { filled = avail }
+    levels[price_idx].bid_qty = avail - filled + (qty % 8) + 1
+    levels[price_idx].ask_qty += floor(qty / 4) + 1
+  }
+  levels[price_idx].fills += 1
+  levels[price_idx].vwap_num += filled * price
+  return filled
+}
+
+// Layer 2 (In-place `&` mutation across two borrowed tables): settles cash, position, margin, and global ledger
+fn settle_fill(&accounts, &summary, acct_id: Number, side: Number, filled: Number, price: Number) {
+  imut trade_val = filled * price
+  imut fee_adj = floor(trade_val / 16)
+  if side == 0 {
+    accounts[acct_id].cash -= fee_adj
+    accounts[acct_id].pos += filled
+  } else {
+    accounts[acct_id].cash += fee_adj
+    accounts[acct_id].pos -= filled
+  }
+  accounts[acct_id].margin = floor(abs(accounts[acct_id].pos) * price / 4)
+  accounts[acct_id].trades += 1
+  summary.filled_qty += filled
+  summary.notional += trade_val
+}
+
+// Layer 1 (Batch gateway): runs `batch_size` deterministic orders through the 5-layer hierarchy
+fn run_order_batch(&accounts, &levels, &summary, seed_in: Number, batch_size: Number): Number {
+  mut rng = seed_in
+  mut i = 0
+  while i < batch_size {
+    rng = (rng * 1664525 + 1013904223) % 2147483648
+    imut acct_id = floor(rng / 256) % 2048
+    imut price_idx = floor(rng / 65536) % 512
+    imut side = floor(rng / 128) % 2
+    imut qty = (floor(rng / 8) % 16) + 1
+    imut price = 100 + price_idx
+
+    imut depth = inspect_book_depth(levels, price_idx)
+    if check_margin_risk(accounts, acct_id, side, qty, price, depth) {
+      imut filled = match_order_level(&levels, side, price_idx, qty, price)
+      if filled > 0 {
+        settle_fill(&accounts, &summary, acct_id, side, filled, price)
+      }
+    } else {
+      summary.rejects += 1
+    }
+    i += 1
+  }
+  return rng
+}
+
+// Read-only audit pass verifying CoW snapshot + live account table without copying
+fn audit_checkpoint(accounts, snap_summary): Number {
+  mut net_pos = 0
+  for i in 0..len(accounts) {
+    net_pos += accounts[i].pos + (accounts[i].trades % 16)
+  }
+  return (net_pos + snap_summary.filled_qty) % 1048576
+}
+
+// Full trading day driver (1,000 batches x 4,000 orders + 10 periodic risk audits)
+fn run_trading_day(&accounts, &levels, &summary, seed_in: Number, total_batches: Number, batch_orders: Number): Number {
+  mut seed = seed_in
+  mut b = 0
+  while b < total_batches {
+    seed = run_order_batch(&accounts, &levels, &summary, seed, batch_orders)
+    if (b + 1) % 100 == 0 {
+      imut chk = audit_checkpoint(accounts, summary)
+      summary.audits += chk
+    }
+    b += 1
+  }
+  return seed
+}
+
+mut accounts = []
+for i in 0..2048 {
+  accounts.push(Account(5000000 + (i * 997) % 1000000, (i % 21) - 10, 4000000 + (i % 7) * 500000))
+}
+mut levels = []
+for p in 0..512 {
+  levels.push(PriceLevel(200 + (p * 37) % 150, 200 + (p * 53) % 150))
+}
+mut summary = Summary()
+
+imut measure_lat = len(args) > 0 and args[0] == "--latency"
+mut latencies = Number[]
+mut seed = 133742
+imut total_batches = 1000
+imut batch_orders = 4000
+
+if not measure_lat {
+  seed = run_trading_day(&accounts, &levels, &summary, seed, total_batches, batch_orders)
+} else {
+  for b in 0..total_batches {
+    imut t0 = sys.clock_ns()
+    seed = run_order_batch(&accounts, &levels, &summary, seed, batch_orders)
+    if (b + 1) % 100 == 0 {
+      imut snap = summary
+      imut chk = audit_checkpoint(accounts, snap)
+      summary.audits += chk
+    }
+    imut dt = num(sys.clock_ns() - t0)
+    if b >= 20 { latencies.push(dt) }
+  }
+}
+
+mut acct_hash = 0
+for i in 0..2048 {
+  acct_hash = (acct_hash * 131 + accounts[i].cash + accounts[i].pos * 17 + accounts[i].trades) % 1000000007
+}
+if acct_hash < 0 { acct_hash += 1000000007 }
+
+mut book_hash = 0
+for p in 0..512 {
+  book_hash = (book_hash * 137 + levels[p].bid_qty + levels[p].ask_qty * 19 + levels[p].fills) % 1000000007
+}
+if book_hash < 0 { book_hash += 1000000007 }
+
+print("orderbook", summary.filled_qty, summary.notional, summary.rejects, summary.audits, acct_hash, book_hash)
+
+if measure_lat {
+  imut sorted = sort(latencies)
+  imut n = len(sorted)
+  imut p50 = sorted[floor(n * 0.50)]
+  imut p95 = sorted[floor(n * 0.95)]
+  imut p99 = sorted[floor(n * 0.99)]
+  imut p999 = sorted[floor(n * 0.999)]
+  imut mx = sorted[n - 1]
+  mut sum_ns = 0
+  for x in sorted { sum_ns += x }
+  print("LATENCY_NS", p50, p95, p99, p999, mx, floor(sum_ns / n))
+}

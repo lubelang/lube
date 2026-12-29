@@ -141,6 +141,56 @@ fn rej_shadow_ufcs(bor: uint32, x: uint32): uint32 => x.bor(bor)
 fn rej_int_to_num(x: int64): Number => x
 fn rej_i32_to_i64(x: int32): int64 => x
 
+// 6. Const-length local lists, floor(a/b) integer modes, DAG/recursive call depth, duplicate/shared record lists & >20 numlist store
+imut K_ARR = 8
+fn const_list_div_bail(x: Number): Number {
+  mut a = [0] * K_ARR
+  a[0] = x
+  a[0] /= 2
+  return len(a) + a[0]
+}
+fn const_list_int_ok(x: Number): Number {
+  mut a = [0] * K_ARR
+  a[0] = x
+  return len(a) + a[0]
+}
+fn floor_div_modes(x: Number, y: Number): Number {
+  mut s = 0
+  for i in 0..8 { s += floor(i / 4) }
+  s += floor(x / 4)
+  for i in 1..4 {
+    for j in 1..4 { s += floor(i / j) }
+  }
+  s += floor(x / y)
+  return s
+}
+fn rec_cnt(n: Number): Number {
+  if n <= 0 { return 0 }
+  return 1 + rec_cnt(n - 1)
+}
+fn call_rec_cnt(n: Number): Number => rec_cnt(n)
+
+class PairPt {
+  mut x = 2
+  mut y = 3
+}
+class OnlyXPt {
+  mut x = 5
+}
+fn make_iso_pt(v: Number) {
+  mut p = PairPt()
+  p.x = v
+  return p
+}
+fn sum_pair_pts(ps): Number {
+  mut s = 0
+  for i in 0..len(ps) { s += ps[i].x + ps[i].y }
+  return s
+}
+fn bump_pair_pts(&ps) {
+  for i in 0..len(ps) { ps[i].x += 1 }
+}
+
 print(slot_reuse_and_loops(4))
 print(int_abs(-42), int_abs(17), wrap_min_abs(63) > 0)
 print(multi_add_ovf(3) > 9007199254740992.0, inf_lit_check(1.0), sys_f64_cmp(1.25, 2.5, uint8(0)))
@@ -167,3 +217,25 @@ try { print(sys_u64_for(uint64("9007199254740995"), uint64("9007199254740997")))
 try { print(rej_shadow_ufcs(uint32(1), uint32(2))) } catch _ { print("shadow_ufcs_err") }
 try { print(rej_int_to_num(int64(1))) } catch _ { print("int_to_num_err") }
 try { print(rej_i32_to_i64(int32(1))) } catch _ { print("i32_to_i64_err") }
+
+print(const_list_div_bail(5), const_list_int_ok(7))
+print(floor_div_modes(9, 2), floor_div_modes(-9, 2), floor_div_modes(9, -2), floor_div_modes(-6, -1))
+print(call_rec_cnt(4))
+imut pi_same = PairPt()
+mut pf_same = PairPt()
+pf_same.x = 2.5
+imut pi_iso = spawn(make_iso_pt, 6).join()
+mut pf_iso = spawn(make_iso_pt, 6).join()
+pf_iso.x = 6.5
+print(sum_pair_pts([pi_same, pi_same]), sum_pair_pts([pf_same, pf_same]), sum_pair_pts([pi_iso]), sum_pair_pts([pf_iso]))
+mut shared_pts = [PairPt(), PairPt()]
+imut alias_pts = shared_pts
+bump_pair_pts(&shared_pts)
+print(shared_pts[0].x, alias_pts[0].x)
+try { print(sum_pair_pts([OnlyXPt()])) } catch _ { print("onlyx_err") }
+
+mut big_nlist = [1, 2, 3]
+for i in 0..24 {
+  big_nlist.push(i * 2)
+}
+print(len(big_nlist), big_nlist[0], big_nlist[26])

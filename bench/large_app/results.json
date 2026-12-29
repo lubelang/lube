@@ -1,0 +1,255 @@
+{
+  "meta": {
+    "timestamp": "2026-12-29T08:24:19Z",
+    "platform": "macOS-26.7.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "cpu_count": 10,
+    "runs": 7,
+    "lube_version": "lube 0.1.1",
+    "rustc_version": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "cargo_version": "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "cc_version": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
+    "cpu_brand": "Apple M5"
+  },
+  "workloads": {
+    "01_orderbook_risk": {
+      "claim": "Claim 1 & 3: 5-Layer Borrow/Mutate Order Book & Risk Engine (4M orders)",
+      "checksum_match": true,
+      "checksum": "orderbook 29260404 10403456127 0 4967292 196065128 680413213",
+      "lube": {
+        "build_wall_ms": 607.8,
+        "build_cpu_ms": 590.3,
+        "build_rss_mb": 61.1,
+        "binary_kb": 453.9,
+        "best_wall_ms": 12.68,
+        "median_wall_ms": 14.24,
+        "best_cpu_ms": 12.04,
+        "median_cpu_ms": 13.5,
+        "rss_mb": 2.67,
+        "cycles": 51985519,
+        "instructions": 423723522,
+        "stdout": "orderbook 29260404 10403456127 0 4967292 196065128 680413213",
+        "latency_vm_gateway": {
+          "p50_us": 36.25,
+          "p95_us": 39.04,
+          "p99_us": 49.46,
+          "p999_us": 58.71,
+          "max_us": 58.71,
+          "mean_us": 36.65
+        }
+      },
+      "rust": {
+        "build_wall_ms": 513.9,
+        "build_cpu_ms": 269.7,
+        "build_rss_mb": 110.1,
+        "binary_kb": 482.5,
+        "best_wall_ms": 13.62,
+        "median_wall_ms": 14.81,
+        "best_cpu_ms": 12.99,
+        "median_cpu_ms": 14.1,
+        "rss_mb": 1.67,
+        "cycles": 55750630,
+        "instructions": 372555687,
+        "stdout": "orderbook 29260404 10403456127 0 4967292 196065128 680413213",
+        "latency": {
+          "p50_us": 11.79,
+          "p95_us": 11.92,
+          "p99_us": 14.21,
+          "p999_us": 28.21,
+          "max_us": 28.21,
+          "mean_us": 11.87
+        }
+      }
+    },
+    "02_ecs_graph_ast": {
+      "claim": "Claim 2: 16K ECS Ticks + 131K-Edge Cyclic Graph + 131K-Node AST/SSA Passes",
+      "checksum_match": true,
+      "checksum": "ecs_graph_ast 733752650 806634502 262632531",
+      "lube_arena_soa": {
+        "build_wall_ms": 261.6,
+        "build_cpu_ms": 293.2,
+        "build_rss_mb": 72.9,
+        "binary_kb": 337.5,
+        "best_wall_ms": 69.29,
+        "median_wall_ms": 70.44,
+        "best_cpu_ms": 68.35,
+        "median_cpu_ms": 68.78,
+        "rss_mb": 7.25,
+        "cycles": 291065440,
+        "instructions": 439467190,
+        "stdout": "ecs_graph_ast 733752650 806634502 262632531"
+      },
+      "lube_oop_classes": {
+        "build_wall_ms": 251.7,
+        "build_cpu_ms": 294.1,
+        "build_rss_mb": 66.0,
+        "binary_kb": 354.1,
+        "best_wall_ms": 104.71,
+        "median_wall_ms": 108.02,
+        "best_cpu_ms": 102.97,
+        "median_cpu_ms": 106.06,
+        "rss_mb": 55.41,
+        "cycles": 454514056,
+        "instructions": 1352634102,
+        "stdout": "ecs_graph_ast 733752650 806634502 262632531"
+      },
+      "rust": {
+        "build_wall_ms": 128.2,
+        "build_cpu_ms": 168.3,
+        "build_rss_mb": 106.8,
+        "binary_kb": 476.7,
+        "best_wall_ms": 80.69,
+        "median_wall_ms": 83.15,
+        "best_cpu_ms": 79.75,
+        "median_cpu_ms": 82.17,
+        "rss_mb": 11.14,
+        "cycles": 340528505,
+        "instructions": 483796423,
+        "stdout": "ecs_graph_ast 733752650 806634502 262632531"
+      }
+    },
+    "03_oltp_db_latency": {
+      "claim": "Claim 1, 2 & 3: 250K-Record Dynamic String-Keyed OLTP DB (800K ops, Pure VM vs rustc -O3)",
+      "checksum_match": true,
+      "checksum": "oltp_db 257397 797789058 7075328 7300172 20712 164310540",
+      "lube": {
+        "build_wall_ms": 382.0,
+        "build_cpu_ms": 399.0,
+        "build_rss_mb": 60.8,
+        "binary_kb": 421.1,
+        "best_wall_ms": 144.54,
+        "median_wall_ms": 145.75,
+        "best_cpu_ms": 143.28,
+        "median_cpu_ms": 144.55,
+        "rss_mb": 23.66,
+        "cycles": 624415249,
+        "instructions": 2492500650,
+        "stdout": "oltp_db 257397 797789058 7075328 7300172 20712 164310540",
+        "latency": {
+          "p50_us": 34.38,
+          "p95_us": 42.17,
+          "p99_us": 48.29,
+          "p999_us": 146.38,
+          "max_us": 1554.29,
+          "mean_us": 35.89
+        }
+      },
+      "rust": {
+        "build_wall_ms": 216.7,
+        "build_cpu_ms": 366.9,
+        "build_rss_mb": 129.2,
+        "binary_kb": 502.6,
+        "best_wall_ms": 112.09,
+        "median_wall_ms": 117.14,
+        "best_cpu_ms": 110.79,
+        "median_cpu_ms": 115.75,
+        "rss_mb": 23.23,
+        "cycles": 475605667,
+        "instructions": 2497930277,
+        "stdout": "oltp_db 257397 797789058 7075328 7300172 20712 164310540",
+        "latency": {
+          "p50_us": 24.75,
+          "p95_us": 28.29,
+          "p99_us": 32.5,
+          "p999_us": 74.62,
+          "max_us": 112.62,
+          "mean_us": 25.06
+        }
+      }
+    },
+    "04_multicore_shared_state": {
+      "claim": "Claim 4: 8-Core Shared Mutable State (32M events + 400K contended R/W, 0 unsafe)",
+      "checksum_match": true,
+      "checksum": "multicore_shared 700242300982 1906303 65547 173777633 0",
+      "lube_safe_sharedbuf": {
+        "build_wall_ms": 334.9,
+        "build_cpu_ms": 369.6,
+        "build_rss_mb": 61.1,
+        "binary_kb": 420.5,
+        "best_wall_ms": 15.85,
+        "median_wall_ms": 16.51,
+        "best_cpu_ms": 93.24,
+        "median_cpu_ms": 97.61,
+        "rss_mb": 8.22,
+        "cycles": 342468274,
+        "instructions": 1322339480,
+        "stdout": "multicore_shared 700242300982 1906303 65547 173777633 0"
+      },
+      "rust_arc_rwlock": {
+        "build_wall_ms": 184.9,
+        "build_cpu_ms": 314.1,
+        "build_rss_mb": 122.7,
+        "binary_kb": 534.9,
+        "best_wall_ms": 35.64,
+        "median_wall_ms": 36.66,
+        "best_cpu_ms": 180.46,
+        "median_cpu_ms": 184.38,
+        "rss_mb": 2.23,
+        "cycles": 666113398,
+        "instructions": 1427276221,
+        "stdout": "multicore_shared 700242300982 1906303 65547 173777633 0"
+      },
+      "rust_arc_atomic": {
+        "build_wall_ms": 184.9,
+        "build_cpu_ms": 314.1,
+        "build_rss_mb": 122.7,
+        "binary_kb": 534.9,
+        "best_wall_ms": 15.62,
+        "median_wall_ms": 15.81,
+        "best_cpu_ms": 91.02,
+        "median_cpu_ms": 91.37,
+        "rss_mb": 2.25,
+        "cycles": 341508775,
+        "instructions": 1277704042,
+        "stdout": "multicore_shared 700242300982 1906303 65547 173777633 0"
+      }
+    },
+    "05_multimodule_6pkg": {
+      "claim": "Claim 5: 6-Package Lube vs 6-Crate Cargo Workspace (24.5M cross-pkg calls)",
+      "checksum_match": true,
+      "checksum": "multimodule_6pkg 13829078142 5787266 26484 418129309",
+      "lube_6pkg": {
+        "build_wall_ms": 254.7,
+        "build_cpu_ms": 274.6,
+        "build_rss_mb": 62.3,
+        "binary_kb": 354.2,
+        "best_wall_ms": 59.18,
+        "median_wall_ms": 60.4,
+        "best_cpu_ms": 58.27,
+        "median_cpu_ms": 59.58,
+        "rss_mb": 2.89,
+        "cycles": 254651396,
+        "instructions": 1365531098,
+        "stdout": "multimodule_6pkg 13829078142 5787266 26484 418129309"
+      },
+      "rust_cargo_release": {
+        "build_wall_ms": 326.7,
+        "build_cpu_ms": 342.2,
+        "build_rss_mb": 97.5,
+        "binary_kb": 426.2,
+        "best_wall_ms": 127.02,
+        "median_wall_ms": 133.81,
+        "best_cpu_ms": 126.1,
+        "median_cpu_ms": 131.79,
+        "rss_mb": 1.73,
+        "cycles": 545973427,
+        "instructions": 2330470426,
+        "stdout": "multimodule_6pkg 13829078142 5787266 26484 418129309"
+      },
+      "rust_cargo_fat_lto": {
+        "build_wall_ms": 1424.0,
+        "build_cpu_ms": 1441.2,
+        "build_rss_mb": 194.2,
+        "binary_kb": 367.7,
+        "best_wall_ms": 127.4,
+        "median_wall_ms": 127.85,
+        "best_cpu_ms": 126.53,
+        "median_cpu_ms": 126.89,
+        "rss_mb": 1.62,
+        "cycles": 552945166,
+        "instructions": 1538281892,
+        "stdout": "multimodule_6pkg 13829078142 5787266 26484 418129309"
+      }
+    }
+  }
+}

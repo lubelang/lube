@@ -45,7 +45,7 @@
 
 #include "lube_plugin.h"  /* LubeValue, LubeFn: what plugins and host programs see of a value */
 
-#define LUBE_VERSION "0.1.1"
+#define LUBE_VERSION "0.1.2"
 
 /* Hard limits, checked before any size arithmetic so that no size can ever
  * overflow, and so one expression cannot claim all of the machine's memory.
@@ -292,21 +292,37 @@ typedef struct {
 } MapEntry;
 #define MAP_LIVE(e) ((e).key.type != VAL_LENT)
 
-struct ObjMap {             /* insertion-ordered hash map */
+struct ObjMap {             /* insertion-ordered hash map (64 bytes on 64-bit) */
     Obj obj;
-    MapEntry *entries;      /* entries in insertion order */
-    size_t used;            /* entries[0..used) are occupied (live or dead) */
-    size_t count;           /* live entries */
-    size_t entry_cap;
+    MapEntry *entries;      /* entries in insertion order (when shared_index != 0: Value[entry_cap] field values) */
     int32_t *index;         /* open addressing table: positions in entries */
-    size_t index_cap;       /* always a power of two */
+    ObjClass *klass;        /* for an instance of a class: its class (fields are the entries) */
+    uint32_t used;          /* entries[0..used) are occupied (live or dead) */
+    uint32_t count;         /* live entries */
+    uint32_t entry_cap;
+    uint32_t index_cap;     /* always a power of two */
     /* An Object ({...}) has String, Number or Bool keys. A Map takes keys of
      * any type, compared by contents; Map[K, V] also checks both types. */
     unsigned char dict;     /* 1 for a Map */
     unsigned char ktype, vtype;  /* TypeTags for Map[K, V]; TT_ANY otherwise */
     unsigned char internal; /* the interpreter's own (names, globals): LUBE_MAX_ITEMS is for the program's */
-    ObjClass *klass;        /* for an instance of a class: its class (fields are the entries) */
+    unsigned char shared_index; /* 1: Value[] block + shared proto_index; 2: Value[] inline at (Value *)(m + 1) */
 };
+
+#define MAP_CVALS(m) ((Value *)(void *)(m)->entries)
+#define MAP_PKEYS(m) (((ObjString **)(void *)(m)->index) - (m)->entry_cap)
+static inline int map_entry_live(const ObjMap *m, size_t i) {
+    return m->shared_index ? 1 : MAP_LIVE(m->entries[i]);
+}
+static inline Value map_entry_key(const ObjMap *m, size_t i) {
+    return m->shared_index ? OBJ_VAL(MAP_PKEYS(m)[i]) : m->entries[i].key;
+}
+static inline Value map_entry_val(const ObjMap *m, size_t i) {
+    return m->shared_index ? MAP_CVALS(m)[i] : m->entries[i].value;
+}
+static inline Value *map_entry_valp(ObjMap *m, size_t i) {
+    return m->shared_index ? &MAP_CVALS(m)[i] : &m->entries[i].value;
+}
 
 /* A declared type: what a var, a parameter or a class field may hold. A var
  * keeps the type it starts with; values of a subtype (a subclass, or any
@@ -332,11 +348,17 @@ struct ObjNative {
     NativeFn fn;
     int min_args, max_args; /* max_args < 0 means "any number" */
     int changes_first;      /* takes its first argument with & (push, pop, ...); 2: it is push itself */
-    unsigned char fast_op;  /* 1: ends_with, 2: starts_with (inline fast path in VM) */
+    unsigned char fast_op;  /* 1: ends_with, 2: starts_with, 3: get, 4: has (inline fast path in VM) */
     const void *plugin_fn;  /* a plugin's function (fn is plugin.c's, which calls it), or NULL */
     struct CompCell *cell;  /* a component's handler: the component it runs on (see ObjComponent), or NULL */
     const struct OnDesc *od;  /* ...and the handler */
 };
+#define LUBE_BUILTIN_FAST_OP(nm) \
+    (!strcmp((nm), "ends_with") ? 1 : !strcmp((nm), "starts_with") ? 2 \
+     : !strcmp((nm), "get") ? 3 : !strcmp((nm), "has") ? 4 \
+     : !strcmp((nm), "floor") ? 5 : !strcmp((nm), "ceil") ? 6 \
+     : !strcmp((nm), "abs") ? 7 : !strcmp((nm), "len") ? 8 \
+     : !strcmp((nm), "num") ? 9 : 0)
 
 struct ObjFunction {
     Obj obj;
@@ -406,6 +428,14 @@ struct ObjClass {
     ObjMap *methods;        /* this class's own methods: name -> function */
     Value constructor;      /* this class's constructor, or NIL_VAL */
     struct LubeType *foreign;  /* a plugin's type (its objects are ObjForeign), or NULL */
+    int32_t *proto_index;   /* cached pre-hashed index + control table for instances of this class */
+    void *old_protos;       /* retired proto_index buffers from hot reloads, freed at shutdown */
+    size_t proto_entry_cap, proto_index_cap;
+    int fast_ctor_argc;     /* argc + 1 when constructor is a plain field initializer (nfields <= 16); else -1 */
+    uint32_t fast_ctor_tmask;
+    signed char fast_ctor_src[16];
+    Value fast_ctor_val[16];
+    unsigned char fast_ctor_ftag[16];
 };
 
 /* The class of an instance or of a plugin's object, or NULL. */
@@ -565,6 +595,7 @@ void lube_pool_vm_close(void);
 void *lube_pool_current(void);
 Value lube_nv_empty(void *mp);
 Value lube_nv_list2(void *mp, Value a, Value b);
+ObjMap *lube_alloc_instance(void *mp, size_t entry_cap);
 void *lube_block_alloc(size_t size);
 void lube_block_free(void *p, size_t size);
 void *lube_block_realloc(void *p, size_t old, size_t size);
@@ -771,6 +802,11 @@ int lube_reclist_load(Interp *I, LubeRecCache *c, Value v, const char *const *fi
                       double *buf, size_t bufsize);
 void lube_rec_store(Interp *I, LubeRecCache *c, Value *slot, int nf, const double *vals, const double *orig);
 void lube_reclist_store(Interp *I, LubeRecCache *c, Value *list, int nf, const double *vals, const double *orig);
+int lube_rec_load_i64(Interp *I, LubeRecCache *c, Value v, const char *const *fields, int nf, const char *cls, int64_t *out);
+int lube_reclist_load_i64(Interp *I, LubeRecCache *c, Value v, const char *const *fields, int nf, const char *cls,
+                          int64_t **out, int64_t *n, int64_t *buf, size_t bufsize);
+void lube_rec_store_i64(Interp *I, LubeRecCache *c, Value *slot, int nf, const int64_t *vals);
+void lube_reclist_store_i64(Interp *I, LubeRecCache *c, Value *list, int nf, const int64_t *vals);
 Value *lube_native_global(Interp *I, const char *name, int written);
 
 /* io.c */
@@ -937,7 +973,8 @@ typedef uint32_t Instr;
     /* instruction each (see compile_assign); xs.push(v) appended without a call (see quick_push); and */          \
     /* OP_BINARY2, OP_CMP_JUMP, OP_INDEX2 and OP_FIELD_LOCAL with a global among what they read in place */        \
     X(OP_SET_GLOBAL) X(OP_ASSIGN_GLOBAL) X(OP_GPUSH_CHECK) X(OP_GPUSH_DO)                                            \
-    X(OP_BINARY2G) X(OP_CMP_JUMPG) X(OP_INDEX2G) X(OP_FIELD_GLOBAL)
+    X(OP_BINARY2G) X(OP_CMP_JUMPG) X(OP_INDEX2G) X(OP_FIELD_GLOBAL)                                                  \
+    X(OP_INTERP_LOCAL) X(OP_BUILTIN_1) X(OP_GET_DEFAULT)
 
 typedef enum {
 #define LUBE_OP_ENUM(op) op,
@@ -1162,9 +1199,11 @@ struct FuncDecl {
     unsigned char is_component;  /* fn Card() component { ... } */
     int comp_slot;               /* a component: the hidden slot that holds it while its body or a block of it runs */
     /* (interp.c, worked out at the function's first call: 0 before) what OP_CALL's plain call checks */
-    int fast_argc;          /* nparams + 1 when a call with every argument needs nothing checked, about them or about
-                               what it returns (plain, no type written, no machine code); else -1 */
-    int fast_margc;         /* the same, for a method called on an instance (plain_method) */
+    int fast_argc;          /* nparams + 1 when a call with every argument can start inline; else -1 */
+    int fast_margc;         /* the same, for a method called on an instance */
+    int fast_ref_argc;      /* nparams + 1 when a function with & parameters can start inline on local vars; else -1 */
+    uint32_t fast_tmask;    /* 4-bit inline type tag per parameter (0..7) */
+    unsigned char fast_ret; /* inline return type check tag (0: unchecked, 1..7: fast_type_ok) */
     int frame_need;         /* nslots + code.maxstack: the stack a call must find room for */
     Code code;              /* its bytecode (compile.c) */
 };
@@ -1274,16 +1313,19 @@ typedef struct Frame {              /* one active call (or script) */
     struct Loan *loans;             /* what the call lent with &, returned when it ends */
     const struct VarRef_ *lent;     /* x.method(...), started in execute()'s loop: the caller's local x, whose value
                                        is this frame's `this` and goes back when it ends (no Loan for it) */
+    const CallDesc *lent_cd;        /* f(&a, &b, ...), started in execute()'s loop: caller's CallDesc */
+    const PlaceDesc *lent_places;   /* ...and caller's Code.places table */
     int nloans;
     int dbg_line;                   /* the line the debugger last saw this frame on (DBG_NO_LINE: none yet) */
     unsigned char this_locked;      /* a method called on a value that cannot change */
     unsigned char construct;        /* a constructor: the call's result is `this` */
     unsigned char entry;            /* called from C: return there when done */
     unsigned char block;            /* an `on` block running on its function's frame (same base) */
-    unsigned char slow_ret;         /* its return has more to do than give the slots back (see OP_RETURN): 1, or
-                                       2 when that is only giving `lent` back */
+    unsigned char slow_ret;         /* its return has more to do than give the slots back (see OP_RETURN): 1,
+                                       2 when giving `lent` back, or 3 when giving `lent_cd` back */
     unsigned char unsafe_depth;     /* nesting inside `unsafe { ... }` blocks in this frame */
-    unsigned char unused[2];
+    unsigned char fast_ret;         /* inline return type check tag (0: unchecked) */
+    unsigned char unused_pad;
     int base;                       /* first stack slot of this frame */
     int opbase;                     /* where its operand stack starts */
     int argc;                       /* arguments given (the rest take their defaults) */
@@ -1368,6 +1410,8 @@ struct Interp {
     ObjMap *main_aliases;           /* names the main namespace imported (kept from one REPL line to the next) */
     struct ProgFile *program;       /* the top-level sources run, in order (for spawn) */
     int nprogram, cap_program;
+    struct Program *snap_prog;      /* cached read-only program snapshot shared across consecutive spawn()s */
+    unsigned snap_epoch;
     int hot;                        /* lube --hot: reload changed files while running */
     int hot_busy;                   /* a reload is applying a file */
     unsigned hot_ticks;             /* blocks run since the last look at the files */
@@ -1496,17 +1540,29 @@ static inline Value *map_find_sstr(ObjMap *m, Value key) {
     size_t mask = m->index_cap - 1, pos = h & mask, step = 0;
     const uint8_t *ctrl = MAP_CTRL(m);
 #if LUBE_SWAR_SCAN
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(&m->index[pos], 0, 0);
+#endif
     uint64_t tagw = LUBE_W_ONES * tag;
     for (;;) {
         uint64_t w = lube_load64((const char *)(ctrl + pos));
         uint64_t match = lube_zero_bytes(w ^ tagw);
         while (match) {
             size_t slot = (pos + LUBE_FIRST_BYTE(match)) & mask;
-            MapEntry *me = &m->entries[m->index[slot]];
-            if (LUBE_LIKELY(me->key.type == VAL_STR)) {
-                if (LUBE_LIKELY(sstr_same(me->key, key))) return &me->value;
-            } else if (IS_TEXT(me->key) && text_equal(me->key, key)) {
-                return &me->value;
+            size_t idx = (size_t)m->index[slot];
+            if (LUBE_UNLIKELY(m->shared_index != 0)) {
+                ObjString *ms = MAP_PKEYS(m)[idx];
+                if (ms->length == SSTR_LEN(key) && memcmp(ms->chars, SSTR_CHARS(&key), SSTR_LEN(key)) == 0)
+                    return &MAP_CVALS(m)[idx];
+            } else {
+                MapEntry *me = &m->entries[idx];
+                if (LUBE_LIKELY(me->key.type == VAL_STR)) {
+                    if (LUBE_LIKELY(sstr_same(me->key, key))) return &me->value;
+                } else if (IS_OBJ(me->key) && (OBJ_TYPE(me->key) == OBJ_STRING || OBJ_TYPE(me->key) == OBJ_STROBJ)) {
+                    ObjString *ms = OBJ_TYPE(me->key) == OBJ_STRING ? AS_STRING(me->key) : AS_STROBJ(me->key)->text;
+                    if (ms->length == SSTR_LEN(key) && memcmp(ms->chars, SSTR_CHARS(&key), SSTR_LEN(key)) == 0)
+                        return &me->value;
+                }
             }
             match &= match - 1;
         }
@@ -1520,10 +1576,10 @@ static inline Value *map_find_sstr(ObjMap *m, Value key) {
             uint8_t c = ctrl[pos + k];
             if (c == tag) {
                 size_t slot = (pos + k) & mask;
-                MapEntry *me = &m->entries[m->index[slot]];
-                if (me->key.type == VAL_STR ? sstr_same(me->key, key)
-                                            : (IS_TEXT(me->key) && text_equal(me->key, key)))
-                    return &me->value;
+                size_t idx = (size_t)m->index[slot];
+                Value ek = map_entry_key(m, idx);
+                if (ek.type == VAL_STR ? sstr_same(ek, key) : (IS_TEXT(ek) && text_equal(ek, key)))
+                    return map_entry_valp(m, idx);
             } else if (c == MAP_CTRL_EMPTY) {
                 return NULL;
             }
@@ -1545,10 +1601,13 @@ Value *map_slot_sstr_slow(ObjMap *m, Value key, uint32_t h);
 static inline Value *map_slot_sstr(ObjMap *m, Value key) {
     uint32_t h = sstr_hash(key);
 #if LUBE_SWAR_SCAN
-    if (LUBE_LIKELY(m->index_cap != 0)) {
+    if (LUBE_LIKELY(m->index_cap != 0 && !m->shared_index)) {
         uint8_t tag = MAP_TAG(h);
         size_t mask = m->index_cap - 1, pos = h & mask, step = 0;
         const uint8_t *ctrl = MAP_CTRL(m);
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(&m->index[pos], 0, 0);
+#endif
         long first_free = -1;
         uint64_t tagw = LUBE_W_ONES * tag;
         for (;;) {
@@ -1594,7 +1653,8 @@ int map_get(ObjMap *m, Value key, Value *out);
 void map_set(ObjMap *m, Value key, Value value);
 Value *map_slot(ObjMap *m, Value key);
 void map_reserve(ObjMap *m, size_t n);
-void map_fill(ObjMap *m, ObjString **keys, const Value *values, size_t n);
+ObjMap *map_alloc_class(void *mp, ObjClass *cls);
+ObjMap *map_new_instance(void *mp, ObjClass *cls, const Value *argv);
 void lube_builtin_put(Interp *I, LubeStaticKey *sk, const char *name, Value v);
 void lube_builtins_finish(Interp *I);
 int map_delete(ObjMap *m, Value key, Value *removed);

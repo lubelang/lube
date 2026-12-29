@@ -1,0 +1,7 @@
+[package]
+name = "pkg_dsp"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pkg_math = { path = "../pkg_math" }

@@ -1,0 +1,149 @@
+// Heavy Large-App Benchmark 03: In-Memory OLTP Key-Value & Ledger Engine (Dynamic Heap Hash-Maps & Tail Latency)
+// Refutes Claim 1 (Hidden Clones on Large Maps), Claim 2 (Database Indexes), and Claim 3 (p99 Tail Latency).
+// 100% dynamic string-keyed hash maps (NO numeric-array native loop lowering):
+// - 250,000 live user records ("u:0".."u:249999") + 8,192 merchant shards ("m:0".."m:8191") + 16,384 churn slots
+// - 800,000 mixed OLTP operations across 4,000 request windows (200 ops/window) traversing a 4-layer borrow/& call graph
+import sys
+
+// Layer 4 (Read-only borrow of 250K-entry dynamic map: zero copy)
+fn db_get_balance(accounts_db, key: str): Number {
+  return get(accounts_db, key, 0)
+}
+
+// Layer 3 (Nested read-only borrow across 3 keys: zero copy)
+fn db_multi_point_read(accounts_db, id0: Number, id1: Number, id2: Number): Number {
+  imut b0 = db_get_balance(accounts_db, "u:{id0}")
+  imut b1 = db_get_balance(accounts_db, "u:{id1}")
+  imut b2 = db_get_balance(accounts_db, "u:{id2}")
+  return b0 + b1 + b2
+}
+
+// Layer 3 (In-place `&` mutation across TWO dynamic hash maps: rc == 1, zero CoW deep clone)
+fn db_settle_transfer(&accounts_db, &merch_db, src_id: Number, dst_id: Number, merch_id: Number, amt: Number): Number {
+  imut sk = "u:{src_id}"
+  imut sb = get(accounts_db, sk, 0)
+  if sb < amt { return 0 }
+  imut dk = "u:{dst_id}"
+  imut mk = "m:{merch_id}"
+  accounts_db[sk] = sb - amt
+  accounts_db[dk] = get(accounts_db, dk, 0) + amt - 1
+  merch_db[mk] = get(merch_db, mk, 0) + 1
+  return amt
+}
+
+// Layer 3 (Dynamic key insert & delete churn in-place via `&`)
+fn db_churn_session(&accounts_db, slot_id: Number, val: Number, do_del: Bool): Number {
+  imut tk = "t:{slot_id}"
+  if do_del {
+    imut prev = get(accounts_db, tk, 0)
+    accounts_db.delete(tk)
+    return prev
+  }
+  accounts_db[tk] = val
+  return val
+}
+
+// Periodic read-only merchant index audit (borrows 8,192-key map without cloning)
+fn audit_merch_index(merch_db, window_idx: Number): Number {
+  mut acc = 0
+  imut base = (window_idx * 37) % 8192
+  for k in 0..128 {
+    imut mid = (base + k * 19) % 8192
+    acc += get(merch_db, "m:{mid}", 0)
+  }
+  return acc
+}
+
+// Layer 1 (Request window handler: executes `ops_count` mixed OLTP operations)
+fn execute_tx_window(&accounts_db, &merch_db, &stats, seed_in: Number, ops_count: Number): Number {
+  mut rng = seed_in
+  mut rsum = stats[0]
+  mut wsum = stats[1]
+  mut csum = stats[2]
+
+  for _ in 0..ops_count {
+    rng = (rng * 1664525 + 1013904223) % 2147483648
+    imut kind = floor(rng / 64) % 100
+    imut id0 = floor(rng / 128) % 250000
+
+    if kind < 55 {
+      // 55%: single-key point lookup
+      rsum = (rsum + db_get_balance(accounts_db, "u:{id0}")) % 1000000007
+    } else if kind < 85 {
+      // 30%: atomic two-account + merchant shard transfer
+      rng = (rng * 1664525 + 1013904223) % 2147483648
+      imut id1 = floor(rng / 128) % 250000
+      imut mid = floor(rng / 4096) % 8192
+      imut amt = (rng % 50) + 5
+      if id0 != id1 {
+        wsum = (wsum + db_settle_transfer(&accounts_db, &merch_db, id0, id1, mid, amt)) % 1000000007
+      }
+    } else if kind < 95 {
+      // 10%: 3-key multi-point read
+      imut id1 = (id0 + 997) % 250000
+      imut id2 = (id0 + 104729) % 250000
+      rsum = (rsum + db_multi_point_read(accounts_db, id0, id1, id2)) % 1000000007
+    } else {
+      // 5%: dynamic session key insert / delete churn
+      imut slot = floor(rng / 256) % 16384
+      imut do_del = (rng % 2) == 1
+      csum = (csum + db_churn_session(&accounts_db, slot, (id0 % 500) + 1, do_del)) % 1000000007
+    }
+  }
+
+  stats[0] = rsum
+  stats[1] = wsum
+  stats[2] = csum
+  return rng
+}
+
+imut measure_lat = len(args) > 0 and args[0] == "--latency"
+
+mut accounts_db = {}
+for i in 0..250000 {
+  accounts_db["u:{i}"] = 10000 + (i * 97) % 50000
+}
+mut merch_db = {}
+for m_id in 0..8192 {
+  merch_db["m:{m_id}"] = 0
+}
+
+mut stats = [0, 0, 0, 0]
+mut seed = 884211
+imut total_windows = 4000
+imut ops_per_window = 200
+mut latencies = Number[]
+
+for w in 0..total_windows {
+  mut t0 = uint64(0)
+  if measure_lat { t0 = sys.clock_ns() }
+  seed = execute_tx_window(&accounts_db, &merch_db, &stats, seed, ops_per_window)
+  if (w + 1) % 400 == 0 {
+    stats[3] = (stats[3] + audit_merch_index(merch_db, w)) % 1000000007
+  }
+  if measure_lat {
+    imut dt = num(sys.clock_ns() - t0)
+    if w >= 50 { latencies.push(dt) }
+  }
+}
+
+mut mhash = 0
+for m_id in 0..8192 {
+  imut v = get(merch_db, "m:{m_id}", 0)
+  mhash = (mhash * 131 + v) % 1000000007
+}
+
+print("oltp_db", len(accounts_db), stats[0], stats[1], stats[2], stats[3], mhash)
+
+if measure_lat {
+  imut sorted = sort(latencies)
+  imut n = len(sorted)
+  imut p50 = sorted[floor(n * 0.50)]
+  imut p95 = sorted[floor(n * 0.95)]
+  imut p99 = sorted[floor(n * 0.99)]
+  imut p999 = sorted[floor(n * 0.999)]
+  imut mx = sorted[n - 1]
+  mut sum_ns = 0
+  for x in sorted { sum_ns += x }
+  print("LATENCY_NS", p50, p95, p99, p999, mx, floor(sum_ns / n))
+}

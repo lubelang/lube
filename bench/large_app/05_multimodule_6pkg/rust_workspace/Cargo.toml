@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pkg_math",
+    "crates/pkg_grid",
+    "crates/pkg_phys",
+    "crates/pkg_dsp",
+    "crates/pkg_risk",
+    "crates/app_main",
+]
+
+[profile.release]
+opt-level = 3
+
+[profile.release-lto]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

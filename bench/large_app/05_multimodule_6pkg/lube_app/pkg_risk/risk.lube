@@ -1,0 +1,20 @@
+package pkg_risk
+import pkg_math.clamp_band
+import pkg_grid.neighbor_spread
+
+fn evaluate_risk(&nodes, &telem, threshold: Number) {
+  imut n = len(nodes)
+  mut i = 0
+  while i < n {
+    imut spread = neighbor_spread(nodes, i, n)
+    imut r = clamp_band(floor(spread * 3 / 4) + floor(nodes[i].energy / 2), 0, 65536)
+    nodes[i].risk = r
+    if r > threshold {
+      telem.alerts += 1
+    }
+    if r > telem.max_risk {
+      telem.max_risk = r
+    }
+    i += 1
+  }
+}

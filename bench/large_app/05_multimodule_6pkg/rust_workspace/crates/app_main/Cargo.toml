@@ -1,0 +1,11 @@
+[package]
+name = "app_main"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pkg_math = { path = "../pkg_math" }
+pkg_grid = { path = "../pkg_grid" }
+pkg_phys = { path = "../pkg_phys" }
+pkg_dsp = { path = "../pkg_dsp" }
+pkg_risk = { path = "../pkg_risk" }

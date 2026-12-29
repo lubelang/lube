@@ -1,0 +1,102 @@
+// Heavy Large-App Benchmark 04: 8-Core Concurrent Shared-State Telemetry & Histogram Engine (Zero `unsafe`)
+// Refutes Claim 4 ("sharing large mutable state across threads either requires copying across channels
+// or dropping into unsafe... vs Rust's Arc<RwLock<T>> and scoped threads").
+// - 0 lines of `unsafe`: uses Lube's built-in shareable `sync.SharedBuf`, `sync.AtomicInt`, `sync.Barrier` & `spawn`
+// - Phase 1: 8 threads x 50,000 fine-grained concurrent shared-table operations (400,000 live 80% read / 20% write ops)
+// - Phase 2: 8 threads x 4,000,000 heavy telemetry events (32,000,000 events) merged atomically into shared 4,096-bucket state
+import sync
+
+class Bucket {
+  mut sum = 0
+  mut peak = 0
+  constructor() {
+    this.sum = 0
+    this.peak = 0
+  }
+}
+
+// Heavy native per-worker shard engine: processes 4,000,000 telemetry events per thread
+fn compute_telemetry_shard(&buckets, wid: Number, events: Number): Number {
+  mut rng = (wid + 1) * 73856093 % 2147483648
+  mut anom = 0
+  mut i = 0
+  while i < events {
+    rng = (rng * 1664525 + 1013904223) % 2147483648
+    imut b = floor(rng / 512) % 4096
+    imut raw = (floor(rng / 64) % 1024) + 1
+    // Non-linear signal transform & threshold filter
+    imut score = floor((raw * raw + (wid * 17) + (b % 64)) / 16)
+    buckets[b].sum += score
+    if score > buckets[b].peak {
+      buckets[b].peak = score
+    }
+    if score > 58000 {
+      anom += 1
+    }
+    i += 1
+  }
+  return anom
+}
+
+fn telemetry_worker(wid: Number, sbuf, total_anom, global_peak, guard_sink, bar) {
+  // Phase 1: 50,000 live fine-grained concurrent reads (80%) & atomic mutations (20%) on shared 32 KB table
+  mut rng = (wid + 11) * 19349663 % 2147483648
+  mut local_guard = 0
+  for step in 0..50000 {
+    rng = (rng * 1664525 + 1013904223) % 2147483648
+    imut slot = floor(rng / 256) % 4096
+    imut off = slot * 8
+    if (step % 5) == 0 {
+      imut delta = (rng % 31) + 1
+      sbuf.atomic_add_i64(off, delta)
+    } else {
+      imut cur = num(sbuf.atomic_load_i64(off))
+      if cur < -1 { local_guard += 1 }
+    }
+  }
+  if local_guard != 0 { guard_sink.add(local_guard) }
+  bar.wait()
+
+  // Phase 2: 4,000,000 heavy compute events per worker + lock-free shared-memory merge
+  mut buckets = []
+  for _ in 0..4096 { buckets.push(Bucket()) }
+  imut anom = compute_telemetry_shard(&buckets, wid, 4000000)
+  total_anom.add(anom)
+
+  mut worker_peak = 0
+  for b in 0..4096 {
+    imut s = buckets[b].sum
+    if s != 0 {
+      sbuf.atomic_add_i64(b * 8, s)
+    }
+    if buckets[b].peak > worker_peak {
+      worker_peak = buckets[b].peak
+    }
+  }
+  global_peak.max(worker_peak)
+}
+
+imut n_workers = 8
+imut sbuf = sync.SharedBuf(4096 * 8)
+imut total_anom = sync.AtomicInt(0)
+imut global_peak = sync.AtomicInt(0)
+imut guard_sink = sync.AtomicInt(0)
+imut bar = sync.Barrier(n_workers)
+
+mut workers = []
+for wid in 0..n_workers {
+  workers.push(spawn(telemetry_worker, wid, sbuf, total_anom, global_peak, guard_sink, bar))
+}
+for w in workers {
+  w.join()
+}
+
+mut total_sum = 0
+mut table_hash = 0
+for b in 0..4096 {
+  imut v = num(sbuf.atomic_load_i64(b * 8))
+  total_sum += v
+  table_hash = (table_hash * 131 + (v % 1000000007)) % 1000000007
+}
+
+print("multicore_shared", total_sum, num(total_anom.load()), num(global_peak.load()), table_hash, num(guard_sink.load()))
