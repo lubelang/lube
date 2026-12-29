@@ -918,28 +918,6 @@ VM_OP(OP_CHECK_CALLABLE) {
     NEXT(1);
 }
 
-static inline int fast_type_ok(unsigned tag, Value v) {
-    switch (tag) {
-    case 0: return 1;
-    case 1: return IS_NUM(v);
-    case 2: return IS_BOOL(v);
-    case 3: return IS_STRING(v);
-    case 4: return IS_OBJ(v) && !IS_STRING(v);
-    case 5: return IS_LIST(v);
-    case 6: return IS_MAP(v) && AS_MAP(v)->dict;
-    default: return IS_NIL(v);
-    }
-}
-
-static inline TypeDesc fast_desc_of(Value v) {
-    if (IS_NUM(v)) return (TypeDesc){TD_NUM, 0, 0, 0, NULL};
-    if (IS_SSTR(v)) return (TypeDesc){TD_STR, 0, 0, 0, NULL};
-    if (IS_BOOL(v)) return (TypeDesc){TD_BOOL, 0, 0, 0, NULL};
-    if (IS_MAP(v) && !AS_MAP(v)->klass && !AS_MAP(v)->dict) return (TypeDesc){TD_OBJECT, 0, 0, 0, NULL};
-    if (IS_LIST(v)) return (TypeDesc){TD_LIST, (unsigned char)AS_LIST(v)->elem, 0, 0, NULL};
-    return desc_of(v);
-}
-
 /* f(args). FN: a top-level fn (argc | name constant + 1 << 8). */
 VM_PART(call_other) {  /* a class, a function with more to check, a built-in that changes its argument: the long way */
     SYNC();
