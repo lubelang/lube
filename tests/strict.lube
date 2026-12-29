@@ -49,6 +49,7 @@ print(doubled)
 // a body that is a call returning a value still needs a return type
 fn sum_of(xs: List) => sum(xs)
 try { sum_of([1, 2]) } catch e { print(e) }
+try { sum_of([1, 2]) } catch _ {}
 
 // a bare return is fine where nothing is returned
 fn maybe_print(flag: Bool) {
