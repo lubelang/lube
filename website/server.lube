@@ -214,6 +214,15 @@ imut SHOWCASE_ITEMS = [
     desc: "Clean-room Visual Studio Code workbench in Lube + pure C99 — real forkpty terminals, Retina canvas minimap, 100% vector SVG icons, sub-50ms lube --hot reload, and unmodified VS Code extensions (Antigravity, Copilot Chat, Claude Code)."
   },
   {
+    title: "Lube Container (lcontainer) — 2.9 MB Native Windows 11 VM & Container Host",
+    tag: "Apple Virtualization.framework + C99 GPT/VHDX/ISO9660 · 568 KB Binary · 0.07 ms CoW",
+    img: "/assets/showcase/lube-container.png",
+    cmd: "curl -fsSL https://lubecode.org/install-lcontainer.sh | sh",
+    href: "https://lubecode.org/lube-container",
+    cta: "Explore Lube Container ->",
+    desc: "Hosts real Windows 11 ARM64 containers in pure C99 + Objective-C + Lube — Apple Virtualization.framework NVMe + VirtioGPU + VirtioFS Z:\\ shares, 0.07 ms APFS clonefile() snapshots, Containerfile & autounattend.xml compiler, TCP port forwarding, and Guest PowerShell Agent (:4779)."
+  },
+  {
     title: "Photorealistic 3D Human Face Shader",
     tag: "gfx3d · Phong + SSS + PCF Shadows",
     img: "/assets/showcase/face3d.png",
@@ -712,6 +721,21 @@ fn HomePage() {
                   div({class: "hero-actions"},
                     a({class: "btn btn-secondary", href: "https://github.com/lubelang/lube-git/releases/tag/v0.1.0"}, "Download macOS .dmg v0.1.0"),
                     a({class: "text-link", href: "https://github.com/lubelang/lube-git"}, "GitHub ->")
+                  )
+                )
+              ),
+              article({class: "shot-card"},
+                div({class: "shot-img-wrap"},
+                  img({src: "/assets/showcase/lube-container.png", alt: "Lube Container (lcontainer) native Windows 11 VM & container host"})
+                ),
+                div({class: "shot-body"},
+                  span({class: "tag"}, "2.9 MB .app · 568 KB Binary · Apple Virtualization.framework · 0.07 ms CoW"),
+                  h3("Lube Container (lcontainer) — Native Windows 11 VMs & Containers"),
+                  p("Hosts real Windows 11 ARM64 VMs in Lube + pure C99/ObjC — Apple Silicon Virtualization.framework (NVMe, VirtioGPU, VirtioFS Z:\\ shares, VMnet DHCP), pure C99 VHDX 1.0 / ISO-9660+Joliet / GPT+FAT32 ESP engine, 0.07 ms APFS clonefile() snapshots, declarative Containerfile builds, and PowerShell Guest Agent (:4779)."),
+                  div({class: "hero-actions"},
+                    a({class: "btn btn-secondary", href: "https://lubecode.org/lube-container"}, "Explore Lube Container ->"),
+                    a({class: "text-link", href: "https://github.com/lubelang/lube-container/releases/tag/v0.1.0"}, "Download .dmg v0.1.0 ->"),
+                    a({class: "text-link", href: "https://github.com/lubelang/lube-container"}, "GitHub ->")
                   )
                 )
               )
@@ -1637,7 +1661,9 @@ if smoke_test {
   assert(contains(home_html, "Scripting ergonomics. Systems speed."), "home hero missing")
   assert(contains(home_html, "Lube Text (ltext)"), "lube-text missing on home")
   assert(contains(home_html, "Lube Git (lgit)"), "lube-git missing on home")
+  assert(contains(home_html, "Lube Container (lcontainer)"), "lube-container missing on home")
   assert(contains(show_html, "Utah Teaset"), "showcase missing")
+  assert(contains(show_html, "Lube Container (lcontainer)"), "lube-container missing on showcase")
   assert(contains(show_html, "ltext_timelapse.mp4"), "ltext timelapse missing on showcase")
   assert(contains(ltext_html, "100% Notepad++ power. Native C99 speed."), "lube-text page hero missing")
   assert(contains(show_html, "Lube Git (lgit)"), "lube-git missing on showcase")
