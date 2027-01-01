@@ -3,7 +3,7 @@
 # Usage: curl -fsSL https://lubelang.org/install-ltext.sh | sh
 set -eu
 
-VERSION="${LTEXT_VERSION:-v0.1.0}"
+VERSION="${LTEXT_VERSION:-v0.1.2}"
 VER_NUM="${VERSION#v}"
 LUBE_INSTALLER="https://lubelang.org/install.sh"
 REPO="${LTEXT_REPO:-https://github.com/lubelang/lube-text}"
