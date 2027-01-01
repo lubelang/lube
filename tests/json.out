@@ -1,0 +1,118 @@
+{a: [1, -2.5, 1000, true, false, null], b: {}, c: [], d: "text"} List Number Bool Null Object
+{"a":[1,-2.5,1000,true,false,null],"b":{},"c":[],"d":"text"}
+{
+  "a": [
+    1,
+    -2.5,
+    1000,
+    true,
+    false,
+    null
+  ],
+  "b": {},
+  "c": [],
+  "d": "text"
+}
+true 5 "x" true null [[],[{}]]
+[1, "two"] [3]
+null Null true true false false true false
+[null,{"x":null}] 1
+[1, -2.5, 1000, true, false, null] true
+true
+18 "\"\\/\b\f\n\r\tAé日🎉 plain"
+"�" "�x" "�A"
+error: json.parse(): line 1, column 8: \u needs four hexadecimal digits
+"\"\\\b\f\n\r\t\u0000\u0001\u001f/<é日🎉>" 3
+true true
+"�" "a�" "�(" "��" "���" "���" "����" "����" "����" "��" 
+[0,0,10,1.5,-0.25,100,0.01,1.2345678901234567e+19,0.12345678901234568,1.7976931348623157e+308,4.94065645841247e-324,0]
+[1.2345678901234568e+17,9007199254740992,2251799813685249.5,0.1,1e+22,1e+23,1000000000000000,1e+16,-1e+21,123456.789125]
+[0.3333333333333333,0.6666666666666666,0.30000000000000004,1e-07,1.25e-07,1.2345678901234568e+17,1e+300,1.5e-300,12345678901234568,0.00012345678901234567,2251799813685249.5,1e+16,2.5e-05]
+[-5,-9007199254740993,18446744073709551615,-9223372036854775808,7,1000000000000000,-999999999999999]
+true {a: 2, "": 3}
+50 {id: 49, "a name of some length": "n49"} 1225
+{"x":1,"y":[2]} {"one":1,"2":"two","true":[3]} {"a":"s"} [1,2]
+{a: 1, b: [1, 2], url: "http://x/*y*/"} [] {}
+error: json.parse(): line 1, column 4: a / that starts no comment
+error: json.parse(): line 1, column 5: a comment that doesn't end
+error: json.parse(): line 1, column 2: a value was expected
+error: json.parse(): line 1, column 1: a / that starts no comment
+error: json.parse(): line 1, column 1: a comment that doesn't end
+error: json.parse(): line 1, column 1: a comment that doesn't end
+error: json.parse(): line 1, column 4: a / that starts no comment
+error: json.parse(): line 1, column 4: a / that starts no comment
+error: json.parse(): line 1, column 2: a / that starts no comment
+error: json.parse(): line 1, column 5: a / that starts no comment
+error: json.parse(): line 1, column 6: a / that starts no comment
+error: json.parse(): line 1, column 7: a / that starts no comment
+error: json.parse(): line 1, column 5: more text after the value
+error: json.parse(): line 1, column 1: a value was expected (the text ends here)
+error: json.parse(): line 1, column 3: a value was expected (the text ends here)
+error: json.parse(): line 1, column 2: a value was expected (the text ends here)
+error: json.parse(): line 1, column 3: ',' or ']' was expected (the text ends here)
+error: json.parse(): line 1, column 4: a value was expected (the text ends here)
+error: json.parse(): line 1, column 4: a value was expected
+error: json.parse(): line 1, column 4: ',' or ']' was expected
+error: json.parse(): line 1, column 2: a key in "quotes" or '}' was expected (the text ends here)
+error: json.parse(): line 1, column 2: a key in "quotes" or '}' was expected
+error: json.parse(): line 1, column 5: ':' was expected (the text ends here)
+error: json.parse(): line 1, column 6: ':' was expected
+error: json.parse(): line 1, column 6: a value was expected (the text ends here)
+error: json.parse(): line 1, column 7: ',' or '}' was expected (the text ends here)
+error: json.parse(): line 1, column 8: a key in "quotes" was expected
+error: json.parse(): line 1, column 8: ',' or '}' was expected
+error: json.parse(): line 1, column 2: a text that doesn't end
+error: json.parse(): line 1, column 16: a value was expected
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 5: more text after the value
+error: json.parse(): line 1, column 1: a - with no number after it
+error: json.parse(): line 1, column 1: a - with no number after it
+error: json.parse(): line 1, column 1: a number that starts with 0
+error: json.parse(): line 1, column 1: a number that starts with 0
+error: json.parse(): line 1, column 1: a number with no digit after its point
+error: json.parse(): line 1, column 1: a number with no digit after its point
+error: json.parse(): line 1, column 1: a number with no digit in its exponent
+error: json.parse(): line 1, column 1: a number with no digit in its exponent
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 2: more text after the value
+error: json.parse(): line 1, column 1: a number too big for a Number
+error: json.parse(): line 1, column 1: a number too big for a Number
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 1: a value was expected
+error: json.parse(): line 1, column 1: a text that doesn't end
+error: json.parse(): line 1, column 5: an escape JSON doesn't have (it has \" \\ \/ \b \f \n \r \t \u)
+error: json.parse(): line 1, column 6: a text that doesn't end
+error: json.parse(): line 1, column 2: an escape JSON doesn't have (it has \" \\ \/ \b \f \n \r \t \u)
+error: json.parse(): line 1, column 2: \u needs four hexadecimal digits
+error: json.parse(): line 1, column 2: \u needs four hexadecimal digits
+error: json.parse(): line 1, column 3: a control character in a text (a new line is \n)
+error: json.parse(): line 1, column 5: a control character in a text (a new line is \n)
+error: json.parse(): line 3, column 8: ',' or ']' was expected
+true
+error: json.parse(): line 1, column 501: Lists and objects more than 500 deep
+error: json.parse(): line 1, column 2501: Lists and objects more than 500 deep
+error: json.stringify(): a Function can't be written as JSON
+error: json.stringify(): a Function can't be written as JSON, at users[1].tell
+error: json.stringify(): INF is no number in JSON, at [1][1]
+error: json.stringify(): INF is no number in JSON, at a.b
+error: json.stringify(): NaN is no number in JSON
+error: json.stringify(): a Bytes can't be written as JSON, at [0]
+error: json.stringify(): a Range can't be written as JSON, at r
+error: json.stringify(): a List can't be a key in JSON, at m
+error: json.stringify(): a Function can't be written as JSON, at [5][0]
+error: json.stringify(): INF is no number in JSON
+error: json.stringify(): Lists and objects more than 500 deep
+error: json.stringify(): Lists and objects more than 500 deep
+error: json.parse() takes text or Bytes, not a Number
+error: json.parse()'s options are an object, as {comments: true}, not a Number
+error: json.parse() has no option 'coments' (it has comments)
+error: json.parse() has no option '?' (it has comments)
+error: json.stringify()'s indent is a whole number of spaces, 0 to 16
+error: json.stringify()'s indent is a whole number of spaces, 0 to 16
+error: json.stringify()'s indent is a whole number of spaces, 0 to 16
+error: json.stringify()'s indent is a whole number of spaces, 0 to 16

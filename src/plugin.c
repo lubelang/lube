@@ -566,14 +566,31 @@ static int api_object_next(LubeValue o, size_t *at, LubeValue *key, LubeValue *v
     ObjMap *m = AS_MAP(v);
     for (size_t i = *at; i < m->used; i++) {
         if (!map_entry_live(m, i)) continue;
-        Value *val = map_entry_valp(m, i);
-        if (IS_SSTR(*val)) *val = str_heap(*val);  /* (as api_list_get does) */
         *key = L(map_entry_key(m, i));
-        *value = L(*val);
+        *value = L(map_entry_val(m, i));
         *at = i + 1;
         return 1;
     }
     return 0;
+}
+
+static const LubeValue *api_list_items(LubeValue x, size_t *n) {
+    Value v = V(x);
+    *n = IS_LIST(v) ? AS_LIST(v)->count : 0;
+    return *n ? (const LubeValue *)(const void *)AS_LIST(v)->items : NULL;
+}
+
+static const char *api_str_at(const LubeValue *x, size_t *len) {
+    const Value *v = (const Value *)(const void *)x;
+    if (!IS_SSTR(*v)) return api_str(*x, len);
+    if (len) *len = SSTR_LEN(*v);
+    return SSTR_CHARS(v);
+}
+
+static void api_object_put(LubeValue o, LubeValue key, LubeValue x) {
+    Value v = V(o), k = V(key);
+    if (IS_MAP(v) && !AS_MAP(v)->klass && (IS_SSTR(k) || IS_HSTR(k))) map_set(AS_MAP(v), retain(k), V(x));
+    else release(V(x));
 }
 
 static LubeValue api_object_keys(LubeVM *vm, LubeValue o) {
@@ -687,7 +704,7 @@ static const LubeAPI API = {
     api_take_error,
     api_in_unsafe, api_int64, api_uint64, api_int_kind, api_sized_int, api_shareable,
     api_changer, api_bytes_room, api_bytes_added,
-    api_object_next,
+    api_object_next, api_list_items, api_str_at, api_object_put,
 };
 
 const LubeAPI *lube_plugin_api(void) { return &API; }

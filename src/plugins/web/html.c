@@ -165,7 +165,7 @@ static LubeValue make_node(LubeVM *vm, const char *tag, int ntag, int is_void, c
     Attr *attrs = (Attr *)block;
     for (size_t i = 0, at = 0; i < nattrs; i++) {  /* (all of them are in order before the Node is made) */
         lube->object_next(argv[0], &at, &key, &v);
-        const char *name = lube->str(key, NULL), *why = name ? attr_make(&attrs[i], name, v) : NULL;
+        const char *name = lube->str_at(&key, NULL), *why = name ? attr_make(&attrs[i], name, v) : NULL;
         if (name && !why) continue;
         LubeValue e = name ? lube->error(vm, "%s(): the attribute '%s' %s", fn, name, why)
                            : lube->error(vm, "%s(): attribute names must be text", fn);
@@ -346,7 +346,7 @@ static void render_attrs(Render *r, const Node *n) {
             buf_number(&r->out, lube->number(v));
         } else {
             size_t len;
-            const char *s = lube->str(v, &len);
+            const char *s = lube->str_at(&a->value, &len);
             if (a->what == A_URL && !url_ok(s, len)) s = "about:invalid#refused", len = strlen(s);
             buf_escape(&r->out, s, len);
         }

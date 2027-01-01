@@ -193,7 +193,7 @@ HTTP/1.1 200 OK 300000 true true
 HTTP/1.1 200 OK | a route after it
 -- html
 <div class="a&quot;b&lt;" id="5" hidden>x &lt; y &amp; &quot;z&quot; &#39;w&#39;3<p>one</p><span>two</span></div>
-<b>as it is</b> text 12 Node(<div>) Node(raw)
+<b>as it is</b> text 12 Node(<div>) Node(raw) <p>1.5 -0.001 1e+21 -7</p>
 <ul><li>a</li><li>b</li></ul> <br> <input type="checkbox" checked>
 <svg viewBox="0 0 1 1"><circle r="1"></circle></svg> <my-tag>x</my-tag>
 "https://example.com/a?b=1&c=2" <a href="https://example.com/a?b=1&amp;c=2">x</a>

@@ -3468,6 +3468,8 @@ k0=v0;k1=v1;k2=v2;k3=v3;k4=v4;k5=v5;k6=v6;k7=v7;k8=v8;k9=v9;k10=v10;k11=v11;a ke
 v3 v11 true 13 k0 str  
 name=bo;role=an engineer of note;n=?;tag=x; true true true true
 a=x;c=y; {a: "x", c: "y"} true ?=one;true=yes;
+{a: 4, "a text longer than thirteen bytes": 1, b: 3} {} {}
+true true
 name=rex;kind=a very good dog; Pet {name: "rex", kind: "a very good dog"} rex hi hello from rex, a very good dog ?
 error: a Pet has no method 'nope'
 r1 r1 r1 r1 r1 a result longer than ten bytes: x a result longer than ten bytes: x true

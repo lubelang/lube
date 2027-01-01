@@ -43,6 +43,11 @@ mut gone = {a: "x", b: "a value longer than ten bytes", c: "y", d: 1}
 delete(&gone, "b")
 delete(&gone, "d")
 print(texts.entries(gone), gone, gone.a == "x", texts.entries({1: "one", true: "yes"}))
+print(texts.turned(["a", "a text longer than thirteen bytes", 5, "b", "a"]), texts.turned([]), texts.turned("no list"))
+// more names than Lube keeps for plugins (1024): the ones after those work the same
+mut lots = {}
+for i in 0..1500 { lots["a name made as it runs, {i}"] = "v{i}" }
+print(texts.fields(lots) == keys(lots).map(fn(k) => "{k}={lots[k]};").join(""), texts.fields(lots) == texts.entries(lots))
 class Pet {
   mut name = "rex"
   mut kind = "a very good dog"

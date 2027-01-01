@@ -2,9 +2,9 @@
 
 [← Back to README](../README.md) · [Language](language.md) · [Systems](systems.md) · [Native & Tooling](native-and-tooling.md) · [Plugins](plugins.md) · [Stdlib](stdlib.md) · [Embedding & Mobile](embedding-and-mobile.md) · [Architecture & Testing](architecture-and-testing.md)
 
-## Plugins: files, sockets, sound, graphics, maths, machine learning and web pages
+## Plugins: files, sockets, sound, graphics, maths, machine learning, JSON and web pages
 
-Some of Lube comes as plugins: packages written in C, loaded when a program imports them, so a program that uses none of them doesn't load them. `make` builds those that come with Lube into `plugins/` next to `lube`: `fs` for files and folders, `net` for sockets, `audio` for sound, `gfx` for 2D graphics, and `gfx3d` for 3D software rendering; `math`, `cmath`, `statistics` and `random`, Python's modules of those names; `array`, `nn`, `learn` and `llm`, which do what numpy, PyTorch, scikit-learn and llama.cpp do; `web` for web pages; and `mem`, `ffi`, `sys` and `sync` for systems-level programming. They are imported as any package is:
+Some of Lube comes as plugins: packages written in C, loaded when a program imports them, so a program that uses none of them doesn't load them. `make` builds those that come with Lube into `plugins/` next to `lube`: `fs` for files and folders, `net` for sockets, `audio` for sound, `gfx` for 2D graphics, and `gfx3d` for 3D software rendering; `math`, `cmath`, `statistics` and `random`, Python's modules of those names; `array`, `nn`, `learn` and `llm`, which do what numpy, PyTorch, scikit-learn and llama.cpp do; `json` for JSON; `web` for web pages; and `mem`, `ffi`, `sys` and `sync` for systems-level programming. They are imported as any package is:
 
 ```lube
 import fs.*                // open, exists, list_dir...: their names, bare
@@ -398,12 +398,37 @@ print(q.generate("<|im_start|>user\nName three colors of the rainbow.<|im_end|>\
 - Speed, against llama-cpp-python 0.3 (llama.cpp's C++ underneath) on an M5, with the same files: TinyLlama 1.1B Q4_K_M generates 85 tokens a second to its 111 and reads a prompt at 307 to its 491; Qwen2.5 0.5B Q4_K_M generates 109 to its 163; stories15M about 2,000 to 3,100. A model in numpy (its weights in float32, products by Accelerate) generates 15 tokens a second with TinyLlama, and 700 with stories15M.
 - Left out: GPUs, the architectures beyond those above (Gemma 2 and 3, Phi-2, mixtures of experts such as Mixtral), the formats Q2_K, Q3_K and the IQ ones, Hugging Face's own checkpoints (safetensors: convert them with llama.cpp's `convert_hf_to_gguf.py`), chat templates (write the prompt as the model expects it), and YaRN's long contexts.
 
+## JSON: `json`
+
+`json.parse(text)` gives the value that JSON text (or `Bytes`) holds, and `json.stringify(value)` gives the text for a value.
+
+```lube
+import json
+
+imut user = json.parse(read_file("user.json"))      // {name: "Ada", tags: ["a", "b"], email: null}
+print(user.name, user.tags.len())                   // Ada 2
+if user.email == json.null() { print("no email") }
+
+json.stringify({id: 7, tags: ["x", "y"]})           // {"id":7,"tags":["x","y"]}
+json.stringify({id: 7, tags: ["x", "y"]}, 2)        // the same over several lines, two spaces a level
+imut settings = json.parse(read_file("settings.json"), {comments: true})
+```
+
+- **What becomes what.** Objects, lists, text, Numbers and Bools are the same things in both. Lube has no `null`, so JSON's is a value of its own, of type `Null`: `json.null()` makes one, and `x == json.null()` finds it. It is written back as `null`. A key that isn't there is still an error to read, as in any object (`has`, or `get` with a default).
+- **Numbers.** A Number holds whole numbers exactly up to 2^53 (9,007,199,254,740,992), and JSON may hold longer ones, such as some services' ids: those come out rounded, as in JavaScript. Ask such a service for its ids as text. An `int64` or `uint64` is written with all its digits.
+- **Errors.** Text that isn't JSON is an error that says where: `json.parse(): line 3, column 8: ',' or ']' was expected`. So is a value JSON has no way to write (a function, a socket, `Bytes`, `INF`), with its place: `a Function can't be written as JSON, at users[1].tell`. Lists and objects can be 500 deep.
+- **Comments.** `{comments: true}` also takes `//` and `/* */` comments and a comma after the last item, as settings files often have.
+- **Writing.** A class's instance is written as an object of its fields, and a Map's Number and Bool keys as text. The second argument is how many spaces to set each level in by (0 to 16); without it, everything is on one line with no spaces.
+- **Text.** What is read is as it was in the JSON, with its escapes worked out. Half of a surrogate pair, and bytes that are not UTF-8 in text being written, become U+FFFD (�): JSON can't hold them.
+- Speed, on an M5: a 4 MB list of 12,000 records is read at 810 MB/s and written at 1,010 MB/s (Python 3.15's `json`: 330 and 310; Node 24: 670 and 960; Bun: 1,230 and 1,980). Numbers with 17 digits are read at 640 MB/s and written at 320 (Python: 170 and 84; Node: 840 and 400).
+
 ## Web pages: `web`
 
 Pages made of components, served by Lube itself over HTTP, safe by default. A page's view is HTML from the server. Its handlers stay on the server: the page's small script sends each event over a WebSocket, the handler runs, and the page gets the new view.
 
 ```lube
 import web.*
+import json
 
 fn Todos() component {
   mut items = str[]
@@ -422,7 +447,10 @@ fn Todos() component {
 imut app = App()                                    // 127.0.0.1 unless told otherwise
 app.page("/", fn(req) => Todos(), {title: "To do", styles: ["/assets/app.css"]})
 app.get("/hello/:name", fn(req) => "hello {req.params.name}")
-app.post("/api/echo", fn(req) => {status: 201, type: "application/json", body: req.text})
+app.post("/api/add", fn(req) {
+  imut n = json.parse(req.body)
+  return {type: "application/json", body: json.stringify({sum: n.a + n.b})}
+})
 app.static("/assets", "public")
 app.serve(8080)                                    // until a handler calls app.stop()
 ```
@@ -497,6 +525,6 @@ print(maths.twice(21))   // 42
 - One plugin can use another's: `lube->provide(plugin, &table)` gives other plugins a table of the plugin's own, and `lube->require(plugin, "array")` loads that plugin and returns its table (`src/plugins/array.h` is array's: `nn` makes and reads Arrays through it). A program built with `lube --build` takes along the plugins its plugins require.
 - Version 3 added `lube->take_error(vm, buf, size)`: it catches the error a `call` failed with, as text (`file:line: message`), so a plugin can carry on (the web plugin answers 500 and goes on serving). `call_method` reaches a component's handlers, `view` and `leave` too.
 - Version 5 added functions that change their first argument, as `push(&xs, x)` does: `lube->changer(plugin, "read_into", fn, 3, 4)` declares one. It is called with `&`, and `argv[0]` is then a value nobody else holds. `lube->bytes_room(argv[0], n)` gives the place for `n` more bytes at the end of Bytes, and `lube->bytes_added(argv[0], n)` says how many were written there.
-- Version 6 added `lube->object_next(object, &at, &key, &value)`, which goes through an object's (or Map's) entries in order with no List made of its keys: `at` starts at 0, and it returns 0 after the last entry. The key and the value are borrowed, and the object must not change until the walk is over.
+- Version 6 added what reading and making large things needs (the `json` plugin uses all of it). `lube->object_next(object, &at, &key, &value)` goes through an object's (or Map's) entries in order with no List made of its keys: `at` starts at 0, and it returns 0 after the last entry. `lube->list_items(list, &n)` gives a List's items as they lie in memory, and `lube->str_at(&v, &len)` reads text where `v` is. What these give is borrowed, and the object or List must not change meanwhile. `lube->object_put(object, key, value)` sets a key made by `new_str`, so that many objects can share it.
 - Version 4 added `lube->in_unsafe(vm)` (whether the VM is inside an `unsafe { ... }` block), exact 64-bit integer helpers (`int64`, `uint64`, `int_kind`, `sized_int`), and `lube->shareable(type, share, retain_h, unshare, attach)` so plugin handles (`Mmap`, `AtomicInt`, `Mutex`, `SharedBuf`...) can be shared across isolates.
 - `src/lube_plugin.h` describes every function, and Lube's own plugins (`src/plugins/fs.c`, `net.c`, `audio.c`, `gfx.c`, `mem.c`, `ffi.c`, `sys.c`, `sync.c` and the rest) are complete examples; `tests/plugins/vec.c` uses every part of version 2.

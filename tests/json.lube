@@ -1,0 +1,102 @@
+// The json package: reading and writing JSON, and what it says about text that is not JSON.
+import json
+fn tries(f) { try { print(f()) } catch e { print("error:", e) } }
+fn again(s) => json.stringify(json.parse(s))
+
+// ---- every kind of value, there and back ----
+imut v = json.parse(" \{ \"a\" : [1, -2.5, 1e3, true, false, null], \"b\": \{\}, \"c\": [], \"d\": \"text\" \}\r\n\t")
+print(v, type(v.a), type(v.a[0]), type(v.a[3]), type(v.a[5]), type(v.b))
+print(json.stringify(v))
+print(json.stringify(v, 2))
+print(json.stringify(v, 0) == json.stringify(v), again("5"), again("\"x\""), again("true"), again("null"), again("[[],[\{\}]]"))
+print(json.parse(Bytes("[1, \"two\"]")), json.parse("\xEF\xBB\xBF[3]"))
+
+// ---- null: a value of its own ----
+imut nothing = json.null()
+print(nothing, type(nothing), nothing == json.null(), nothing != json.null(), nothing == 0, 0 == nothing, v.a[5] == nothing, "null" == nothing)
+print(json.stringify([nothing, {x: nothing}]), v.a.filter(fn(x) => x == nothing).len())
+imut c = channel(2)
+c.send(v.a)
+c.send({n: nothing})
+print(c.receive(), c.receive().n == nothing)
+c.send(nothing)  // (never received)
+fn is_null(x) => x == json.null()
+imut task = spawn(is_null, nothing)  // (kept by both sides)
+print(task.join())
+
+// ---- text ----
+print(json.parse("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\u00e9\\u65E5\\ud83c\\uDF89 plain\"").split("").len(), again("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\u00e9\\u65E5\\ud83c\\uDF89 plain\""))
+print(again("\"\\ud83c\""), again("\"\\udf89x\""), again("\"\\ud83c\\u0041\""))
+tries(fn() => again("\"\\ud83c\\uzzzz\""))
+print(json.stringify("\"\\\x08\x0c\n\r\t\x00\x01\x1f\x7f/<é日🎉>"), json.parse("\"a\\u0000b\"").len())
+imut long = "no escapes in any of this, which is a good deal longer than eight bytes; é, and then " * 20
+print(json.parse(json.stringify(long)) == long, json.parse(json.stringify(long + "\n" + long)) == long + "\n" + long)
+for bad in ["\xff", "a\xc3", "\xc3(", "\xe2\x82", "\xe0\x80\x80", "\xed\xa0\x80", "\xf0\x80\x80\x80", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xc0\x80"] { write(json.stringify(bad), "") }
+print("")
+for n in 0..20 { imut t = "x" * n + "\"" + "y" * (20 - n); if json.parse(json.stringify(t)) != t { print("differs at", n) } }
+
+// ---- Numbers ----
+print(again("[0, -0, 10, 1.5, -0.25, 1E+2, 1e-2, 12345678901234567890, 0.1234567890123456789012, 1.7976931348623157e308, 5e-324, 1e-400]"))
+print(again("[123456789012345678, 9007199254740993, 2251799813685249.5, 0.1, 1e22, 1e23, 1e15, 1e16, -1e21, 123456789.125e-3]"))
+print(json.stringify([1 / 3, 2 / 3, 0.1 + 0.2, 1e-7, 1.25e-7, 123456789012345678, 1e300, 1.5e-300, 12345678901234568, 0.00012345678901234567, 2251799813685249.5, 1e16, 2.5e-5]))
+print(json.stringify([int8(-5), int64("-9007199254740993"), uint64("18446744073709551615"), int64("-9223372036854775808"), uint8(7), 1e15, -999999999999999]))
+
+// ---- objects ----
+mut many = {}
+for i in 0..200 { many["k{i}"] = i }
+many["a key that is longer than thirty-two bytes, so it is not kept"] = {k1: 1, k2: {k1: 2}}
+print(json.parse(json.stringify(many)) == many, json.parse("\{\"a\": 1, \"a\": 2, \"\": 3\}"))
+imut rows = json.parse("[" + range(0, 50).map(fn(i) => "\{\"id\": {i}, \"a name of some length\": \"n{i}\"\}").join(",") + "]")
+print(rows.len(), rows[49], rows.map(fn(r) => r.id).sum())
+class Point { mut x = 1; mut y = [2]; fn far() => 3 }
+mut m = Map
+m["one"] = 1
+m[2] = "two"
+m[true] = [3]
+print(json.stringify(Point()), json.stringify(m), json.stringify({a: String("s")}), json.stringify(int32[1, 2]))
+
+// ---- with comments, as people write settings ----
+imut settings = "// settings\n\{\n  \"a\": 1, /* one\n  more */ \"b\": [1, 2, ], // the last\n  \"url\": \"http://x/*y*/\",\n\}\n// end"
+print(json.parse(settings, {comments: true}), json.parse("[/**/]//", {comments: true}), json.parse("\{//\n\}", {comments: true}))
+for bad in ["[1 / 2]", "[1, /* 2]", "[,]", "/", "/*", "/*/", "[1]/", "[1 /x", "\{/", "\{\"a\"/", "\{\"a\":/", "\{\"a\":1/"] { tries(fn() => json.parse(bad, {comments: true})) }
+tries(fn() => json.parse("[1] // no", {comments: false}))
+
+// ---- what is not JSON ----
+for bad in ["", "  ", "[", "[1", "[1,", "[1,]", "[1 2]", "\{", "\{1:2\}", "\{\"a\"", "\{\"a\" 1\}", "\{\"a\":", "\{\"a\":1", "\{\"a\":1,\}", "\{\"a\":1 \"b\"\}", "\{\"a", "\{\"a\":[\"b\",\{\"c\":nope\}]\}",
+            "tru", "falsy", "nul", "undefined", "'x'", "[1] 2", "-", "-x", "01", "-01", "1.", "1.x", "1e", "1e+", ".5", "+1", "0x10", "1e999", "-1e999", "NaN", "Infinity",
+            "\"abc", "\"abc\\", "\"abc\\\"", "\"\\x41\"", "\"\\u12\"", "\"\\u12g4\"", "\"a\nb\"", "\"tab\there\"", "[\n  1,\n  \"é日\" oops\n]"] { tries(fn() => json.parse(bad)) }
+imut deep = fn(n) => "[" * n + "]" * n
+print(json.stringify(json.parse(deep(500))) == deep(500))
+tries(fn() => json.parse(deep(501)))
+tries(fn() => json.parse("\{\"a\":" * 501 + "1" + "\}" * 501))
+
+// ---- what JSON can't say, and where it is ----
+tries(fn() => json.stringify(fn(x) => x))
+tries(fn() => json.stringify({users: [{name: "a"}, {name: "b", tell: print}]}))
+tries(fn() => json.stringify([1, [2, INF]]))
+tries(fn() => json.stringify({a: {b: -INF}}))
+tries(fn() => json.stringify(INF - INF))
+tries(fn() => json.stringify([Bytes("x"), 1]))
+tries(fn() => json.stringify({r: 0..5}))
+mut keyed = Map
+keyed[[1]] = 2
+tries(fn() => json.stringify({m: keyed}))
+mut numbered = Map
+numbered[5] = [print]
+tries(fn() => json.stringify(numbered))
+mut odd = Map
+odd[INF] = 1
+tries(fn() => json.stringify(odd))
+mut nest = []
+for i in 0..500 { nest = [nest] }
+tries(fn() => json.stringify(nest))
+mut inner = {}
+for i in 0..500 { inner = {a: inner} }
+tries(fn() => json.stringify(inner))
+
+// ---- how they are called ----
+tries(fn() => json.parse(5))
+tries(fn() => json.parse("1", 5))
+tries(fn() => json.parse("1", {coments: true}))
+tries(fn() => json.parse("1", {1: true}))
+for indent in [-1, 1.5, 17, "  "] { tries(fn() => json.stringify(1, indent)) }

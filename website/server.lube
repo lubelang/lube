@@ -46,7 +46,7 @@ imut DOC_GUIDES = [
   {slug: "language",                 badge: "Core",       short: "Language Guide",            blurb: "Value semantics, copy-on-write, inline short strings, imut/mut, no null, pipes, classes, reactivity, isolates, Bytes & Money."},
   {slug: "systems",                  badge: "Systems",    short: "Systems Programming",       blurb: "Sized integers, bitwise & wrapping arithmetic, explicit unsafe blocks, mem structs/arenas, C FFI, POSIX sys & lock-free sync."},
   {slug: "native-and-tooling",       badge: "Tooling",    short: "Native Code & Tooling",     blurb: "Standalone --build executables, 0.6x Rust --native --fast codegen (49 KB binaries), 142 KB --small tree-shaking, --hot reload & --debug."},
-  {slug: "plugins",                  badge: "18 Plugins", short: "Built-in Plugins & C API",  blurb: "Complete guide to fs, net, audio, gfx, gfx3d, web, math, cmath, statistics, random, array, nn, learn, llm & C plugins."},
+  {slug: "plugins",                  badge: "19 Plugins", short: "Built-in Plugins & C API",  blurb: "Complete guide to fs, net, audio, gfx, gfx3d, web, json, math, cmath, statistics, random, array, nn, learn, llm & C plugins."},
   {slug: "stdlib",                   badge: "Reference",  short: "Standard Library",          blurb: "Quick-reference table of all 147 core globals, methods, and every built-in plugin symbol."},
   {slug: "embedding-and-mobile",     badge: "Embed",      short: "Embedding & Mobile",        blurb: "Embed Lube in C (lube_embed.h) and C++ (lube_embed.hpp), custom gfx hosts, and Android & iOS templates."},
   {slug: "architecture-and-testing", badge: "Internals",  short: "Architecture & Benchmarks", blurb: "Dual-tier bytecode/native architecture, sanitizer matrix, 1-hour zero-leak soak, and Large-App vs. Rust, Blood, Kova & Python benchmark tables."}
@@ -116,7 +116,7 @@ imut LLMS_TXT      = read_file(PUBLIC_DIR + "/llms.txt")
 imut LLMS_FULL_TXT = build_llms_full_txt()
 
 // ============================================================================
-// 2. Shared Data: Front-Page Code Sample, 18 Plugins Matrix & Showcase Items
+// 2. Shared Data: Front-Page Code Sample, 19 Plugins Matrix & Showcase Items
 // ============================================================================
 imut HERO_CODE = "// Value semantics, pipes & exact decimal Money
 imut words = \"fast safe pure c99 systems scripting\".split()
@@ -141,6 +141,7 @@ imut PLUGINS_CATALOG = [
   {name: "fs",         cat: "io",      href: "/docs/plugins#files-and-folders-fs",         desc: "Streaming files, binary I/O, directories, atomic renames & metadata."},
   {name: "net",        cat: "io",      href: "/docs/plugins#sockets-net",                  desc: "Non-blocking TCP & UDP sockets with readiness polling."},
   {name: "web",        cat: "io",      href: "/docs/plugins#web-pages-web",                desc: "HTTP + live WebSocket server components with strict CSP & CSRF guards."},
+  {name: "json",       cat: "io",      href: "/docs/plugins#json-json",                    desc: "JSON parser & writer, over twice as fast as Python's, with exact error places."},
   {name: "gfx",        cat: "gfx",     href: "/docs/plugins#graphics-gfx",                 desc: "Cross-platform 2D canvas, windows, PNG encode/decode & gamepads."},
   {name: "gfx3d",      cat: "gfx",     href: "/docs/plugins#3d-graphics-gfx3d",            desc: "Pure-C99 3D rasterizer: Blinn-Phong, normal maps, SSS, OBJ & PCF shadows."},
   {name: "audio",      cat: "gfx",     href: "/docs/plugins#sound-audio",                  desc: "Low-latency multi-voice PCM/WAV synthesizer and stereo audio mixer."},
@@ -526,7 +527,7 @@ print(model.generate(\"Once upon a time\", \{max_tokens: 24\}))", "lube")
         button({type: "button", class: active_cls(tab == "money",   "lab-tab"), onclick: h.set_tab_money},   "Exact Money"),
         button({type: "button", class: active_cls(tab == "pipes",   "lab-tab"), onclick: h.set_tab_pipes},   "Pipes & CoW"),
         button({type: "button", class: active_cls(tab == "systems", "lab-tab"), onclick: h.set_tab_systems}, "Systems uint64"),
-        button({type: "button", class: active_cls(tab == "plugins", "lab-tab"), onclick: h.set_tab_plugins}, "18 Plugins")
+        button({type: "button", class: active_cls(tab == "plugins", "lab-tab"), onclick: h.set_tab_plugins}, "19 Plugins")
       ),
       span({class: "live-badge"},
         span({class: "live-dot"}),
@@ -637,7 +638,7 @@ fn HomePage() {
               div({class: "stat-label"}, "Single-owner CoW values, compact 64 B + 16 B/field objects, and 13 B inline SSO strings")
             ),
             div({class: "stat-cell"},
-              div({class: "stat-val"}, "18 Plugins"),
+              div({class: "stat-val"}, "19 Plugins"),
               div({class: "stat-label"}, "Zero-dependency C99 I/O, Web, 3D, FFI, Sync, Tensors & LLMs")
             )
           )
@@ -669,7 +670,7 @@ fn HomePage() {
               p({class: "highlight-desc"},
                 "Drop into explicit unsafe blocks for raw pointers, C ABI FFI, and lock-free atomics — or import built-in WebSockets, 3D rendering, BLAS arrays, and GGUF LLMs."
               ),
-              a({class: "text-link", href: "/docs/plugins"}, "Explore 18 Plugins ->")
+              a({class: "text-link", href: "/docs/plugins"}, "Explore 19 Plugins ->")
             )
           ),
 
