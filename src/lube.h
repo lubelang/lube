@@ -611,7 +611,8 @@ double lube_bytes_number(const unsigned char *p, size_t n, double fallback);  /*
  * and constants on little-endian words, with its own ending: not the published wyhash's numbers). */
 static inline uint64_t lube_wymix(uint64_t a, uint64_t b) {
 #ifdef __SIZEOF_INT128__
-    unsigned __int128 w = (unsigned __int128)a * b;
+    __extension__ typedef unsigned __int128 Wide;  /* (not in ISO C: gcc -pedantic says so without __extension__) */
+    Wide w = (Wide)a * b;
     return (uint64_t)w ^ (uint64_t)(w >> 64);
 #else
     uint64_t al = a & 0xffffffffu, ah = a >> 32, bl = b & 0xffffffffu, bh = b >> 32;
