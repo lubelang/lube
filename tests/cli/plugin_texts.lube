@@ -38,6 +38,11 @@ for i in 0..12 { m["k{i}"] = "v{i}" }
 m["a key longer than ten bytes"] = "a value longer than ten bytes"
 print(texts.fields(m))
 print(m["k3"], m["k11"], "k5" in m, len(m), keys(m)[0], type(keys(m)[0]), texts.fields({}), texts.fields(5))
+print(texts.entries(o), texts.entries(m) == texts.fields(m), texts.entries({}) == "", texts.entries(5) == "", texts.entries([1]) == "")
+mut gone = {a: "x", b: "a value longer than ten bytes", c: "y", d: 1}
+delete(&gone, "b")
+delete(&gone, "d")
+print(texts.entries(gone), gone, gone.a == "x", texts.entries({1: "one", true: "yes"}))
 class Pet {
   mut name = "rex"
   mut kind = "a very good dog"

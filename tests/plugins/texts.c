@@ -99,6 +99,32 @@ FN(fields) {
     return out_str(vm, &o);
 }
 
+/* entries(object): the same as fields(), with no List of keys: each key read as it is had, every value's pointer taken
+ * before any is read */
+FN(entries) {
+    (void)argc;
+    LubeValue key, value;
+    size_t n = 0, i = 0;
+    for (size_t at = 0; lube->object_next(argv[0], &at, &key, &value);) n++;
+    char (*name)[64] = (char (*)[64])malloc(64 * (n ? n : 1));
+    const char **text = (const char **)malloc(sizeof(char *) * (n ? n : 1));
+    Out o = {0};
+    for (size_t at = 0; lube->object_next(argv[0], &at, &key, &value); i++) {
+        const char *k = lube->str(key, NULL);
+        snprintf(name[i], sizeof name[i], "%s", k ? k : "?");
+        text[i] = lube->str(value, NULL);
+    }
+    for (i = 0; i < n; i++) {
+        out_add(&o, name[i], strlen(name[i]));
+        out_add(&o, "=", 1);
+        out_add(&o, text[i] ? text[i] : "?", text[i] ? strlen(text[i]) : 1);
+        out_add(&o, ";", 1);
+    }
+    free(name);
+    free(text);
+    return out_str(vm, &o);
+}
+
 /* calls(fn, x, times): fn(x)'s text, `times` times over, each result kept until all are had: "r r r" */
 FN(calls) {
     (void)argc;
@@ -188,6 +214,7 @@ LUBE_PLUGIN(texts) {
     api->function(plugin, "args", args, 0, -1);
     api->function(plugin, "items", items, 1, 1);
     api->function(plugin, "fields", fields, 1, 1);
+    api->function(plugin, "entries", entries, 1, 1);
     api->function(plugin, "calls", calls, 3, 3);
     api->function(plugin, "method", method, 2, 2);
     api->function(plugin, "keep", keep, 1, 1);

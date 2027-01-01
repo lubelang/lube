@@ -51,9 +51,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LUBE_PLUGIN_API 5  /* this header's version; later ones only add to LubeAPI (2: operators, ranges,
+#define LUBE_PLUGIN_API 6  /* this header's version; later ones only add to LubeAPI (2: operators, ranges,
                               plugins that use each other; 3: take_error; 4: unsafe, exact ints, shareable;
-                              5: changer, adding to Bytes in place) */
+                              5: changer, adding to Bytes in place;
+                              6: object_next) */
 
 #ifdef _WIN32
 #define LUBE_PLUGIN_EXPORT __declspec(dllexport)
@@ -229,6 +230,11 @@ typedef struct LubeAPI {
      * not Bytes), and then how many of them were written there. */
     unsigned char *(*bytes_room)(LubeValue bytes, size_t more);
     void (*bytes_added)(LubeValue bytes, size_t n);
+
+    /* --- version 6 --- */
+    /* The entries of an object (or Map), in order, with no List made of its keys: with *at 0 at first, 1 and the next
+     * key and value (borrowed), or 0 after the last one (and for anything else). It must not change meanwhile. */
+    int (*object_next)(LubeValue object, size_t *at, LubeValue *key, LubeValue *value);
 } LubeAPI;
 
 #ifdef __cplusplus

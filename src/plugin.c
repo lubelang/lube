@@ -551,6 +551,22 @@ static LubeValue api_call_method(LubeVM *vm, LubeValue obj, const char *name, in
 
 static int api_failed(LubeValue v) { return IS_ERR(V(v)); }
 
+static int api_object_next(LubeValue o, size_t *at, LubeValue *key, LubeValue *value) {
+    Value v = V(o);
+    if (!IS_MAP(v)) return 0;
+    ObjMap *m = AS_MAP(v);
+    for (size_t i = *at; i < m->used; i++) {
+        if (!map_entry_live(m, i)) continue;
+        Value *val = map_entry_valp(m, i);
+        if (IS_SSTR(*val)) *val = str_heap(*val);  /* (as api_list_get does) */
+        *key = L(map_entry_key(m, i));
+        *value = L(*val);
+        *at = i + 1;
+        return 1;
+    }
+    return 0;
+}
+
 static LubeValue api_object_keys(LubeVM *vm, LubeValue o) {
     (void)vm;
     ObjList *l = new_list();
@@ -662,6 +678,7 @@ static const LubeAPI API = {
     api_take_error,
     api_in_unsafe, api_int64, api_uint64, api_int_kind, api_sized_int, api_shareable,
     api_changer, api_bytes_room, api_bytes_added,
+    api_object_next,
 };
 
 const LubeAPI *lube_plugin_api(void) { return &API; }

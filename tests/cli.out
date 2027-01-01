@@ -3466,6 +3466,8 @@ name=ada;role=an engineer of note;n=?;tag=x; {name: "ada", role: "an engineer of
 name=bo;role=an engineer of note;n=?;tag=x; name=bo;role=an engineer of note;n=?;tag=x; {name: "bo", role: "an engineer of note", n: 3, tag: "x"}
 k0=v0;k1=v1;k2=v2;k3=v3;k4=v4;k5=v5;k6=v6;k7=v7;k8=v8;k9=v9;k10=v10;k11=v11;a key longer than ten bytes=a value longer than ten bytes;
 v3 v11 true 13 k0 str  
+name=bo;role=an engineer of note;n=?;tag=x; true true true true
+a=x;c=y; {a: "x", c: "y"} true ?=one;true=yes;
 name=rex;kind=a very good dog; Pet {name: "rex", kind: "a very good dog"} rex hi hello from rex, a very good dog ?
 error: a Pet has no method 'nope'
 r1 r1 r1 r1 r1 a result longer than ten bytes: x a result longer than ten bytes: x true
@@ -3476,7 +3478,7 @@ a kept text that is longer a kept text that is longer a kept text that is longer
 é é ["m", 1, true] ["abcdefghij", 10, true] ["abcdefghijk", 11, true] ["", 0, true]
 [exit 0]
 --- plugin: made for a later Lube
-lube: plugin 'old' needs a newer Lube (it was made for plugin API 6; this Lube has 5)
+lube: plugin 'old' needs a newer Lube (it was made for plugin API 7; this Lube has 6)
 <eval>:1: error: cannot load plugin old (see above)
     1 | import old
 [exit 65]

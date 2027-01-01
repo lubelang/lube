@@ -485,10 +485,11 @@ static int pattern_segs(LubeVM *vm, const char *fn, LubeValue pat, Route *r, Lub
         size_t n = (size_t)(p - start);
         char *seg = copy_str(start, n);
         const char *why = NULL;
+        char low[NAME_ROOM];
         if (!n && *p) why = "has an empty part (\"//\")";
         else if (!r->nsegs && !strcmp(seg, RESERVED)) why = "is the page script's own (/_lube)";
         else if (!strcmp(seg, ".") || !strcmp(seg, "..")) why = "has . or ..";
-        else if ((seg[0] == ':' || seg[0] == '*') && !good_name(seg + 1, 1)) why = "names a part with no name";
+        else if ((seg[0] == ':' || seg[0] == '*') && !good_name(seg + 1, 1, low)) why = "names a part with no name";
         else if (seg[0] == '*' && *p) why = "has *name before its end";
         else if (strpbrk(seg, "?#%\\ ")) why = "has ?, #, %, \\ or a space";
         if (why) {
@@ -959,16 +960,16 @@ static int body_of(LubeVM *vm, App *a, LubeValue v, Buf *out, const char **type,
         memset(&r, 0, sizeof r);
         r.vm = vm;
         r.inline_styles = a->pol.inline_styles;
+        r.out = *out;  /* (straight into the answer) */
         buf_str(&r.out, "<!doctype html>\n");
         render(&r, v, 0);
         render_drop_handlers(r.handlers, r.nh);
+        *out = r.out;
         if (r.failed) {
-            buf_free(&r.out);
+            out->n = 0;
             snprintf(why, size, "%s", r.why);
             return r.failed == 2 ? RAISED : WHY;
         }
-        buf_add(out, r.out.p, r.out.n);
-        buf_free(&r.out);
         *type = "text/html; charset=utf-8";
     }
     return OK;

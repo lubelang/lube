@@ -17,38 +17,48 @@
  *     policy inline_styles allows it.
  */
 
+/* What an attribute is, found once (when its element is made): one that takes text, one with a URL, style="...", or a
+ * handler (on...). */
+enum { A_TEXT, A_URL, A_STYLE, A_EVENT };
+
+enum { NAME_ROOM = 48 };  /* (a name is shorter than this) */
+
 typedef struct {
-    char *name;
     LubeValue value;
+    int len, what;
+    char name[NAME_ROOM];  /* as it is written: "key" is data-key */
 } Attr;
 
 enum { N_ELEMENT, N_RAW };
+enum { FEW = 3 };  /* most elements have no more children than this: they are in the Node itself */
 
+/* An element: its attributes, and its children when there are more than a few, are in one block (attrs, then kids). */
 typedef struct {
-    int kind;
-    int is_void;   /* <br>, <img>...: no children, no closing tag */
-    char *tag;     /* N_ELEMENT */
-    char *text;    /* N_RAW: its HTML */
+    unsigned char kind;
+    unsigned char is_void;  /* <br>, <img>...: no children, no closing tag */
+    unsigned char own_tag;  /* el()'s: its tag is a copy (the helpers' are theirs for good) */
+    int ntag;
+    const char *tag;        /* N_ELEMENT */
+    union {
+        char *text;         /* N_RAW: its HTML */
+        void *block;
+    } u;
     size_t ntext;
     Attr *attrs;
-    int nattrs;
     LubeValue *kids;
-    int nkids;
+    int nattrs, nkids;
+    LubeValue few[FEW];
 } Node;
 
 static LubeType *NodeType;
 
 static void node_release(void *data) {
     Node *n = (Node *)data;
-    for (int i = 0; i < n->nattrs; i++) {
-        free(n->attrs[i].name);
-        lube->release(n->attrs[i].value);
-    }
+    for (int i = 0; i < n->nattrs; i++) lube->release(n->attrs[i].value);
     for (int i = 0; i < n->nkids; i++) lube->release(n->kids[i]);
-    free(n->attrs);
-    free(n->kids);
-    free(n->tag);
-    free(n->text);
+    if (n->kind == N_RAW) free(n->u.text);
+    else if (n->u.block) free(n->u.block);
+    if (n->own_tag) free((char *)n->tag);
 }
 
 static int node_describe(const void *data, char *buf, size_t size) {
@@ -78,20 +88,23 @@ static const char *const URL_ATTRS[] = {"href", "src", "action", "formaction", "
 
 static int in_list(const char *const *list, const char *s) {
     for (int i = 0; list[i]; i++)
-        if (!strcmp(list[i], s)) return 1;
+        if (list[i][0] == s[0] && !strcmp(list[i], s)) return 1;
     return 0;
 }
 
-/* A tag or attribute name: a letter, then letters, digits and - (and : and _ in attributes). */
-static int good_name(const char *s, int attr) {
-    if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z'))) return 0;
-    for (const char *p = s + 1; *p; p++) {
-        char c = *p;
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') continue;
-        if (attr && (c == ':' || c == '_')) continue;
-        return 0;
+/* A tag or attribute name: a letter, then letters, digits and - (and : and _ in attributes), less than NAME_ROOM in all.
+ * Its length, and the name in small letters in low; or 0. */
+static int good_name(const char *s, int attr, char low[NAME_ROOM]) {
+    int n = 0;
+    for (; s[n]; n++) {
+        char c = s[n];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        int ok = (c >= 'a' && c <= 'z') || (n && ((c >= '0' && c <= '9') || c == '-' || (attr && (c == ':' || c == '_'))));
+        if (!ok || n == NAME_ROOM - 1) return 0;
+        low[n] = c;
     }
-    return strlen(s) < 48;
+    low[n] = 0;
+    return n;
 }
 
 static int is_function(LubeValue v) { return lube->kind(v) == LUBE_OTHER && !strcmp(lube->type_name(v), "Function"); }
@@ -106,67 +119,70 @@ static int child_ok(LubeValue v) {
 
 static const char *const CHILD_KINDS = "text, a Number, a Node, a component, a List of those, or nothing";
 
+/* Makes *a the attribute name="v" (which stays the caller's); or says why it can't be one. */
+static const char *attr_make(Attr *a, const char *name, LubeValue v) {
+    char low[NAME_ROOM];
+    int n = good_name(name, 1, low), k = lube->kind(v);
+    if (!n) return "is not an attribute's name";
+    memcpy(a->name, name, (size_t)n + 1);
+    a->len = n;
+    a->what = A_TEXT;
+    a->value = v;
+    if (low[0] == 'o' && low[1] == 'n') {
+        if (!in_list(EVENTS, low + 2))
+            return "is not an event a handler can take (click, dblclick, input, change, submit, keydown, keyup, focus, "
+                   "blur, mouseenter, mouseleave)";
+        if (!is_function(v)) return "takes a handler (a function), never code: the page runs no code written inline";
+        a->what = A_EVENT;
+        return NULL;
+    }
+    if (!strncmp(low, "data-on-", 8) || !strncmp(low, "data-lube", 9)) return "is the page script's own";
+    if (!strcmp(low, "srcdoc")) return "is refused: it is a page of HTML, unescaped";
+    if (k != LUBE_STR && k != LUBE_NUMBER && k != LUBE_BOOL && k != LUBE_NOTHING) return "takes text, a Number, a Bool or nothing";
+    if (in_list(URL_ATTRS, low)) a->what = A_URL;
+    else if (!strcmp(low, "style")) a->what = A_STYLE;
+    else if (!strcmp(name, "key")) memcpy(a->name, "data-key", 9), a->len = 8;  /* (matches a list's items as they move) */
+    return NULL;
+}
+
 /* A Node with this tag, its attributes from the object first (if there is one) and its children after. */
-static LubeValue make_node(LubeVM *vm, const char *tag, const char *fn, int argc, const LubeValue *argv) {
+static LubeValue make_node(LubeVM *vm, const char *tag, int ntag, int is_void, const char *fn, int argc, const LubeValue *argv) {
     void *data;
-    int first = 0;
-    LubeValue attrs = lube->nothing();
-    if (argc && lube->kind(argv[0]) == LUBE_OBJECT) attrs = argv[first++];
-    int is_void = in_list(VOID_TAGS, tag);
+    int first = argc && lube->kind(argv[0]) == LUBE_OBJECT;
     if (is_void && argc > first) return lube->error(vm, "%s() makes <%s>, which has no children", fn, tag);
     for (int i = first; i < argc; i++)
         if (!child_ok(argv[i]))
             return lube->error(vm, "%s(): a child is %s, but %s is not one", fn, CHILD_KINDS, lube->a_type(argv[i]));
-    LubeValue keys = lube->kind(attrs) == LUBE_OBJECT ? lube->object_keys(vm, attrs) : lube->new_list(vm);
-    size_t nkeys = lube->list_len(keys);
-    for (size_t i = 0; i < nkeys; i++) {  /* checked before anything is made */
-        const char *name = lube->str(lube->list_get(keys, i), NULL);
-        if (!name) {
-            LubeValue e = lube->error(vm, "%s(): attribute names must be text", fn);
-            lube->release(keys);
-            return e;
-        }
-        LubeValue v = lube->nothing();
-        lube->object_get(vm, attrs, name, &v);
-        int k = lube->kind(v);
-        const char *why = NULL;
-        char low[48];
-        if (!good_name(name, 1)) why = "is not an attribute's name";
-        else {
-            size_t j = 0;
-            for (; name[j]; j++) low[j] = (char)(name[j] >= 'A' && name[j] <= 'Z' ? name[j] + 32 : name[j]);
-            low[j] = 0;
-            if (!strncmp(low, "on", 2) && !in_list(EVENTS, low + 2))
-                why = "is not an event a handler can take (click, dblclick, input, change, submit, keydown, keyup, focus, "
-                      "blur, mouseenter, mouseleave)";
-            else if (!strncmp(low, "on", 2) && !is_function(v))
-                why = "takes a handler (a function), never code: the page runs no code written inline";
-            else if (!strncmp(low, "data-on-", 8) || !strncmp(low, "data-lube", 9)) why = "is the page script's own";
-            else if (!strcmp(low, "srcdoc")) why = "is refused: it is a page of HTML, unescaped";
-            else if (strncmp(low, "on", 2) && k != LUBE_STR && k != LUBE_NUMBER && k != LUBE_BOOL && k != LUBE_NOTHING)
-                why = "takes text, a Number, a Bool or nothing";
-        }
-        if (why) {
-            LubeValue e = lube->error(vm, "%s(): the attribute '%s' %s", fn, name, why);
-            lube->release(keys);
-            return e;
-        }
+    LubeValue key, v;
+    size_t nattrs = 0, nkids = (size_t)(argc - first), many = nkids > FEW ? nkids : 0;
+    if (first)
+        for (size_t at = 0; lube->object_next(argv[0], &at, &key, &v);) nattrs++;
+    void *block = NULL;
+    if (nattrs || many) {
+        block = malloc(nattrs * sizeof(Attr) + many * sizeof(LubeValue));
+        if (!block) abort();  /* LCOV_EXCL_LINE: out of memory */
+    }
+    Attr *attrs = (Attr *)block;
+    for (size_t i = 0, at = 0; i < nattrs; i++) {  /* (all of them are in order before the Node is made) */
+        lube->object_next(argv[0], &at, &key, &v);
+        const char *name = lube->str(key, NULL), *why = name ? attr_make(&attrs[i], name, v) : NULL;
+        if (name && !why) continue;
+        LubeValue e = name ? lube->error(vm, "%s(): the attribute '%s' %s", fn, name, why)
+                           : lube->error(vm, "%s(): attribute names must be text", fn);
+        free(block);
+        return e;
     }
     LubeValue node = lube->new_foreign(vm, NodeType, &data);
     Node *n = (Node *)data;
     n->kind = N_ELEMENT;
-    n->is_void = is_void;
-    n->tag = copy_str(tag, strlen(tag));
-    n->attrs = nkeys ? (Attr *)calloc(nkeys, sizeof(Attr)) : NULL;
-    for (size_t i = 0; i < nkeys; i++) {
-        const char *name = lube->str(lube->list_get(keys, i), NULL);
-        LubeValue v = lube->nothing();
-        lube->object_get(vm, attrs, name, &v);
-        n->attrs[n->nattrs].name = copy_str(name, strlen(name));
-        n->attrs[n->nattrs++].value = lube->retain(v);
-    }
-    lube->release(keys);
-    if (argc > first) n->kids = (LubeValue *)calloc((size_t)(argc - first), sizeof(LubeValue));
+    n->is_void = (unsigned char)is_void;
+    n->tag = tag;
+    n->ntag = ntag;
+    n->u.block = block;
+    n->attrs = attrs;
+    n->nattrs = (int)nattrs;
+    for (size_t i = 0; i < nattrs; i++) lube->retain(attrs[i].value);
+    n->kids = many ? (LubeValue *)(attrs + nattrs) : n->few;
     for (int i = first; i < argc; i++) n->kids[n->nkids++] = lube->retain(argv[i]);
     return node;
 }
@@ -175,15 +191,18 @@ static LubeValue make_node(LubeVM *vm, const char *tag, const char *fn, int argc
 FN(f_el) {
     const char *tag = lube->str(argv[0], NULL);
     if (!tag) return lube->error(vm, "el() needs a tag's name (text) first, not %s", lube->a_type(argv[0]));
-    if (!good_name(tag, 0)) return lube->error(vm, "el(): '%s' is not a tag's name", tag);
-    char low[64];
-    size_t n = strlen(tag);
-    for (size_t i = 0; i <= n; i++) low[i] = (char)(tag[i] >= 'A' && tag[i] <= 'Z' ? tag[i] + 32 : tag[i]);
+    char low[NAME_ROOM];
+    int n = good_name(tag, 0, low);
+    if (!n) return lube->error(vm, "el(): '%s' is not a tag's name", tag);
     if (in_list(REFUSED_TAGS, low))
         return lube->error(vm, "el(): <%s> is refused: the page makes its own <html>, <head> and <body>, and runs only "
                                "the scripts and stylesheets on its site (app.page(..., {scripts: [...], styles: [...]}))",
                            low);
-    return make_node(vm, low, "el", argc - 1, argv + 1);
+    char *own = copy_str(low, (size_t)n);
+    LubeValue node = make_node(vm, own, n, in_list(VOID_TAGS, low), "el", argc - 1, argv + 1);
+    if (lube->failed(node)) free(own);
+    else ((Node *)lube->foreign(node, NodeType))->own_tag = 1;
+    return node;
 }
 
 /* raw(html): HTML that goes out as it is. Only for HTML the program made: never for what a request brought. */
@@ -195,7 +214,7 @@ FN(f_raw) {
     LubeValue node = lube->new_foreign(vm, NodeType, &data);
     Node *n = (Node *)data;
     n->kind = N_RAW;
-    n->text = copy_str(s, len);
+    n->u.text = copy_str(s, len);
     n->ntext = len;
     return node;
 }
@@ -203,22 +222,27 @@ FN(f_raw) {
 /* The tag helpers: div(...), p(...)... one C function each (a LubeFn knows only its arguments). field() is
  * <input> (input() and time() are Lube's own). */
 #define TAGS(X)                                                                                                      \
-    X(a) X(abbr) X(article) X(aside) X(audio) X(b) X(blockquote) X(br) X(button) X(canvas) X(caption) X(code)       \
-    X(col) X(colgroup) X(dd) X(del) X(details) X(dfn) X(dialog) X(div) X(dl) X(dt) X(em) X(fieldset)                \
-    X(figcaption) X(figure) X(footer) X(form) X(h1) X(h2) X(h3) X(h4) X(h5) X(h6) X(header) X(hr) X(i) X(img)       \
+    X(a) X(abbr) X(article) X(aside) X(audio) X(b) X(blockquote) X(button) X(canvas) X(caption) X(code)             \
+    X(colgroup) X(dd) X(del) X(details) X(dfn) X(dialog) X(div) X(dl) X(dt) X(em) X(fieldset)                \
+    X(figcaption) X(figure) X(footer) X(form) X(h1) X(h2) X(h3) X(h4) X(h5) X(h6) X(header) X(i)                    \
     X(ins) X(kbd) X(label) X(legend) X(li) X(main) X(mark) X(menu) X(meter) X(nav) X(ol) X(optgroup) X(option)      \
-    X(output) X(p) X(picture) X(pre) X(progress) X(q) X(s) X(samp) X(section) X(select) X(small) X(source) X(span)  \
-    X(strong) X(sub) X(summary) X(sup) X(table) X(tbody) X(td) X(textarea) X(tfoot) X(th) X(thead) X(tr) X(track)  \
-    X(u) X(ul) X(video) X(wbr)
+    X(output) X(p) X(picture) X(pre) X(progress) X(q) X(s) X(samp) X(section) X(select) X(small) X(span)            \
+    X(strong) X(sub) X(summary) X(sup) X(table) X(tbody) X(td) X(textarea) X(tfoot) X(th) X(thead) X(tr)           \
+    X(u) X(ul) X(video)
+#define VOIDS(X) X(br) X(col) X(hr) X(img) X(source) X(track) X(wbr)  /* (in VOID_TAGS: no children) */
 
 #define TAG_FN(t) \
-    FN(t_##t) { return make_node(vm, #t, #t, argc, argv); }
+    FN(t_##t) { return make_node(vm, #t, (int)sizeof #t - 1, 0, #t, argc, argv); }
+#define VOID_FN(t) \
+    FN(t_##t) { return make_node(vm, #t, (int)sizeof #t - 1, 1, #t, argc, argv); }
 TAGS(TAG_FN)
-FN(t_field) { return make_node(vm, "input", "field", argc, argv); }
+VOIDS(VOID_FN)
+FN(t_field) { return make_node(vm, "input", 5, 1, "field", argc, argv); }
 
 static void declare_tags(LubePlugin *plugin) {
 #define TAG_DECLARE(t) lube->function(plugin, #t, t_##t, 0, -1);
     TAGS(TAG_DECLARE)
+    VOIDS(TAG_DECLARE)
     lube->function(plugin, "field", t_field, 0, -1);
     lube->function(plugin, "el", f_el, 1, -1);
     lube->function(plugin, "raw", f_raw, 1, 1);
@@ -283,17 +307,13 @@ static int url_ok(const char *s, size_t n) {
 static void render(Render *r, LubeValue v, int depth);
 
 static void render_attrs(Render *r, const Node *n) {
-    for (int i = 0; i < n->nattrs && !r->failed; i++) {
-        const char *name = n->attrs[i].name;
-        char low[48];
-        size_t j = 0;
-        for (; name[j]; j++) low[j] = (char)(name[j] >= 'A' && name[j] <= 'Z' ? name[j] + 32 : name[j]);
-        low[j] = 0;
-        LubeValue v = n->attrs[i].value;
+    for (int i = 0; i < n->nattrs; i++) {
+        const Attr *a = &n->attrs[i];
+        LubeValue v = a->value;
         int k = lube->kind(v);
-        if (!strncmp(low, "on", 2)) {
+        if (a->what == A_EVENT) {
             if (!r->key) {
-                render_fail(r, "<%s %s=...>: a handler works only in a page (app.page)", n->tag, name);
+                render_fail(r, "<%s %s=...>: a handler works only in a page (app.page)", n->tag, a->name);
                 return;
             }
             if (r->nh == r->caph) {
@@ -304,31 +324,32 @@ static void render_attrs(Render *r, const Node *n) {
             char id[17];
             handler_id(r->key, r->nh, id);
             r->handlers[r->nh++] = lube->retain(v);
-            buf_fmt(&r->out, " data-on-%s=\"%s\"", low + 2, id);
+            buf_str(&r->out, " data-on-");
+            for (const char *p = a->name + 2; *p; p++) {
+                char c = (char)(*p >= 'A' && *p <= 'Z' ? *p + 32 : *p);
+                buf_add(&r->out, &c, 1);
+            }
+            buf_fmt(&r->out, "=\"%s\"", id);
             continue;
         }
         if (k == LUBE_NOTHING || (k == LUBE_BOOL && !lube->truthy(v))) continue;
-        if (!strcmp(low, "style") && !r->inline_styles) {
+        if (a->what == A_STYLE && !r->inline_styles) {
             render_fail(r, "<%s style=...>: the page's CSP blocks inline styles: use a class and a stylesheet "
                            "(app.page(..., {styles: [...]})), or App({policy: {inline_styles: true}})", n->tag);
             return;
         }
         buf_add(&r->out, " ", 1);
-        buf_str(&r->out, strcmp(name, "key") ? name : "data-key");  /* key: matches a list's items as they move */
+        buf_add(&r->out, a->name, (size_t)a->len);
         if (k == LUBE_BOOL) continue;  /* true: the attribute alone */
-        char num[64];
-        size_t len;
-        const char *s;
-        if (k == LUBE_NUMBER) {
-            lube->format_number(lube->number(v), num, sizeof num);
-            s = num;
-            len = strlen(num);
-        } else {
-            s = lube->str(v, &len);
-        }
-        if (in_list(URL_ATTRS, low) && !url_ok(s, len)) s = "about:invalid#refused", len = strlen(s);
         buf_add(&r->out, "=\"", 2);
-        buf_escape(&r->out, s, len);
+        if (k == LUBE_NUMBER) {
+            buf_number(&r->out, lube->number(v));
+        } else {
+            size_t len;
+            const char *s = lube->str(v, &len);
+            if (a->what == A_URL && !url_ok(s, len)) s = "about:invalid#refused", len = strlen(s);
+            buf_escape(&r->out, s, len);
+        }
         buf_add(&r->out, "\"", 1);
     }
 }
@@ -349,24 +370,37 @@ static void render(Render *r, LubeValue v, int depth) {
         const char *s = lube->str(v, &len);
         buf_escape(&r->out, s, len);
     } else if (k == LUBE_NUMBER) {
-        char num[64];
-        lube->format_number(lube->number(v), num, sizeof num);
-        buf_str(&r->out, num);
+        buf_number(&r->out, lube->number(v));
     } else if (k == LUBE_LIST) {
         size_t len = lube->list_len(v);
         for (size_t i = 0; i < len && !r->failed; i++) render(r, lube->list_get(v, i), depth + 1);
     } else if ((n = (const Node *)lube->foreign(v, NodeType)) != NULL) {
         if (n->kind == N_RAW) {
-            buf_add(&r->out, n->text, n->ntext);
+            buf_add(&r->out, n->u.text, n->ntext);
             return;
         }
-        buf_add(&r->out, "<", 1);
-        buf_str(&r->out, n->tag);
-        render_attrs(r, n);
-        buf_add(&r->out, ">", 1);
+        size_t ntag = (size_t)n->ntag;
+        buf_need(&r->out, ntag + 2);
+        char *to = r->out.p + r->out.n;
+        *to++ = '<';
+        to = put(to, n->tag, ntag);
+        *to = '>';
+        r->out.n += ntag + 1;
+        if (n->nattrs) {
+            render_attrs(r, n);
+            buf_add(&r->out, ">", 1);
+        } else {
+            r->out.n++;
+        }
         if (n->is_void) return;
         for (int i = 0; i < n->nkids && !r->failed; i++) render(r, n->kids[i], depth + 1);
-        buf_fmt(&r->out, "</%s>", n->tag);
+        buf_need(&r->out, ntag + 3);
+        to = r->out.p + r->out.n;
+        *to++ = '<';
+        *to++ = '/';
+        to = put(to, n->tag, ntag);
+        *to = '>';
+        r->out.n += ntag + 3;
     } else if (is_component(v)) {
         LubeValue view = lube->call_method(r->vm, v, "view", 0, NULL);
         if (lube->failed(view)) {
