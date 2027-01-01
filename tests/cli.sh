@@ -204,6 +204,24 @@ NCW="${LUBE_NATIVE_CFLAGS:+$LUBE_NATIVE_CFLAGS }-Werror"
 run "native hardening: as a script" "$LUBE" tests/cli/native_hardening.lube
 run "native hardening: built (-Werror)" sh -c 'LUBE_SRC="$3/" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native tests/cli/native_hardening.lube -o "$2/nh_app" && "$2/nh_app"' sh "$ABS" "$TMP" "$SRC" "$NCW"
 run "native hardening: --fast built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_hardening.lube -o "$2/nh_fast" && "$2/nh_fast"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: Bytes, as a script" "$LUBE" tests/cli/native_bytes.lube
+run "native: Bytes, built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native tests/cli/native_bytes.lube -o "$2/bytes_app" && "$2/bytes_app"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: Bytes, --fast built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_bytes.lube -o "$2/bytes_fast" && "$2/bytes_fast"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: Bytes in loops, as a script" "$LUBE" tests/cli/native_bytes_loops.lube
+run "native: Bytes in loops, built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native tests/cli/native_bytes_loops.lube -o "$2/loops_app" && "$2/loops_app"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: Bytes in loops, --fast built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_bytes_loops.lube -o "$2/loops_fast" && "$2/loops_fast"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: the order of things, as a script" "$LUBE" tests/cli/native_order.lube
+run "native: the order of things, built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native tests/cli/native_order.lube -o "$2/order_app" && "$2/order_app"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: the order of things, --fast built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_order.lube -o "$2/order_fast" && "$2/order_fast"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: places that depend on what is read, as a script" "$LUBE" tests/cli/native_ranges.lube
+run "native: places that depend on what is read, built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native tests/cli/native_ranges.lube -o "$2/ranges_app" && "$2/ranges_app"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: places that depend on what is read, --fast built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_ranges.lube -o "$2/ranges_fast" && "$2/ranges_fast"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: places checked before, as a script" "$LUBE" tests/cli/native_checks.lube
+run "native: places checked before, built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native tests/cli/native_checks.lube -o "$2/chk_app" && "$2/chk_app"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: places checked before, --fast built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_checks.lube -o "$2/chk_fast" && "$2/chk_fast"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: how large values can be, as a script" "$LUBE" tests/cli/native_wide.lube
+run "native: how large values can be, built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native tests/cli/native_wide.lube -o "$2/wide_app" && "$2/wide_app"' sh "$ABS" "$TMP" "$SRC" "$NCW"
+run "native: how large values can be, --fast built (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_wide.lube -o "$2/wide_fast" && "$2/wide_fast"' sh "$ABS" "$TMP" "$SRC" "$NCW"
 run "native hardening: --small --native (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --small --native tests/cli/native_small_hardening.lube -o "$2/nh_small" && "$2/nh_small"' sh "$ABS" "$TMP" "$SRC" "$NCW"
 run "native hardening: AOT main (-Werror)" sh -c 'LUBE_SRC="$3" LUBE_NATIVE_CFLAGS="$4" "$1" --build --native --fast tests/cli/native_aot_hardening.lube -o "$2/nh_aot" && "$2/nh_aot"' sh "$ABS" "$TMP" "$SRC" "$NCW"
 printf 'fn boom(x: Number): Number => 10 / x\nprint("before", boom(0))\n' >"$TMP/aot_bail.lube"
@@ -249,6 +267,17 @@ printf 'import "lib/double"\nfn work(n: Number): Number => double(n) + 1\nprint(
 mkdir -p "$TMP/lib"
 printf 'fn double(n: Number): Number => n * 2\n' >"$TMP/lib/double.lube"
 run "a built program with isolates" sh -c '"$1" --build "$2/iso.lube" -o "$2/iso" >/dev/null && rm -r "$2/lib" && cd / && "$2/iso" x y' sh "$ABS" "$TMP"
+# (more functions than its table of read code begins with, and an isolate that starts others, with the modules it carries)
+mkdir -p "$TMP/many/lib"
+printf 'fn double(n: Number): Number => n * 2\n' >"$TMP/many/lib/double.lube"
+{
+    printf 'import "lib/double"\n'
+    awk 'BEGIN { for (i = 0; i < 300; i++) printf "fn f%d(n: Number): Number => double(n) + %d\n", i, i }'
+    printf 'fn outer(n: Number): Number => sum(parallel_map([n, n + 1], f299)) + spawn(f7, n).join()\n'
+    printf 'print(f0(1), f150(1), f299(1), spawn(outer, 5).join())\n'
+} >"$TMP/many/many.lube"
+run "a built program with many functions, and isolates in isolates" sh -c '"$1" --build "$2/many/many.lube" -o "$2/many/app" >/dev/null && cd / && "$2/many/app"' sh "$ABS" "$TMP"
+run "the same built with --native: its functions come compiled" sh -c 'LUBE_SRC="$3" "$1" --build --native "$2/many/many.lube" -o "$2/many/app_native" >/dev/null && rm -r "$2/many/lib" && cd / && "$2/many/app_native"' sh "$ABS" "$TMP" "$SRC"
 feed "isolates from the REPL" 'fn sq(n) => n * n\nspawn(sq, 9).join()\n' "$LUBE"
 feed "REPL overriding 3-arg get after compiling OP_GET_DEFAULT" 'fn cg(m) => get(m, "a", 9)\nfn get(m, k, d) => d + 1\ncg({})\n' "$LUBE"
 

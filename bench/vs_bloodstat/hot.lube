@@ -1,0 +1,243 @@
+// hot.blood: the newest events, in memory and in columns. When it is full it becomes a part file.
+import "pull"
+
+imut PART_ROWS = 60000                 // A table with this many events is full.
+imut MAX_ROWS = 65534
+imut PART_COLUMNS = 1500
+imut PART_BYTES = 64000000
+imut MAX_COLUMNS = 5000
+imut MAX_VALUES = 65535
+imut COL_EVENT = 0
+imut COL_PERSON = 1
+imut COL_SESSION = 2
+
+// Role
+imut KEEP = 0; imut DROP = 1; imut TOKEN = 2; imut PERSON = 3; imut ANON = 4; imut ALIAS = 5; imut ERRORS = 6; imut MERGE = 7; imut HEAT = 8; imut SCROLL = 9
+
+// Hot is the struct at ROOT of a heap, with what ingest.lube needs for the request it is reading:
+imut TS = 256                          // the Vecs ts (f64), uuids, cols (Column)
+imut UUIDS = 268
+imut COLS = 280
+imut BY_KEY = 292                      // a Dict: the code of a name is its column + 1
+imut SIZE = 340
+imut MADE = 344
+imut OVER = 348
+imut SEED = 352                        // u64 seed and salt
+imut SALT = 360
+imut WORDS = 368                       // a Vec of the names that the code knows: u8 id, u8 length, text
+imut MARK_ROWS = 380                   // Mark: u32 rows, size, made, and the Vec values
+imut MARK_SIZE = 384
+imut MARK_MADE = 388
+imut MARK_VALUES = 392
+imut ROW = 404                         // Row: ten u32 (see ingest.lube), and the Vecs anon @40 and alias @52
+imut ENVELOPE = 468                    // Envelope: the Vecs exact (f64 row, time), joins, and the hashes of new people and sessions; u32 @48: a number to spell
+imut TEXTS = 528                       // what trouble.lube puts together: twelve Vecs
+imut HOT_SIZE = 448
+// Column: dict @0, the Vecs codes (u16) @48 and numbers (u32) @60, u32 role @72, last @76, next @80
+imut COLUMN = 88
+
+// Hot.new, for an empty heap.
+fn hot_new(&h: Bytes, seed: Bytes, salt: Bytes, words: Bytes) {
+  heap_new(&h, HOT_SIZE)
+  h.pack("u64", seed.unpack("u64", 0), SEED)
+  h.pack("u64", salt.unpack("u64", 0), SALT)
+  push_bytes(&h, WORDS, words)
+  for i in 0..3 { add_word_column(&h, 30 + i) }
+}
+// The names and their numbers: 1 to 12 are fields of an event, 30 and up are columns, 50 and up are fields of an error,
+// 100 + n are properties with role n.
+fn hot_words(): Bytes {
+  mut out = Bytes()
+  imut add = [[1, "event"], [2, "properties"], [3, "distinct_id"], [3, "$distinct_id"], [4, "uuid"], [5, "timestamp"], [6, "sent_at"],
+    [7, "api_key"], [7, "token"], [7, "$token"], [8, "batch"], [9, "$set"], [10, "$set_once"], [11, "session_id"], [12, "offset"],
+    [30, ".event"], [31, ".distinct_id"], [32, "$session_id"], [33, "$set"], [34, "$set_once"], [35, "$issue"], [36, "$issue_type"],
+    [37, "$issue_message"], [38, "$issue_place"], [39, "$issue_at"], [40, "$exception_type"], [41, "$exception_message"],
+    [42, "$exception_fingerprint"], [43, "$group_type"],
+    [50, "type"], [51, "value"], [52, "stacktrace"], [53, "frames"], [54, "resolved"], [55, "source"], [56, "resolved_name"],
+    [57, "function"], [58, "filename"], [59, "line"], [60, "lineno"], [61, "in_app"], [62, "chunk_id"], [63, "colno"],
+    [70, "$exception"], [71, "$ai_generation"], [72, "$ai_embedding"], [73, "$$heatmap"], [74, "$groupidentify"],
+    [75, "$identify"], [76, "$create_alias"], [77, "$merge_dangerously"],
+    [102, "token"], [102, "$token"], [103, "distinct_id"], [104, "$anon_distinct_id"], [105, "alias"], [106, "$exception_list"],
+    [107, "$set"], [107, "$set_once"], [108, "$heatmap_data"], [109, "$prev_pageview_max_scroll"],
+    [101, "$insert_id"], [101, "$time"], [101, "$lib_rate_limit_remaining_tokens"], [101, "$initialization_time"],
+    [101, "$config_defaults"], [101, "$sdk_dist_channel"], [101, "$configured_session_timeout_ms"],
+    [101, "$autocapture_disabled_server_side"], [101, "$web_vitals_enabled_server_side"], [101, "$web_vitals_allowed_metrics"],
+    [101, "$dead_clicks_enabled_server_side"], [101, "$exception_capture_enabled_server_side"]]
+  for w in add { out.push(w[0]); out.push(len(w[1])); out.push(Bytes(w[1])) }
+  return out
+}
+// The number between lo and hi of a name, or 0.
+fn word_id(h: Bytes, name: Bytes, lo: Number, hi: Number): Number {
+  mut p = h.unpack("u32", WORDS)
+  imut end = p + h.unpack("u32", WORDS + 4)
+  while p < end {
+    imut n = h[p + 1]
+    if n == len(name) and h[p] >= lo and h[p] <= hi and h.slice(p + 2, p + 2 + n) == name { return h[p] }
+    p += 2 + n
+  }
+  return 0
+}
+// The place of a name that the code knows: of its length, with the text behind it.
+fn word_at(h: Bytes, id: Number): Number {
+  mut p = h.unpack("u32", WORDS)
+  while h[p] != id { p += 2 + h[p + 1] }
+  return p + 1
+}
+fn role_of(h: Bytes, key: Bytes): Number {
+  imut id = word_id(h, key, 101, 109)
+  if id > 0 { return id - 100 }
+  if len(key) >= 11 and key.unpack("u64", 0) == uint64("7090183549351129892") and key[8] == 117 and key[9] == 103 and key[10] == 95 { return DROP }  // $sdk_debug_
+  if len(key) >= 7 and key.unpack("u32", 0) == 1650811940 and key[4] == 117 and key[5] == 103 and key[6] == 95 { return DROP }        // $debug_
+  return KEEP
+}
+
+fn hot_rows(h: Bytes): Number => h.unpack("u32", TS + 4) >> 3
+fn hot_cols(h: Bytes): Number => floor(h.unpack("u32", COLS + 4) / COLUMN)
+fn column_at(h: Bytes, c: Number): Number => h.unpack("u32", COLS) + c * COLUMN
+fn code_at(h: Bytes, c: Number, row: Number): Number {
+  imut col = column_at(h, c)
+  if row * 2 >= h.unpack("u32", col + 52) { return 0 }
+  return h.unpack("u16", h.unpack("u32", col + 48) + row * 2)
+}
+// Hot.text_at: the text of a property of the newest event, without its tag. In x, which is empty if there is none.
+fn text_at(h: Bytes, name: Number, &x: Bytes) {
+  x.clear()
+  imut at = word_at(h, name)
+  imut c = find_column(h, h.slice(at + 1, at + 1 + h[at]))
+  if c < 0 { return }
+  imut code = code_at(h, c, hot_rows(h) - 1)
+  if code > 0 { entry_push(h, column_at(h, c), code, &x) }
+}
+// dict.blood's entry_text
+fn entry_push(h: Bytes, d: Number, code: Number, &x: Bytes) {
+  imut from = dict_from(h, d, code)
+  imut to = dict_to(h, d, code)
+  if to - from == 17 and h[from] == 117 { push_uuid(&x, h.slice(from + 1, to)) } else { x.push(h.slice(from + 1, to)) }
+}
+fn is_full(h: Bytes): Bool => hot_rows(h) >= PART_ROWS or hot_cols(h) >= PART_COLUMNS or h.unpack("u32", SIZE) >= PART_BYTES
+
+imut NO_SEED = 0
+fn find_column(h: Bytes, name: Bytes): Number => dict_find_hash(h, BY_KEY, 115, name, num(name.wyhash(NO_SEED) >> 32)) - 1
+fn add_column(&h: Bytes, name: Bytes): Number {
+  imut i = dict_add(&h, BY_KEY, 115, name, num(name.wyhash(NO_SEED) >> 32)) - 1
+  imut role = role_of(h, name)
+  vec_fill(&h, COLS, (i + 1) * COLUMN, 0)
+  h.pack("u32", role, column_at(h, i) + 72)
+  return i
+}
+fn add_word_column(&h: Bytes, id: Number) {
+  mut x = Bytes()
+  imut at = word_at(h, id)
+  x.push(h.slice(at + 1, at + 1 + h[at]))
+  add_column(&h, x.slice(0))
+}
+// The column for a property. Events of one kind name their properties in the same order, so the column after `prev` is
+// nearly always the one that came after it last time.
+fn hot_column(&h: Bytes, prev: Number, key: Bytes): Number {
+  imut guess = h.unpack("u32", column_at(h, prev) + 80)
+  if guess >= COL_SESSION and key_is(h, guess, key) { return guess }
+  mut at = 0
+  if len(key) > 0 and key[0] == 46 {                    // The columns with a dot are ours. A property with such a name gets another one.
+    mut name = Bytes()
+    name.push(46)
+    name.push(key)
+    at = find_column(h, name.slice(0))
+    if at < 0 { at = add_column(&h, name.slice(0)) }
+  } else {
+    at = find_column(h, key)
+    if at < 0 { at = add_column(&h, key) }
+  }
+  h.pack("u32", at, column_at(h, prev) + 80)
+  return at
+}
+fn key_is(h: Bytes, c: Number, key: Bytes): Bool {
+  imut ends = h.unpack("u32", BY_KEY + 12)
+  imut from = h.unpack("u32", ends + c * 4 - 4) + 1
+  imut size = h.unpack("u32", ends + c * 4) - from
+  if size != len(key) { return false }
+  imut at = h.unpack("u32", BY_KEY) + from
+  return h.slice(at, at + size) == key
+}
+// Starts the row of an event, with an empty id. Its values follow with hot_put.
+fn hot_begin(&h: Bytes, ts: Number) {
+  push_f64(&h, TS, ts)
+  push_f64(&h, UUIDS, 0)
+  push_f64(&h, UUIDS, 0)
+}
+// Sets a value of the newest row. Returns whether the value is new in this column.
+fn hot_put(&h: Bytes, c: Number, tag: Number, text: Bytes): Bool {
+  imut row = hot_rows(h) - 1
+  imut col = column_at(h, c)
+  imut had = dict_len(h, col)
+  imut last = h.unpack("u32", col + 76)
+  mut code = last
+  if last == 0 or not dict_is(h, col, last, tag, text) {
+    code = dict_add(&h, col, tag, text, num(text.wyhash(wrapping_add(h.unpack("u64", SEED), tag)) >> 32))
+    if code > MAX_VALUES { h.pack("u32", 1, OVER); code = 0 }
+    h.pack("u32", code, col + 76)
+  }
+  imut n = h.unpack("u32", col + 52) >> 1
+  if n > row { h.pack("u16", code, h.unpack("u32", col + 48) + row * 2) }
+  else {
+    if n < row { vec_fill(&h, col + 48, row * 2, 0) }
+    push_u16(&h, col + 48, code)
+  }
+  if dict_len(h, col) == had { return false }
+  h.pack("u32", h.unpack("u32", SIZE) + len(text) + 16, SIZE)
+  return true
+}
+// Takes the newest events out again, down to `rows`. Their values may stay in the tables, unused.
+fn hot_truncate(&h: Bytes, rows: Number) {
+  vec_cut(&h, TS, rows * 8)
+  vec_cut(&h, UUIDS, rows * 16)
+  for c in 0..hot_cols(h) { vec_cut(&h, column_at(h, c) + 48, rows * 2); h.pack("u32", 0, column_at(h, c) + 76) }
+}
+fn hot_mark(&h: Bytes) {
+  h.pack("u32", hot_rows(h), MARK_ROWS)
+  h.pack("u32", h.unpack("u32", SIZE), MARK_SIZE)
+  h.pack("u32", h.unpack("u32", MADE), MARK_MADE)
+  vec_cut(&h, MARK_VALUES, 0)
+  for c in 0..hot_cols(h) { push_u32(&h, MARK_VALUES, dict_len(h, column_at(h, c))) }
+}
+// Goes back to how the table was: without the events, the properties and the values that came after.
+fn hot_undo(&h: Bytes) {
+  hot_truncate(&h, h.unpack("u32", MARK_ROWS))
+  imut cols = h.unpack("u32", MARK_VALUES + 4) >> 2
+  for c in cols..hot_cols(h) { for v in 0..6 { vec_drop(&h, column_at(h, c) + v * 12) } }
+  dict_cut(&h, BY_KEY, cols)
+  vec_cut(&h, COLS, cols * COLUMN)
+  for c in 0..cols {
+    imut col = column_at(h, c)
+    imut values = h.unpack("u32", h.unpack("u32", MARK_VALUES) + c * 4)
+    if h.unpack("u32", col + 80) >= cols { h.pack("u32", 0, col + 80) }
+    dict_cut(&h, col, values)
+    vec_cut(&h, col + 60, values * 4)
+  }
+  h.pack("u32", h.unpack("u32", MARK_SIZE), SIZE)
+  h.pack("u32", h.unpack("u32", MARK_MADE), MADE)
+  h.pack("u32", 0, OVER)
+}
+// Takes rows out of the middle. `gone` (u32) says which, in order, counted from the mark.
+fn leave_out(&h: Bytes, gone: Bytes) {
+  if len(gone) == 0 { return }
+  imut start = h.unpack("u32", MARK_ROWS)
+  imut first = start + gone.unpack("u32", 0)
+  imut rows = hot_rows(h)
+  for c in -2..hot_cols(h) {                            // (-2: the times, -1: the ids)
+    mut v = TS
+    mut w = 8
+    if c == -1 { v = UUIDS; w = 16 }
+    if c >= 0 { v = column_at(h, c) + 48; w = 2; h.pack("u32", 0, column_at(h, c) + 76) }
+    imut at = h.unpack("u32", v)
+    imut count = min(rows, floor(h.unpack("u32", v + 4) / w))
+    if count <= first { continue }
+    mut k = 0
+    mut n = first
+    for r in first..count {
+      if k * 4 < len(gone) and start + gone.unpack("u32", k * 4) == r { k += 1; continue }
+      for b in 0..w { h[at + n * w + b] = h[at + r * w + b] }
+      n += 1
+    }
+    vec_cut(&h, v, n * w)
+  }
+}

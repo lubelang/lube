@@ -24,12 +24,13 @@
  * imports, global variables, `on` blocks), then calls f.
  *
  * One lock (the "world") guards every channel and handle. A waiting isolate
- * is counted as blocked; any change that could let one go on (a send, a
- * receive making room, a close, an isolate ending) resets that count and
- * wakes them all to look again. So when an isolate is about to wait while
- * every other one is already waiting, with nothing changed since they
- * looked, nothing can ever wake it: that is a deadlock, and it gets an
- * error instead of hanging.
+ * is counted as blocked until what could let it go on happens: a send or a
+ * receive making room wakes one that waits for that channel, a close all of
+ * them, and an isolate ending those that wait for an isolate. So when an
+ * isolate is about to wait while every other one is already waiting, nothing
+ * can ever wake it: that is a deadlock, and it gets an error instead of
+ * hanging. When the last one that was running ends instead, it wakes one of
+ * the others, which then finds the same.
  */
 #include "lube.h"
 
@@ -44,28 +45,29 @@
 
 static LubeLock *world;     /* made by the main isolate before any other exists */
 static int running = 1;     /* isolates alive: the main one and every one not yet ended */
-static int blocked;         /* isolates waiting, with nothing changed since they looked */
+static int world_blocked;   /* isolates waiting on world->cond at current epoch */
+static int chan_blocked;    /* isolates currently sleeping on a Channel condvar */
 static unsigned long epoch; /* counts changes */
 static int leaked;          /* an isolate's leak check failed (LUBE_CHECK_LEAKS builds) */
 static int doomed;          /* the program has ended with every isolate left waiting */
 
 static void world_init(void) { lube_lock_once(&world); }
 
-/* Something a waiter may want happened (world lock held). */
+/* Something a waiter on `world` (isolate completion/doomed) may want happened (world lock held). */
 static void changed(void) {
+    world_blocked = 0;
     epoch++;
-    blocked = 0;
     lock_notify(world);
 }
 
-/* Waits until something changes (world lock held). Returns 0 instead when
- * every other isolate is waiting too: then nothing can ever wake this one. */
+/* Waits on `world` until something changes (world lock held). Returns 0 when
+ * every other isolate is waiting too: nothing can ever wake this one. */
 static int await_change(void) {
-    if (doomed || blocked + 1 >= running) return 0;
-    blocked++;
+    if (doomed || world_blocked + chan_blocked + 1 >= running) return 0;
+    world_blocked++;
     unsigned long seen = epoch;
-    while (epoch == seen) lock_wait(world);
-    return 1;
+    while (epoch == seen && !doomed) lock_wait(world);
+    return !doomed;
 }
 
 /* await_change for an isolate (world lock held): 0 after a deadlock, with
@@ -100,6 +102,12 @@ typedef struct Channel {
     int refs;                   /* wrappers (in any isolate) and messages holding it */
     int qrefs;                  /* references from messages currently queued inside channels */
     int mark;                   /* cycle sweep when refs > 0 && refs == qrefs */
+    int recv_waiters;
+    int send_waiters;
+    int recv_woken;
+    int send_woken;
+    LubeCond *recv_cond;
+    LubeCond *send_cond;
     struct Channel *prev, *next;
 } Channel;
 
@@ -452,6 +460,8 @@ void channel_release(Channel *ch) {
     while (dead_chs) {
         Channel *c = dead_chs;
         dead_chs = c->next;
+        cond_free(c->recv_cond);
+        cond_free(c->send_cond);
         free(c);
     }
 }
@@ -460,6 +470,59 @@ static Channel *channel_arg(Interp *I, const char *fn, Value v) {
     if (IS_CHANNEL(v)) return AS_CHANNEL(v)->ch;
     lube_error(I, "%s() needs a Channel, not %s", fn, a_type(v));
     return NULL;
+}
+
+static void channel_signal_one(LubeCond *cond, int *waiters, int *woken) {
+    if (*waiters > 0 && cond) {
+        (*waiters)--;
+        (*woken)++;
+        chan_blocked--;
+        cond_signal(cond);
+    }
+}
+
+static void channel_wake_all(LubeCond *cond, int *waiters, int *woken) {
+    if (*waiters > 0 && cond) {
+        chan_blocked -= *waiters;
+        *woken += *waiters;
+        *waiters = 0;
+        cond_broadcast(cond);
+    }
+}
+
+/* Wakes one isolate that waits for a channel, for it to look again and find a deadlock (world lock held). */
+static void wake_one_channel(void) {
+    Channel *c = all_channels;
+    while (c && !c->recv_waiters && !c->send_waiters) c = c->next;
+    if (!c) return;  /* LCOV_EXCL_LINE: called only when some isolate does */
+    if (c->recv_waiters) channel_signal_one(c->recv_cond, &c->recv_waiters, &c->recv_woken);
+    else channel_signal_one(c->send_cond, &c->send_waiters, &c->send_woken);
+}
+
+static int wait_channel(Interp *I, Channel *ch, int for_send) {
+    if (doomed || world_blocked + chan_blocked + 1 >= running) {
+        lock_release(world);
+        lube_error(I, "deadlock: every isolate is waiting (for a channel that nothing will send to or close, or for a join)");
+        return 0;
+    }
+    LubeCond **cp = for_send ? &ch->send_cond : &ch->recv_cond;
+    if (!*cp) *cp = cond_new();
+    int *wp = for_send ? &ch->send_waiters : &ch->recv_waiters;
+    int *kp = for_send ? &ch->send_woken : &ch->recv_woken;
+    chan_blocked++;
+    (*wp)++;
+    cond_wait(*cp, world);
+    if (*kp > 0) (*kp)--;
+    else {  /* LCOV_EXCL_START: the system woke it with nothing sent, which it may */
+        (*wp)--;
+        chan_blocked--;
+    }  /* LCOV_EXCL_STOP */
+    if (doomed) {
+        lock_release(world);
+        lube_error(I, "deadlock: every isolate is waiting (for a channel that nothing will send to or close, or for a join)");
+        return 0;
+    }
+    return 1;
 }
 
 /* Takes the next message off ch, waiting for one. 1 = got it (in *out),
@@ -473,7 +536,7 @@ static int channel_get(Interp *I, Channel *ch, Message **out) {
             if (!ch->head) ch->tail = NULL;
             ch->count--;
             msg_qrefs(m, -1);
-            changed();  /* there is room for a waiting sender */
+            if (ch->capacity) channel_signal_one(ch->send_cond, &ch->send_waiters, &ch->send_woken);
             lock_release(world);
             *out = m;
             return 1;
@@ -482,7 +545,7 @@ static int channel_get(Interp *I, Channel *ch, Message **out) {
             lock_release(world);
             return 0;
         }
-        if (!wait_change(I)) return -1;
+        if (!wait_channel(I, ch, 0)) return -1;
     }
 }
 
@@ -502,6 +565,9 @@ NATIVE(n_channel) {
     ch->refs = 1;
     ch->qrefs = 0;
     ch->mark = 0;
+    ch->recv_waiters = ch->send_waiters = 0;
+    ch->recv_woken = ch->send_woken = 0;
+    ch->recv_cond = ch->send_cond = NULL;
     lock_acquire(world);
     ch->prev = NULL;
     ch->next = all_channels;
@@ -528,7 +594,7 @@ NATIVE(n_send) {
             return lube_error(I, "cannot send: the channel is closed");
         }
         if (!ch->capacity || ch->count < ch->capacity) break;
-        if (!wait_change(I)) {  /* full, and nothing will ever receive */
+        if (!wait_channel(I, ch, 1)) {  /* full, and nothing will ever receive */
             message_free(m);
             return ERR_VAL;
         }
@@ -538,7 +604,7 @@ NATIVE(n_send) {
     ch->tail = m;
     ch->count++;
     msg_qrefs(m, 1);
-    changed();
+    channel_signal_one(ch->recv_cond, &ch->recv_waiters, &ch->recv_woken);
     lock_release(world);
     return NIL_VAL;
 }
@@ -570,7 +636,7 @@ NATIVE(n_try_receive) {  /* a value if one is waiting, else the default: never w
         if (!ch->head) ch->tail = NULL;
         ch->count--;
         msg_qrefs(m, -1);
-        changed();
+        if (ch->capacity) channel_signal_one(ch->send_cond, &ch->send_waiters, &ch->send_woken);
     }
     lock_release(world);
     if (!m) return retain(argv[1]);
@@ -585,7 +651,8 @@ NATIVE(n_close) {
     if (!ch) return ERR_VAL;
     lock_acquire(world);
     ch->closed = 1;
-    changed();
+    channel_wake_all(ch->recv_cond, &ch->recv_waiters, &ch->recv_woken);
+    channel_wake_all(ch->send_cond, &ch->send_waiters, &ch->send_woken);
     lock_release(world);
     return NIL_VAL;
 }
@@ -620,12 +687,6 @@ int channel_next(Interp *I, Value v, Value *out) {
 
 /* ---------- isolates ---------- */
 
-struct ProgFile {               /* a source the program ran, kept for new isolates */
-    char *path;
-    char *text;
-    size_t len;
-};
-
 typedef struct Program {        /* what a new isolate loads: shared by the isolates started together */
     int refs;
     struct ProgFile *files;     /* the top-level sources, in order */
@@ -658,7 +719,7 @@ static const char *shown(const char *key) {
     return p ? p + 2 : key;
 }
 
-void lube_note_program(Interp *I, const char *path, const char *text, size_t len) {
+void lube_note_program_ro(Interp *I, const char *path, const char *text, size_t len, int borrowed) {
     if (!lube_name_used("spawn") && !lube_name_used("parallel_map")) return;
     if (I->nprogram == I->cap_program) {
         I->cap_program = I->cap_program ? I->cap_program * 2 : 4;
@@ -666,8 +727,13 @@ void lube_note_program(Interp *I, const char *path, const char *text, size_t len
     }
     struct ProgFile *f = &I->program[I->nprogram++];
     f->path = copy_text(path, strlen(path));
-    f->text = copy_text(text, len);
+    f->text = borrowed ? (char *)text : copy_text(text, len);
     f->len = len;
+    f->borrowed = (unsigned char)borrowed;
+}
+
+void lube_note_program(Interp *I, const char *path, const char *text, size_t len) {
+    lube_note_program_ro(I, path, text, len, 0);
 }
 
 static void program_release(Program *p);
@@ -680,7 +746,7 @@ void lube_free_program(Interp *I) {
     }
     for (int i = 0; i < I->nprogram; i++) {
         free(I->program[i].path);
-        free(I->program[i].text);
+        if (!I->program[i].borrowed) free(I->program[i].text);
     }
     free(I->program);
 }
@@ -701,6 +767,7 @@ static Program *snapshot(Interp *I) {
         p->files[i].path = copy_text(f->path, strlen(f->path));
         p->files[i].len = reloaded ? AS_STRING(now)->length : f->len;
         p->files[i].text = copy_text(reloaded ? AS_STRING(now)->chars : f->text, p->files[i].len);
+        p->files[i].borrowed = 0;
     }
     p->nbundle = 0;
     p->bundle = NULL;
@@ -713,6 +780,16 @@ static Program *snapshot(Interp *I) {
             f->path = copy_text(AS_STRING(e->key)->chars, AS_STRING(e->key)->length);
             f->len = AS_STRING(e->value)->length;
             f->text = copy_text(AS_STRING(e->value)->chars, f->len);
+            f->borrowed = 0;
+        }
+    } else if (I->ro_bundle && I->nro_bundle > 0) {
+        p->bundle = xmalloc(sizeof(struct ProgFile) * (size_t)I->nro_bundle);
+        for (int i = 0; i < I->nro_bundle; i++) {
+            struct ProgFile *f = &p->bundle[p->nbundle++];
+            f->path = copy_text(I->ro_bundle[i].path, strlen(I->ro_bundle[i].path));
+            f->len = I->ro_bundle[i].len;
+            f->text = copy_text(I->ro_bundle[i].text, f->len);
+            f->borrowed = 0;
         }
     }
     Value args;
@@ -817,19 +894,16 @@ static void isolate_main(void *arg) {
     for (int i = 0; i < p->nargs; i++) list_push(args, OBJ_VAL(new_string(p->args[i], strlen(p->args[i]))));
     lube_define(I, "args", OBJ_VAL(args));
     if (p->nbundle) {
-        I->bundle = new_map();
-        for (int i = 0; i < p->nbundle; i++)
-            map_set(I->bundle, OBJ_VAL(new_string(p->bundle[i].path, strlen(p->bundle[i].path))),
-                    OBJ_VAL(new_string(p->bundle[i].text, p->bundle[i].len)));
+        I->ro_bundle = p->bundle;
+        I->nro_bundle = p->nbundle;
     }
     char *error = NULL;
     Message *result = NULL;
     I->starting = 1;  /* the program's declarations: functions, classes, imports, globals */
     for (int i = 0; i < p->nfiles && !error; i++)
-        if (lube_run_declarations(I, p->files[i].path, p->files[i].text, p->files[i].len) != 0)
+        if (lube_run_declarations_ro(I, p->files[i].path, p->files[i].text, p->files[i].len) != 0)
             error = IS_NIL(I->error_val) ? copy_text("the program has errors", 22) : take_error(I);
     I->starting = 0;
-    program_release(p);
     if (!error) {
         Value r = run_entry(I, iso);
         if (IS_ERR(r)) {
@@ -845,6 +919,7 @@ static void isolate_main(void *arg) {
         }
     }
     size_t alive = lube_free(I);
+    program_release(p);
     lube_pool_drain();  /* (its thread ends: the main one's goes with the process) */
 #ifdef LUBE_CHECK_LEAKS
     if (alive) lube_print(1, "lube: leak check failed in an isolate: %lu objects still alive\n", (unsigned long)alive);
@@ -861,6 +936,7 @@ static void isolate_main(void *arg) {
     iso->done = 1;
     running--;
     changed();
+    if (chan_blocked >= running) wake_one_channel();  /* (nobody else is left to send, receive or close) */
     lock_release(world);
     isolate_release(iso);  /* the thread's reference */
 }
@@ -872,13 +948,17 @@ void lube_wait_isolates(void) {
     world_init();
     lock_acquire(world);
     while (running > 1) {
-        if (!doomed && blocked + 1 >= running) {  /* every one left is waiting: wake them to a deadlock error */
+        if (!doomed && world_blocked + chan_blocked + 1 >= running) {  /* every one left is waiting: wake them to a deadlock error */
             doomed = 1;
             changed();
+            for (Channel *c = all_channels; c; c = c->next) {
+                channel_wake_all(c->recv_cond, &c->recv_waiters, &c->recv_woken);
+                channel_wake_all(c->send_cond, &c->send_waiters, &c->send_woken);
+            }
         }
-        blocked++;  /* the main isolate waits too */
+        world_blocked++;  /* the main isolate waits too */
         unsigned long seen = epoch;
-        while (epoch == seen) lock_wait(world);
+        while (epoch == seen && running > 1) lock_wait(world);
     }
     doomed = 0;
     lock_release(world);
@@ -933,6 +1013,7 @@ static Value start_isolate(Interp *I, FuncDecl *d, Message *args, int map, Progr
     if (!thread_start(isolate_main, iso, LUBE_STACK_SIZE)) {  /* LCOV_EXCL_START: the system has no threads left */
         lock_acquire(world);
         running--;
+        changed();
         lock_release(world);
         program_release(p);
         iso->refs = 1;

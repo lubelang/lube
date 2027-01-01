@@ -1,0 +1,433 @@
+// ingest.blood: reads what the SDKs send, in one pass, straight into the columns. (What an import needs of it: its lines
+// are trusted, from the past, and every event in them has an id.) Each function that reads gives the place behind what it
+// read, or one of these:
+import "trouble"
+
+imut MALFORMED = -1
+imut TOO_MANY = -2
+imut NO_ID = -3
+imut NOT_PORTED = -4                   // heatmaps and what AI models cost
+imut SPELL = -5                        // a number that only the VM can spell, such as 1e21
+
+// Row: the event that is being read.
+imut OPEN = 404
+imut ROW_AT = 408
+imut TIMED = 412
+imut HAS_NAME = 416
+imut HAS_PERSON = 420
+imut HAS_UUID = 424
+imut EVENT_ID = 428                    // failed, thought, only_heat and group: which of the events 70 to 77 it is
+imut TROUBLE = 432
+imut ROW_ANON = 444
+imut ROW_ALIAS = 456
+imut EXACT = 468
+imut JOINS = 480                       // u64 hash, u32 the code of the person in this table, u32 force
+imut NEW_PEOPLE = 492
+imut NEW_SESSIONS = 504
+imut TO_SPELL = 516
+imut FAR = 1000000000000000
+imut DAY = 86400000
+imut NO_TIME = -9000000000000000
+
+// Hot.read: adds the events of one request, and gives how many. If anything is wrong with it, none of them is added.
+fn hot_read(&h: Bytes, &x: Bytes, &y: Bytes, j: Bytes, size: Number, now: Number): Number {
+  hot_mark(&h)
+  imut start = hot_rows(h)
+  for v in 0..4 { vec_cut(&h, EXACT + v * 12, 0) }
+  h.pack("u32", 0, OPEN)
+  mut p = read_upload(&h, &x, &y, j, skip_ws(j, 0), now)
+  if p > 0 and skip_ws(j, p) != size { p = MALFORMED }
+  if p > 0 and h.unpack("u32", OVER) > 0 { p = TOO_MANY }
+  if p <= 0 { hot_undo(&h); return p }
+  imut ts = h.unpack("u32", TS)
+  for r in start..hot_rows(h) { h.pack("f64", possible(h.unpack("f64", ts + r * 8), now), ts + r * 8) }
+  imut exact = h.unpack("u32", EXACT)
+  for i in 0..vec_len(h, EXACT) >> 4 { h.pack("f64", possible(h.unpack("f64", exact + i * 16 + 8), now), ts + h.unpack("f64", exact + i * 16) * 8) }
+  return hot_rows(h) - start
+}
+// A time that can't be right, because it is before 1970 or after tomorrow, becomes the time of arrival.
+fn possible(ts: Number, now: Number): Number { if ts < 0 or ts > now + 82800000 { return now }; return ts }
+
+fn read_upload(&h: Bytes, &x: Bytes, &y: Bytes, j: Bytes, at: Number, now: Number): Number {
+  if j[at] == 91 { return read_list(&h, &x, &y, j, at, now) }
+  if j[at] == 123 { return read_object(&h, &x, &y, j, at, now, true) }
+  return MALFORMED
+}
+fn read_list(&h: Bytes, &x: Bytes, &y: Bytes, j: Bytes, at: Number, now: Number): Number {
+  mut p = skip_ws(j, at + 1)
+  if j[p] == 93 { return p + 1 }
+  while true {
+    if j[p] != 123 { return MALFORMED }
+    p = read_object(&h, &x, &y, j, p, now, false)
+    if p <= 0 { return p }
+    p = skip_ws(j, p)
+    if j[p] == 93 { return p + 1 }
+    if j[p] != 44 { return MALFORMED }
+    p = skip_ws(j, p + 1)
+  }
+  return MALFORMED
+}
+// Pull.next_field_key: the place of the value that belongs to the key at p (a quote).
+fn after_key(j: Bytes, end: Number): Number {
+  mut p = end
+  if j[p] != 58 { p = skip_ws(j, p); if j[p] != 58 { return MALFORMED } }
+  if j[p + 1] > 32 { return p + 1 }
+  return skip_ws(j, p + 1)
+}
+// Reads an event, or the envelope around a list of them. A single event can be its own envelope.
+fn read_object(&h: Bytes, &x: Bytes, &y: Bytes, j: Bytes, at: Number, now: Number, top: Bool): Number {
+  mut list = false
+  if hot_rows(h) >= MAX_ROWS { return TOO_MANY }
+  mut p = skip_ws(j, at + 1)
+  if j[p] == 125 { return p + 1 }
+  while true {
+    if j[p] != 34 { return MALFORMED }
+    imut end = str_end(j, p)
+    if end == 0 { return MALFORMED }
+    imut v = after_key(j, end)
+    if v < 0 { return v }
+    imut name = word_id(h, j.slice(p + 1, end - 1), 1, 12)
+    imut kind = j[v]
+    if h.unpack("u32", OVER) > 0 { return TOO_MANY }
+    if kind == 110 { p = skip_value(j, v, 1) }
+    else if top and name == 8 and kind == 91 {
+      // What stands next to a list says something about the request, and isn't an event.
+      if h.unpack("u32", OPEN) > 0 { drop_row(&h) }
+      list = true
+      p = read_list(&h, &x, &y, j, v, now)
+    }
+    else if list or name == 0 or name == 6 or name == 7 or name == 8 { p = skip_value(j, v, 1) }     // (a trusted request: its token and the time it was sent don't matter)
+    else if name == 2 {
+      if kind == 123 { open_row(&h); p = read_properties(&h, &x, &y, j, v) } else { p = skip_value(j, v, 1) }
+    }
+    else if name == 9 or name == 10 {
+      p = skip_value(j, v, 1)
+      if kind == 123 and p > 0 {
+        open_row(&h)
+        imut w = word_at(h, name + 24)
+        x.clear()
+        x.push(h.slice(w + 1, w + 1 + h[w]))
+        imut c = hot_column(&h, COL_EVENT, x.slice(0))
+        hot_put(&h, c, 106, j.slice(v, p))
+      }
+    }
+    else if kind != 34 {
+      p = skip_value(j, v, 1)
+      if p == 0 { return MALFORMED }
+      if name == 3 { open_row(&h); put_person(&h, &y, j.slice(v, p)); h.pack("u32", 1, HAS_PERSON) }
+      else if name == 5 and (kind == 45 or is_digit(kind)) {
+        mut ms = j.slice(v, p).number(0)
+        if not (ms > 0 and ms < FAR) { return MALFORMED }
+        if ms < 100000000000 { ms = ms * 1000 }
+        open_row(&h)
+        h.pack("f64", floor(ms), vec_at(h, TS) + (hot_rows(h) - 1) * 8)
+        h.pack("u32", 1, TIMED)
+      }
+      else if name == 12 and (kind == 45 or is_digit(kind)) {
+        open_row(&h)
+        imut off = max(min(j.slice(v, p).number(0), FAR), 0 - FAR)
+        push_exact(&h, now - off)
+      }
+    }
+    else {
+      p = read_str(j, v, &x)
+      mut ok = 0
+      if p == 0 { return MALFORMED }
+      if p < 0 { p = -p; ok = take_text(&h, &y, name, x.slice(0)) } else { ok = take_text(&h, &y, name, j.slice(v + 1, p - 1)) }
+      if ok < 0 { return ok }
+    }
+    if p <= 0 { if p == 0 { return MALFORMED }; return p }
+    p = skip_ws(j, p)
+    if j[p] == 125 { break }
+    if j[p] != 44 { return MALFORMED }
+    p = skip_ws(j, p + 1)
+  }
+  if h.unpack("u32", OPEN) > 0 { imut ok = close_row(&h, &x, now); if ok < 0 { return ok } }
+  return p + 1
+}
+// A field of an event that is text.
+fn take_text(&h: Bytes, &y: Bytes, name: Number, s: Bytes): Number {
+  if name == 5 {
+    imut ms = parse_time(s)
+    if ms == NO_TIME { return MALFORMED }
+    open_row(&h)
+    h.pack("f64", ms, vec_at(h, TS) + (hot_rows(h) - 1) * 8)
+    h.pack("u32", 1, TIMED)
+    return 1
+  }
+  open_row(&h)
+  if name == 1 {
+    hot_put(&h, COL_EVENT, 115, s.slice(0, cut(s, 200)))
+    h.pack("u32", 1, HAS_NAME)
+    h.pack("u32", word_id(h, s, 70, 77), EVENT_ID)
+  }
+  else if name == 3 { put_person(&h, &y, s.slice(0, cut(s, 400))); h.pack("u32", 1, HAS_PERSON) }
+  else if name == 11 { put_session(&h, &y, s) }
+  else if name == 4 {
+    uuid_bytes(s, &y)
+    imut at = vec_at(h, UUIDS) + (hot_rows(h) - 1) * 16
+    h.pack("u64", y.unpack("u64", 0), at)
+    h.pack("u64", y.unpack("u64", 8), at + 8)
+    h.pack("u32", 1, HAS_UUID)
+  }
+  return 1
+}
+fn open_row(&h: Bytes) {
+  if h.unpack("u32", OPEN) > 0 { return }
+  for i in 1..10 { h.pack("u32", 0, ROW + i * 4) }
+  vec_cut(&h, ROW_ANON, 0)
+  vec_cut(&h, ROW_ALIAS, 0)
+  h.pack("u32", hot_rows(h), ROW_AT)
+  hot_begin(&h, 0)
+  h.pack("u32", 1, OPEN)
+}
+fn push_exact(&h: Bytes, ts: Number) {
+  push_f64(&h, EXACT, hot_rows(h) - 1)
+  push_f64(&h, EXACT, ts)
+  h.pack("u32", 1, TIMED)
+}
+// Takes the row of an event out again. It is always the newest one.
+fn drop_row(&h: Bytes) {
+  imut at = h.unpack("u32", ROW_AT)
+  hot_truncate(&h, at)
+  while vec_len(h, EXACT) > 0 and h.unpack("f64", vec_at(h, EXACT) + vec_len(h, EXACT) - 16) >= at { vec_cut(&h, EXACT, vec_len(h, EXACT) - 16) }
+  h.pack("u32", 0, OPEN)
+}
+fn close_row(&h: Bytes, &x: Bytes, now: Number): Number {
+  // An event needs a name and someone who did it. `$set` without a name comes from `/engage`.
+  if h.unpack("u32", HAS_PERSON) == 0 { drop_row(&h); return 1 }
+  if h.unpack("u32", HAS_NAME) == 0 {
+    imut w = word_at(h, 33)
+    x.clear()
+    x.push(h.slice(w + 1, w + 1 + h[w]))
+    hot_put(&h, COL_EVENT, 115, x.slice(0))
+  }
+  if h.unpack("u32", TIMED) == 0 { push_exact(&h, now) }
+  imut event = h.unpack("u32", EVENT_ID)
+  if event >= 71 and event <= 73 { return NOT_PORTED }
+  // Older SDKs only send a type and a message, and some apps send nothing at all.
+  if event == 70 {
+    if h.unpack("u32", TROUBLE) == 0 { old_trouble(&h, &x) }
+    text_at(h, 42, &x)
+    name_issue(&h, &x)
+  }
+  if h.unpack("u32", HAS_UUID) == 0 { return NO_ID }
+  h.pack("u32", 0, OPEN)
+  imut person = code_at(h, COL_PERSON, hot_rows(h) - 1)
+  if event == 75 and vec_len(h, ROW_ANON) > 0 { push_join(&h, ROW_ANON, person, 0) }
+  else if (event == 76 or event == 77) and vec_len(h, ROW_ALIAS) > 0 { push_join(&h, ROW_ALIAS, person, event - 76) }
+  return 1
+}
+fn push_join(&h: Bytes, id: Number, person: Number, force: Number) {
+  imut n = vec_len(h, JOINS)
+  push_f64(&h, JOINS, 0)
+  h.pack("u64", h.slice(vec_at(h, id), vec_at(h, id) + vec_len(h, id)).wyhash(h.unpack("u64", SEED)), vec_at(h, JOINS) + n)
+  push_u32(&h, JOINS, person)
+  push_u32(&h, JOINS, force)
+}
+// Adds the hash of an id.
+fn push_hash(&h: Bytes, v: Number, s: Bytes) {
+  imut n = vec_len(h, v)
+  push_f64(&h, v, 0)
+  h.pack("u64", s.wyhash(h.unpack("u64", SEED)), vec_at(h, v) + n)
+}
+
+fn read_properties(&h: Bytes, &x: Bytes, &y: Bytes, j: Bytes, at: Number): Number {
+  mut prev = COL_EVENT
+  mut p = skip_ws(j, at + 1)
+  if j[p] == 125 { return p + 1 }
+  while true {
+    if j[p] != 34 { return MALFORMED }
+    imut end = read_str(j, p, &x)
+    if end == 0 { return MALFORMED }
+    imut v = after_key(j, max(end, -end))
+    if v < 0 { return v }
+    if j[v] == 110 { p = skip_value(j, v, 2) }
+    else {
+      if end > 0 { prev = hot_column(&h, prev, j.slice(p + 1, end - 1)) } else { prev = hot_column(&h, prev, x.slice(0)) }
+      if hot_cols(h) > MAX_COLUMNS or h.unpack("u32", OVER) > 0 { return TOO_MANY }
+      p = read_property(&h, &x, &y, j, prev, v)
+    }
+    if p <= 0 { if p == 0 { return MALFORMED }; return p }
+    if j[p] != 44 {
+      p = skip_ws(j, p)
+      if j[p] == 125 { return p + 1 }
+      if j[p] != 44 { return MALFORMED }
+    }
+    p += 1
+    if j[p] != 34 { p = skip_ws(j, p) }
+  }
+  return MALFORMED
+}
+fn read_property(&h: Bytes, &x: Bytes, &y: Bytes, j: Bytes, c: Number, v: Number): Number {
+  imut role = h.unpack("u32", column_at(h, c) + 72)
+  if role == DROP or role == TOKEN { return skip_value(j, v, 2) }
+  imut kind = j[v]
+  if kind == 34 and role != ERRORS {
+    imut end = read_str(j, v, &x)
+    if end == 0 { return 0 }
+    if end < 0 { put_property(&h, &y, c, role, x.slice(0)); return -end }
+    put_property(&h, &y, c, role, j.slice(v + 1, end - 1))
+    return end
+  }
+  imut end = skip_value(j, v, 2)
+  if end <= 0 or role == PERSON { return end }
+  // Every value in this column has a number, so a visit is always text here, whatever was sent.
+  if c == COL_SESSION { if kind == 45 or is_digit(kind) { put_session(&h, &y, j.slice(v, end)) }; return end }
+  if role == HEAT or (role == SCROLL and (kind == 45 or is_digit(kind))) { return NOT_PORTED }
+  if role == ERRORS {
+    hot_put(&h, c, 106, j.slice(v, end))
+    put_trouble(&h, &x, j, v)
+    h.pack("u32", 1, TROUBLE)
+  }
+  else if kind == 45 or is_digit(kind) { if not put_number(&h, &x, c, j.slice(v, end)) { h.pack("u32", v, TO_SPELL); return SPELL } }
+  else if kind == 1 { if end > v + 2 { hot_put(&h, c, 110, j.slice(v + 1, end - 1)) } }
+  else if kind == 116 or kind == 102 { hot_put(&h, c, 98, j.slice(v, end)) }
+  else { hot_put(&h, c, 106, j.slice(v, end)) }
+  return end
+}
+// A property that is text.
+fn put_property(&h: Bytes, &y: Bytes, c: Number, role: Number, s: Bytes) {
+  if c == COL_SESSION { put_session(&h, &y, s); return }
+  if role == PERSON {
+    if h.unpack("u32", HAS_PERSON) == 0 { put_person(&h, &y, s.slice(0, cut(s, 400))); h.pack("u32", 1, HAS_PERSON) }
+    return
+  }
+  if role == ANON { vec_cut(&h, ROW_ANON, 0); push_bytes(&h, ROW_ANON, s.slice(0, cut(s, 400))) }
+  else if role == ALIAS { vec_cut(&h, ROW_ALIAS, 0); push_bytes(&h, ROW_ALIAS, s.slice(0, cut(s, 400))) }
+  put_text(&h, &y, c, s)
+}
+
+// How much of s is at most `most` bytes, without cutting a letter in two.
+fn cut(s: Bytes, most: Number): Number {
+  if len(s) <= most { return len(s) }
+  mut n = most
+  while n > 0 and s[n] >> 6 == 2 { n -= 1 }
+  return n
+}
+// Puts text in a column, in 16 bytes if it is a UUID.
+fn put_text(&h: Bytes, &y: Bytes, c: Number, s: Bytes): Bool {
+  if len(s) == 36 and pack_uuid(s, &y, 0) { return hot_put(&h, c, 117, y.slice(0, 16)) }
+  return hot_put(&h, c, 115, s)
+}
+// Puts a number in a column. 10, 10.0 and 1e1 are the same number, so they are written the same way.
+fn put_number(&h: Bytes, &x: Bytes, c: Number, raw: Bytes): Bool {
+  mut plain = len(raw) < 16 or raw[0] != 45
+  for i in 0..len(raw) { if (raw[i] < 48 or raw[i] > 57) and raw[i] != 45 { plain = false } }
+  if plain and not (len(raw) == 2 and raw[0] == 45 and raw[1] == 48) { hot_put(&h, c, 110, raw); return true }
+  if not show_num_of(raw, &x) { return false }
+  hot_put(&h, c, 110, x.slice(0))
+  return true
+}
+// show_num(parse_f64(raw)) for a number of up to 15 digits: its shortest spelling has the same digits. False for others.
+fn show_num_of(raw: Bytes, &x: Bytes): Bool {
+  mut dot = len(raw)
+  mut first = -1                                   // the first and the last digit that isn't 0
+  mut last = -1
+  for i in 0..len(raw) {
+    imut c = raw[i]
+    if c == 46 { dot = i }
+    else if c == 101 or c == 69 { return false }
+    else if c > 48 { last = i; if first < 0 { first = i } }
+  }
+  if first < 0 { x.clear(); x.push(48); return true }
+  if last - first > 15 or first > dot + 4 or dot - first > 15 { return false }
+  x.clear()
+  if last > dot { x.push(raw.slice(0, last + 1)) } else { x.push(raw.slice(0, dot)) }
+  return true
+}
+fn put_person(&h: Bytes, &y: Bytes, s: Bytes) {
+  if put_text(&h, &y, COL_PERSON, s) { push_hash(&h, NEW_PEOPLE, s) }
+}
+fn put_session(&h: Bytes, &y: Bytes, s: Bytes) {
+  if put_text(&h, &y, COL_SESSION, s) { push_hash(&h, NEW_SESSIONS, s) }
+}
+// The 16 bytes of an event's id. Any other text gives the same 16 bytes each time.
+fn uuid_bytes(s: Bytes, &y: Bytes) {
+  if pack_uuid(s, &y, 0) { return }
+  y.pack("u64", s.wyhash(1), 0)
+  y.pack("u64", s.wyhash(2), 8)
+}
+
+// A time as the SDKs write it, in milliseconds since 1970, or NO_TIME.
+fn parse_time(s: Bytes): Number {
+  // 2026-12-30T23:14:15.816Z, which nearly all of them send.
+  if len(s) == 24 and s[4] == 45 and s[7] == 45 and s[10] == 84 and s[13] == 58 and s[16] == 58 and s[19] == 46 and s[23] == 90 {
+    mut bad = 0
+    for i in 0..23 { if (s[i] < 48 or s[i] > 57) and i != 4 and i != 7 and i != 10 and i != 13 and i != 16 and i != 19 { bad += 1 } }
+    imut month = digits(s, 5, 2)
+    imut day = digits(s, 8, 2)
+    if bad == 0 and month >= 1 and month <= 12 and day >= 1 and day <= 31 {
+      imut secs = digits(s, 11, 2) * 3600 + digits(s, 14, 2) * 60 + digits(s, 17, 2)
+      return (days_from_civil(digits(s, 0, 4), month, day) * 86400 + secs) * 1000 + digits(s, 20, 3)
+    }
+  }
+  if len(s) >= 10 and s[4] == 45 and s[7] == 45 { return read_date(s) }
+  // A number: seconds, or milliseconds.
+  mut n = 0
+  if len(s) == 0 or len(s) > 15 { return NO_TIME }
+  for i in 0..len(s) { if not is_digit(s[i]) { return NO_TIME }; n = n * 10 + s[i] - 48 }
+  if n == 0 or n >= FAR { return NO_TIME }
+  if n < 100000000000 { return n * 1000 }
+  return n
+}
+// All other ways to write a time that start with a date.
+fn read_date(s: Bytes): Number {
+  imut n = len(s)
+  imut year = digits(s, 0, 4)
+  imut month = digits(s, 5, 2)
+  imut day = digits(s, 8, 2)
+  if year < 0 or month < 1 or month > 12 or day < 1 or day > 31 { return NO_TIME }
+  mut ms = days_from_civil(year, month, day) * DAY
+  if n == 10 { return ms }
+  if s[10] != 32 and s[10] != 84 and s[10] != 116 { return NO_TIME }
+  imut hour = digits(s, 11, 2)
+  if n <= 13 or s[13] != 58 { return NO_TIME }
+  imut minute = digits(s, 14, 2)
+  if hour < 0 or hour > 24 or minute < 0 or minute > 59 { return NO_TIME }
+  ms += (hour * 60 + minute) * 60000
+  mut at = 16
+  if at < n and s[at] == 58 {
+    imut second = digits(s, 17, 2)
+    if second < 0 or second > 60 { return NO_TIME }
+    ms += second * 1000
+    at = 19
+    if at < n and (s[at] == 46 or s[at] == 44) {
+      mut scale = 100
+      at += 1
+      if at >= n or not is_digit(s[at]) { return NO_TIME }
+      while at < n and is_digit(s[at]) { ms += (s[at] - 48) * scale; scale = floor(scale / 10); at += 1 }
+    }
+  }
+  while at < n and s[at] == 32 { at += 1 }
+  mut end = n
+  while end > at and s[end - 1] == 32 { end -= 1 }
+  if at == end or (end - at == 1 and (s[at] == 90 or s[at] == 122)) { return ms }
+  if end - at == 3 and ((s[at] == 85 and s[at + 1] == 84 and s[at + 2] == 67) or (s[at] == 71 and s[at + 1] == 77 and s[at + 2] == 84)) { return ms }
+  if s[at] != 43 and s[at] != 45 { return NO_TIME }
+  mut zone = 0
+  mut count = 0
+  for i in at + 1..end { if s[i] != 58 { if not is_digit(s[i]) { return NO_TIME }; zone = zone * 10 + s[i] - 48; count += 1 } }
+  if count == 2 { zone = zone * 100 } else if count != 4 { return NO_TIME }
+  imut ahead = floor(zone / 100) * 60 + zone % 100
+  if ahead > 1080 { return NO_TIME }
+  if s[at] == 43 { return ms - ahead * 60000 }
+  return ms + ahead * 60000
+}
+// The n digits at `at` as a number, or -1.
+fn digits(s: Bytes, at: Number, n: Number): Number {
+  if at + n > len(s) { return -1 }
+  mut v = 0
+  for i in at..at + n { if s[i] < 48 or s[i] > 57 { return -1 }; v = v * 10 + s[i] - 48 }
+  return v
+}
+// Days since 1970 of a date.
+fn days_from_civil(year: Number, month: Number, day: Number): Number {
+  mut y = year
+  mut m = month - 3
+  if month <= 2 { y = year - 1; m = month + 9 }
+  imut era = floor(y / 400)
+  imut yoe = y - era * 400
+  imut doy = floor((153 * m + 2) / 5) + day - 1
+  return era * 146097 + yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy - 719468
+}

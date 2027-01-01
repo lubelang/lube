@@ -56,11 +56,39 @@ static void trace_reset(Interp *I) {
 }
 
 /* The line a frame is at: the running instruction's, for bytecode. */
+static int rle_i32(const unsigned char **pp) {
+    const unsigned char *p = *pp;
+    uint32_t v = 0;
+    int shift = 0;
+    for (;;) {
+        unsigned char b = *p++;
+        v |= (uint32_t)(b & 0x7f) << shift;
+        if (!(b & 0x80)) {
+            *pp = p;
+            return (int)((v >> 1) ^ (uint32_t)-(int32_t)(v & 1));
+        }
+        shift += 7;
+    }
+}
+
+static int code_line(const Code *c, int off) {
+    if (c->lines) return c->lines[off];
+    const unsigned char *p = c->lines_rle;
+    if (!p || off < 0) return 0;
+    for (int i = 0; i < c->ncode;) {
+        int line = rle_i32(&p);
+        int run = rle_i32(&p);
+        if (off < i + run) return line;
+        i += run;
+    }
+    return 0;  /* LCOV_EXCL_LINE: the runs cover every instruction */
+}
+
 static int frame_line(Frame *f) {
 #if VM_SLIM_CALL
-    return f->proto->code.lines[f->pc - f->proto->code.code];
+    return code_line(&f->proto->code, (int)(f->pc - f->proto->code.code));
 #else
-    return f->proto && f->pc ? f->proto->code.lines[f->pc - f->proto->code.code] : f->line;
+    return f->proto && f->pc ? code_line(&f->proto->code, (int)(f->pc - f->proto->code.code)) : f->line;
 #endif
 }
 
@@ -5017,11 +5045,39 @@ const char *lube_shown(ObjString *key) {
 }
 
 /* The .lube files directly in a folder of the bundle (a built program). */
+static int has_bundle(Interp *I) { return I->bundle != NULL || I->nro_bundle > 0; }
+
+static int ro_bundle_get(Interp *I, const char *path, size_t plen, const char **text, size_t *len) {
+    for (int i = 0; i < I->nro_bundle; i++) {
+        const char *k = I->ro_bundle[i].path;
+        if (strlen(k) == plen && !memcmp(k, path, plen)) {
+            *text = I->ro_bundle[i].text;
+            *len = I->ro_bundle[i].len;
+            return 1;
+        }
+    }
+    return 0;  /* LCOV_EXCL_LINE: a program isn't built without a module it imports */
+}
+
 static char **bundle_files(Interp *I, const char *folder, int *n) {
     size_t len = strlen(folder);
     char **names = NULL;
     int cap = 0;
     *n = 0;
+    if (I->ro_bundle) {
+        for (int i = 0; i < I->nro_bundle; i++) {
+            const char *k = I->ro_bundle[i].path;
+            size_t kl = strlen(k);
+            if (kl <= len + 1 || strncmp(k, folder, len) || k[len] != '/' || strchr(k + len + 1, '/'))
+                continue;
+            if (*n == cap) {
+                cap = cap ? cap * 2 : 8;
+                names = xrealloc(names, sizeof(char *) * (size_t)cap);
+            }
+            names[(*n)++] = xstrndup(k + len + 1, kl - len - 1);
+        }
+        return names;
+    }
     for (size_t i = 0; i < I->bundle->used; i++) {
         ObjString *k = AS_STRING(I->bundle->entries[i].key);
         if (k->length <= len + 1 || strncmp(k->chars, folder, len) || k->chars[len] != '/' || strchr(k->chars + len + 1, '/'))
@@ -5037,7 +5093,7 @@ static char **bundle_files(Interp *I, const char *folder, int *n) {
 
 /* The .lube files of a package's folder (names only, sorted). */
 char **lube_package_files(Interp *I, const char *folder, int *n) {
-    return I->bundle ? bundle_files(I, folder, n) : os_lube_files(folder, n);
+    return has_bundle(I) ? bundle_files(I, folder, n) : os_lube_files(folder, n);
 }
 
 static void free_names(char **names, int n) {
@@ -5053,7 +5109,7 @@ int lube_find_package(Interp *I, ObjString *pkg, StrBuf *folder) {
     sb_init(&rel);
     for (size_t i = 0; i < pkg->length; i++) sb_putc(&rel, pkg->chars[i] == '.' ? '/' : pkg->chars[i]);
     const char *path = getenv("LUBE_PATH");
-    const char *root = I->bundle ? NULL : I->root ? I->root : ".";
+    const char *root = has_bundle(I) ? NULL : I->root ? I->root : ".";
     char dir[4096];
     int found = 0;
     for (;;) {
@@ -5070,7 +5126,7 @@ int lube_find_package(Interp *I, ObjString *pkg, StrBuf *folder) {
             found = 1;
             break;
         }
-        if (I->bundle || !path || !*path) break;  /* next: the folders of LUBE_PATH */
+        if (has_bundle(I) || !path || !*path) break;  /* next: the folders of LUBE_PATH */
         const char *end = strchr(path, LUBE_PATH_SEP);
         size_t len = end ? (size_t)(end - path) : strlen(path);
         snprintf(dir, sizeof dir, "%.*s", (int)len, path);
@@ -5083,8 +5139,15 @@ int lube_find_package(Interp *I, ObjString *pkg, StrBuf *folder) {
 }
 
 /* Reads one file of a package (from the bundle in a built program). */
-static char *package_text(Interp *I, const char *path, size_t *len) {
-    if (!I->bundle) return read_file(path, len);
+static char *package_text(Interp *I, const char *path, size_t *len, int *borrowed) {
+    *borrowed = 0;
+    if (!has_bundle(I)) return read_file(path, len);
+    if (I->ro_bundle) {
+        const char *t = NULL;
+        if (!ro_bundle_get(I, path, strlen(path), &t, len)) return NULL; /* LCOV_EXCL_LINE */
+        *borrowed = 1;
+        return (char *)t;
+    }
     Value text;
     ObjString *key = new_string(path, strlen(path));
     int ok = map_get(I->bundle, OBJ_VAL(key), &text);
@@ -5115,9 +5178,11 @@ ObjMap *lube_package_names(Interp *I, ObjString *pkg, int *bad) {
             sb_init(&path);
             sb_printf(&path, "%s/%s", folder.data, files[i]);
             size_t len = 0;
-            char *text = package_text(I, path.data, &len);
+            int borrowed = 0;
+            char *text = package_text(I, path.data, &len, &borrowed);
             if (!text) { sb_free(&path); *bad = 1; continue; }  /* LCOV_EXCL_LINE: file vanished mid-scan */
             Source *src = lube_add_source(I, path.data, text, len);
+            src->borrowed = (unsigned char)borrowed;
             sb_free(&path);
             Arena *arena;
             Node *program = parse_program(I, src, &arena);
@@ -5178,9 +5243,11 @@ static int import_package(Interp *I, ObjString *pkg, ObjString *bind) {
             sb_init(&path);
             sb_printf(&path, "%s/%s", folder.data, files[i]);
             size_t len;
-            char *text = package_text(I, path.data, &len);
-            if (!I->bundle) map_set(I->watch, OBJ_VAL(new_string(path.data, path.len)), OBJ_VAL(new_string(text, len)));
+            int borrowed = 0;
+            char *text = package_text(I, path.data, &len, &borrowed);
+            if (!has_bundle(I)) map_set(I->watch, OBJ_VAL(new_string(path.data, path.len)), OBJ_VAL(new_string(text, len)));
             Source *src = lube_add_source(I, path.data, text, len);
+            src->borrowed = (unsigned char)borrowed;
             sb_free(&path);
             FuncDecl *d = compile_source(I, src, "<package>", I->isolate ? RUN_ISOLATE : RUN_FILE);
             if (!d) {
@@ -5227,11 +5294,18 @@ static int do_import(Interp *I, ObjString *rel) {
         sb_free(&path);
         return 0;
     }
-    size_t len;
+    size_t len = 0;
     char *text = NULL;
+    int borrowed = 0;
     Value packed;
-    if (!I->bundle) {
+    if (!has_bundle(I)) {
         text = read_file(path.data, &len);
+    } else if (I->ro_bundle) {
+        const char *rt = NULL;
+        if (ro_bundle_get(I, path.data, path.len, &rt, &len)) {
+            text = (char *)rt;
+            borrowed = 1;
+        }
     } else if (map_get(I->bundle, key, &packed)) {  /* a built program carries every module it imports */
         len = AS_STRING(packed)->length;
         text = xstrndup(AS_STRING(packed)->chars, len);
@@ -5243,8 +5317,9 @@ static int do_import(Interp *I, ObjString *rel) {
         return -1;
     }
     map_set(I->modules, key, BOOL_VAL(1));
-    if (!I->bundle) map_set(I->watch, retain(key), OBJ_VAL(new_string(text, len)));  /* for hot reload */
+    if (!has_bundle(I)) map_set(I->watch, retain(key), OBJ_VAL(new_string(text, len)));  /* for hot reload */
     Source *src = lube_add_source(I, path.data, text, len);
+    src->borrowed = (unsigned char)borrowed;
     sb_free(&path);
     FuncDecl *d = compile_source(I, src, "<module>", I->isolate ? RUN_ISOLATE : RUN_FILE);
     if (!d) {
@@ -5386,11 +5461,12 @@ int lube_run_source(Interp *I, Source *src, int repl) {
 /* In a new isolate: runs a program file's declarations (functions, classes,
  * imports, global variables, `on` blocks). 0, 65 (it has errors) or 70 (an
  * error was raised, left in I->error_val). */
-int lube_run_declarations(Interp *I, const char *path, const char *text, size_t len) {
-    Source *src = lube_add_source(I, path, xstrndup(text, len), len);
+int lube_run_declarations_ro(Interp *I, const char *path, const char *text, size_t len) {
+    Source *src = lube_add_source(I, path, (char *)text, len);
+    src->borrowed = 1;
     FuncDecl *d = compile_source(I, src, "<isolate>", RUN_ISOLATE);
     if (!d) return 65;
-    lube_note_program(I, path, text, len);
+    lube_note_program_ro(I, path, text, len, 1);
     return IS_ERR(run_top(I, d)) ? 70 : 0;
 }
 
@@ -5413,6 +5489,7 @@ Source *lube_add_source(Interp *I, const char *path, char *text, size_t length) 
     s->text = text;
     s->length = length;
     s->strict = 0;
+    s->borrowed = 0;
     s->package = NULL;
     s->aliases = NULL;
     s->next = I->sources;
@@ -5545,6 +5622,9 @@ size_t lube_free(Interp *I) {
     release(OBJ_VAL(I->classes));  /* after every instance is gone */
     free(I->foreign_classes);      /* (the classes were in I->classes) */
     if (I->bundle) release(OBJ_VAL(I->bundle));
+    I->ro_bundle = NULL;
+    I->nro_bundle = 0;
+    I->img_arena = NULL;
     if (I->imports_found) release(OBJ_VAL(I->imports_found));
     free(I->global_types);
     if (I != main_vm_ptr) lube_pages_free(I->decl, sizeof(TypeDesc) * LUBE_STACK_MAX);
@@ -5558,7 +5638,7 @@ size_t lube_free(Interp *I) {
         Source *next = s->next;
         if (s->aliases) release(OBJ_VAL(s->aliases));
         free(s->path);
-        free(s->text);
+        if (!s->borrowed) free(s->text);
         free(s);
         s = next;
     }

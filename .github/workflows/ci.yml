@@ -43,16 +43,6 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q xvfb
           xvfb-run -a ./lube tests/cli/gfx_real_window.lube
-      # The sanitizers' runtimes need a smaller address randomization than
-      # this kernel's default.
-      - name: Allow the sanitizers' memory layout
-        run: sudo sysctl vm.mmap_rnd_bits=28
-      - name: Test with AddressSanitizer and UndefinedBehaviorSanitizer (and the leak check)
-        run: make check
-      - name: The browser tests on that build
-        run: make lube-check browser BROWSER_LUBE=./lube-check BROWSER_FLAGS=--require
-      - name: Test with ThreadSanitizer
-        run: make tsan
       - name: Keep the output of failing tests
         if: failure()
         uses: actions/upload-artifact@v4
@@ -75,6 +65,45 @@ jobs:
         with:
           name: lube-linux-x86_64
           path: lube-linux-x86_64.tar.gz
+
+  linux-sanitizers:
+    name: Linux (${{ matrix.cc }}, ${{ matrix.suite == 'check' && 'AddressSanitizer' || 'ThreadSanitizer' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        suite: [check, tsan]
+    env:
+      CC: ${{ matrix.cc }}
+      CFLAGS: -O2 -Werror
+    steps:
+      - uses: actions/checkout@v4
+      # The sanitizers' runtimes need a smaller address randomization than
+      # this kernel's default.
+      - name: Allow the sanitizers' memory layout
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Test with AddressSanitizer and UndefinedBehaviorSanitizer (and the leak check)
+        if: matrix.suite == 'check'
+        run: make check
+      - uses: actions/setup-node@v4
+        if: matrix.suite == 'check'
+        with:
+          node-version: 22
+      - name: The browser tests on that build
+        if: matrix.suite == 'check'
+        run: make lube-check browser BROWSER_LUBE=./lube-check BROWSER_FLAGS=--require
+      - name: Test with ThreadSanitizer
+        if: matrix.suite == 'tsan'
+        run: make tsan
+      - name: Keep the output of failing tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-tests-${{ runner.os }}-${{ matrix.cc }}-${{ matrix.suite }}
+          path: build/failed/
+          if-no-files-found: ignore
 
   macos:
     name: macOS
@@ -194,7 +223,7 @@ jobs:
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, macos, windows]
+    needs: [linux, linux-sanitizers, macos, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

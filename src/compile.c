@@ -15,6 +15,7 @@
  */
 #include "lube.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -565,17 +566,97 @@ static int is_comparison(TokenType op) {  /* (and `in`: a test, with a Bool for 
     return op == T_LT || op == T_LE || op == T_GT || op == T_GE || op == T_EQ || op == T_NEQ || op == T_IN;
 }
 
+static int fold_const(Node *n, Value *out) {
+    if (!n) return 0;
+    switch (n->kind) {
+    case N_LITERAL:
+        if (IS_NUM(n->as.literal) || IS_BOOL(n->as.literal)) {
+            *out = n->as.literal;
+            return 1;
+        }
+        return 0;
+    case N_UNARY: {
+        Value v;
+        if (!fold_const(n->as.unary.operand, &v)) return 0;
+        if (n->as.unary.op == T_MINUS && IS_NUM(v)) {
+            *out = NUM_VAL(-v.as.number);
+            return 1;
+        }
+        if (n->as.unary.op == T_NOT && IS_BOOL(v)) {
+            *out = BOOL_VAL(!v.as.boolean);
+            return 1;
+        }
+        return 0;
+    }
+    case N_AND:
+    case N_OR: {
+        Value a, b;
+        if (!fold_const(n->as.binary.left, &a) || !IS_BOOL(a) || !fold_const(n->as.binary.right, &b)) return 0;
+        *out = (a.as.boolean == (n->kind == N_OR)) ? a : b;
+        return 1;
+    }
+    case N_BINARY: {
+        Value a, b;
+        if (!fold_const(n->as.binary.left, &a) || !fold_const(n->as.binary.right, &b)) return 0;
+        TokenType op = n->as.binary.op;
+        if (IS_BOOL(a) && IS_BOOL(b) && (op == T_EQ || op == T_NEQ)) {
+            *out = BOOL_VAL((a.as.boolean == b.as.boolean) == (op == T_EQ));
+            return 1;
+        }
+        if (!IS_NUM(a) || !IS_NUM(b)) return 0;
+        double x = a.as.number, y = b.as.number;
+        switch (op) {
+        case T_PLUS: *out = NUM_VAL(x + y); return 1;
+        case T_MINUS: *out = NUM_VAL(x - y); return 1;
+        case T_STAR: *out = NUM_VAL(x * y); return 1;
+        case T_SLASH:
+            if (y == 0) return 0;
+            *out = NUM_VAL(x / y);
+            return 1;
+        case T_PERCENT:
+            if (y == 0) return 0;
+            if (fabs(x) < 9e15 && fabs(y) < 9e15 && x == floor(x) && y == floor(y)) {
+                int64_t q = (int64_t)x % (int64_t)y;
+                if (q == 0) *out = NUM_VAL(copysign(0.0, x));
+                else {
+                    if ((q < 0) != (y < 0)) q += (int64_t)y;
+                    *out = NUM_VAL((double)q);
+                }
+                return 1;
+            } else {
+                double r = fmod(x, y);
+                if (r != 0 && ((r < 0) != (y < 0))) r += y;
+                *out = NUM_VAL(r);
+                return 1;
+            }
+        case T_LT: *out = BOOL_VAL(x < y); return 1;
+        case T_LE: *out = BOOL_VAL(x <= y); return 1;
+        case T_GT: *out = BOOL_VAL(x > y); return 1;
+        case T_GE: *out = BOOL_VAL(x >= y); return 1;
+        case T_EQ: *out = BOOL_VAL(x == y); return 1;
+        case T_NEQ: *out = BOOL_VAL(x != y); return 1;
+        default: return 0;
+        }
+    }
+    default:
+        return 0;
+    }
+}
+
 /* How an operand of the instruction written on `line` is read (OPND_...). A global is read in place when it is
  * written on that line: an error reading it (no such variable) then says the line it always said. */
 static int operand_kind(Node *n, int line) {
+    Value cv;
     if (n->kind == N_VAR && n->as.var.kind == VAR_LOCAL) return OPND_LOCAL;
     if (n->kind == N_VAR && n->as.var.kind == VAR_GLOBAL && n->line == line) return OPND_GLOBAL;
-    return n->kind == N_LITERAL && (IS_NUM(n->as.literal) || IS_STRING(n->as.literal)) ? OPND_CONST : OPND_STACK;
+    if (fold_const(n, &cv) && IS_NUM(cv)) return OPND_CONST;
+    return n->kind == N_LITERAL && IS_STRING(n->as.literal) ? OPND_CONST : OPND_STACK;
 }
 
 static int operand_index(Comp *C, Node *n, int kind) {
-    return kind == OPND_LOCAL ? n->as.var.index : kind == OPND_CONST ? literal_const(C, n->as.literal)
-           : kind == OPND_GLOBAL ? name_const(C, n->as.var.name) : 0;
+    Value cv;
+    if (kind == OPND_CONST) return fold_const(n, &cv) ? literal_const(C, cv) : literal_const(C, n->as.literal);
+    return kind == OPND_LOCAL ? n->as.var.index : kind == OPND_GLOBAL ? name_const(C, n->as.var.name) : 0;
 }
 
 static int has_global(int kinds) { return (kinds & 3) == OPND_GLOBAL || kinds >> 2 == OPND_GLOBAL; }
@@ -601,7 +682,8 @@ static int compile_operands(Comp *C, Node *a, Node *b, int line, int *ia, int *i
  * false. A comparison compares and jumps in one instruction (OP_CMP_JUMP),
  * reading locals and written-out Numbers and strs in place. */
 static int compile_jump_unless(Comp *C, Node *cond, int line) {
-    if (cond->kind == N_BINARY && is_comparison(cond->as.binary.op)) {
+    Value cv;
+    if (cond->kind == N_BINARY && is_comparison(cond->as.binary.op) && !fold_const(cond, &cv)) {
         int ia, ib, kinds = compile_operands(C, cond->as.binary.left, cond->as.binary.right, cond->line, &ia, &ib);
         int stacked = ((kinds & 3) == OPND_STACK) + ((kinds >> 2) == OPND_STACK);
         C->line = cond->line;
@@ -619,6 +701,12 @@ static void compile_expr(Comp *C, Node *n, int want_value) {
     if (!lube_stack_ok(C->I)) lube_out_of_memory(); /* LCOV_EXCL_LINE: the resolver limits tree depth first */
     int saved = C->line;
     C->line = n->line;
+    Value fcv;
+    if (n->kind != N_LITERAL && fold_const(n, &fcv)) {
+        emit(C, OP_CONST, literal_const(C, fcv), 1);
+        C->line = saved;
+        return;
+    }
     switch (n->kind) {
     case N_LITERAL:
         emit(C, OP_CONST, literal_const(C, n->as.literal), 1);
@@ -1099,6 +1187,7 @@ static void finish(Comp *C) {
     memcpy(d->code.code, C->code, sizeof(Instr) * (size_t)C->ncode);
     d->code.lines = arena_alloc(C->arena, sizeof(int) * (size_t)C->ncode);
     memcpy(d->code.lines, C->lines, sizeof(int) * (size_t)C->ncode);
+    d->code.lines_rle = NULL;
     d->code.ncode = C->ncode;
     free(C->code);
     free(C->lines);

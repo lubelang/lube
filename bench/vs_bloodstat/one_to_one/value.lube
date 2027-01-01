@@ -1,0 +1,318 @@
+// value.blood: one value in a question or an answer. Here it is 16 bytes in a heap: u8 what it is, u32 how long its
+// text is, and a f64, or u32 where its text is in the same heap.
+import "part"
+
+imut NULL = 48                                     // '0'
+imut BOOL = 98                                     // 'b'
+imut NUM = 110                                     // 'n'
+imut TEXT = 115                                    // 's'
+imut TIME = 116                                    // 't': milliseconds since 1970
+imut DAY = 100                                     // 'd': the start of a day
+imut NONE = -1.7e308                               // (no number)
+imut DAY_MS = 86400000
+imut FAR = 1000000000000000
+
+fn cell_tag(h: Bytes, v: Number): Number => h[v]
+fn cell_num(h: Bytes, v: Number): Number => h.unpack("f64", v + 8)
+fn cell_at(h: Bytes, v: Number): Number => h.unpack("u32", v + 8)
+fn cell_len(h: Bytes, v: Number): Number => h.unpack("u32", v + 4)
+fn set_cell(&h: Bytes, v: Number, tag: Number, x: Number) {
+  h.pack("u32", tag, v)
+  h.pack("u32", 0, v + 4)
+  h.pack("f64", x, v + 8)
+}
+fn set_bool(&h: Bytes, v: Number, yes: Bool) { if yes { set_cell(&h, v, BOOL, 1) } else { set_cell(&h, v, BOOL, 0) } }
+fn set_text(&h: Bytes, v: Number, from: Number, n: Number) {        // a copy of it
+  imut at = heap_take(&h, heap_size(n))
+  heap_copy(&h, at, from, n)
+  h.pack("u32", TEXT, v)
+  h.pack("u32", n, v + 4)
+  h.pack("u32", at, v + 8)
+  h.pack("u32", 0, v + 12)
+}
+fn clone_cell(&h: Bytes, to: Number, from: Number) {
+  if h[from] == TEXT { set_text(&h, to, cell_at(h, from), cell_len(h, from)); return }
+  heap_copy(&h, to, from, 16)
+}
+// The same, from another heap.
+fn bring_cell(&h: Bytes, to: Number, b: Bytes, from: Number) {
+  if b[from] != TEXT { set_cell(&h, to, b[from], b.unpack("f64", from + 8)); return }
+  imut n = b.unpack("u32", from + 4)
+  imut at = heap_take(&h, heap_size(n))
+  put_bytes(&h, at, b.slice(b.unpack("u32", from + 8), b.unpack("u32", from + 8) + n))
+  h.pack("u32", TEXT, to)
+  h.pack("u32", n, to + 4)
+  h.pack("u32", at, to + 8)
+  h.pack("u32", 0, to + 12)
+}
+// Ends a question that needs what this port leaves out (the VM says so: there is no such byte).
+fn not_ported(h: Bytes): Number => h[len(h)]
+
+// Value.from_entry: reads a stored value. JSON stays text.
+fn from_entry(&h: Bytes, v: Number, from: Number, to: Number) {
+  imut tag = h[from]
+  if tag == 115 or tag == 106 { set_text(&h, v, from + 1, to - from - 1) }
+  else if tag == 117 {
+    imut at = heap_take(&h, 6)
+    uuid_text(&h, at, from + 1)
+    h.pack("u32", TEXT, v); h.pack("u32", 36, v + 4); h.pack("u32", at, v + 8); h.pack("u32", 0, v + 12)
+  }
+  else if tag == 110 { set_cell(&h, v, NUM, number_in(h, from + 1, to)) }
+  else if tag == 98 { set_bool(&h, v, to - from > 1 and h[from + 1] == 116) }
+  else if tag == 116 or tag == 100 { set_cell(&h, v, tag, i64_at(h, from + 1)) }
+  else { set_cell(&h, v, NULL, 0) }
+}
+fn uuid_text(&h: Bytes, to: Number, from: Number) {
+  mut at = to
+  for i in 0..16 {
+    if i == 4 or i == 6 or i == 8 or i == 10 { h[at] = 45; at += 1 }
+    h[at] = hex_digit(h[from + i] >> 4)
+    h[at + 1] = hex_digit(h[from + i] & 15)
+    at += 2
+  }
+}
+// The number in some text, or 0 when there is none.
+fn number_in(h: Bytes, from: Number, to: Number): Number {
+  mut small = to > from and to - from < 16
+  mut n = 0
+  for i in from..to {
+    imut b = h[i]
+    if b < 48 or b > 57 { small = false; break }
+    n = n * 10 + b - 48
+    if n > 1000000000000000 { small = false; break }
+  }
+  if small { return n }
+  return h.slice(from, to).number(0)
+}
+// Value.push_entry: appends the value as a tag and bytes to a Vec.
+fn push_entry(&h: Bytes, out: Number, v: Number) {
+  imut tag = h[v]
+  push_u8(&h, out, tag)
+  if tag == TEXT {
+    imut n = cell_len(h, v)
+    vec_room(&h, out, vec_len(h, out) + n)
+    heap_copy(&h, vec_at(h, out) + vec_len(h, out), cell_at(h, v), n)
+    h.pack("u32", vec_len(h, out) + n, out + 4)
+  }
+  else if tag == TIME or tag == DAY {
+    imut x = cell_num(h, v)
+    push_u32(&h, out, x - floor(x / 4294967296) * 4294967296)
+    push_u32(&h, out, floor(x / 4294967296))
+  }
+  else if tag == BOOL { if cell_num(h, v) == 1 { push_u32(&h, out, 1702195828) } else { push_u32(&h, out, 1936482662); push_u8(&h, out, 101) } }
+  else if tag == NUM { push_whole(&h, out, cell_num(h, v)) }
+}
+fn push_whole(&h: Bytes, out: Number, x: Number) {  // (groups by a calculated number: whole ones only)
+  if x < 0 or x != floor(x) or x > FAR { not_ported(h) }
+  if x >= 10 { push_whole(&h, out, floor(x / 10)) }
+  push_u8(&h, out, 48 + x - floor(x / 10) * 10)
+}
+// Value.num: the value as a number, if it is one or reads like one.
+fn value_num(h: Bytes, v: Number): Number {
+  imut tag = h[v]
+  if tag == NUM or tag == BOOL { return cell_num(h, v) }
+  if tag == TIME or tag == DAY { return cell_num(h, v) / 1000 }
+  if tag == TEXT { return h.slice(cell_at(h, v), cell_at(h, v) + cell_len(h, v)).number(NONE) }
+  return NONE
+}
+// Value.truth: whether a condition holds. Nothing doesn't.
+fn value_truth(h: Bytes, v: Number): Bool {
+  imut tag = h[v]
+  if tag == NULL { return false }
+  if tag == BOOL or tag == NUM { return cell_num(h, v) != 0 }
+  if tag == TEXT {
+    imut at = cell_at(h, v)
+    return (cell_len(h, v) == 4 and h.unpack("u32", at) == 1702195828) or (cell_len(h, v) == 1 and h[at] == 49)
+  }
+  return true
+}
+fn compare_text(h: Bytes, a: Number, b: Number): Number {
+  imut x = cell_at(h, a)
+  imut y = cell_at(h, b)
+  imut n = min(cell_len(h, a), cell_len(h, b))
+  for i in 0..n {
+    if h[x + i] < h[y + i] { return -1 }
+    if h[x + i] > h[y + i] { return 1 }
+  }
+  if cell_len(h, a) < cell_len(h, b) { return -1 }
+  if cell_len(h, a) > cell_len(h, b) { return 1 }
+  return 0
+}
+// Value.order: which of two values comes first. Nothing comes last, numbers go by size, and text by its letters.
+fn value_order(h: Bytes, a: Number, b: Number): Number {
+  if h[a] == NULL { if h[b] == NULL { return 0 }; return 1 }
+  if h[b] == NULL { return -1 }
+  if h[a] == TEXT and h[b] == TEXT { return compare_text(h, a, b) }
+  imut x = value_num(h, a)
+  imut y = value_num(h, b)
+  if x == NONE or y == NONE { return not_ported(h) }
+  if x < y { return -1 }
+  if x > y { return 1 }
+  if value_kind(h[a]) < value_kind(h[b]) { return -1 }
+  if value_kind(h[a]) > value_kind(h[b]) { return 1 }
+  return 0
+}
+fn value_kind(tag: Number): Number {
+  if tag == BOOL { return 0 }
+  if tag == NUM { return 1 }
+  if tag == TIME { return 2 }
+  if tag == DAY { return 3 }
+  return 4
+}
+// Value.same: whether two values are the same (neither is nothing).
+fn value_same(h: Bytes, a: Number, b: Number): Bool {
+  imut s = h[a]
+  imut t = h[b]
+  if s == TEXT and t == TEXT {
+    return h.slice(cell_at(h, a), cell_at(h, a) + cell_len(h, a)) == h.slice(cell_at(h, b), cell_at(h, b) + cell_len(h, b))
+  }
+  if s == BOOL and t == TEXT { return text_is_bool(h, b, cell_num(h, a)) }
+  if s == TEXT and t == BOOL { return text_is_bool(h, a, cell_num(h, b)) }
+  imut x = value_num(h, a)
+  imut y = value_num(h, b)
+  return x != NONE and y != NONE and x == y         // (else: what they show, which differs)
+}
+fn text_is_bool(h: Bytes, v: Number, yes: Number): Bool {
+  imut at = cell_at(h, v)
+  if yes == 1 { return cell_len(h, v) == 4 and h.unpack("u32", at) == 1702195828 }
+  return cell_len(h, v) == 5 and h.unpack("u32", at) == 1936482662 and h[at + 4] == 101
+}
+
+// ---------- time ----------
+fn floor_div(a: Number, b: Number): Number => floor(a / b)
+
+// Civil.of: 7 f64s at `to`: year, month, day, hour, minute, second, weekday (Monday is 1).
+fn civil_of(&h: Bytes, to: Number, ms: Number) {
+  imut days = floor_div(ms, DAY_MS)
+  imut rest = floor((ms - days * DAY_MS) / 1000)
+  imut z = days + 719468
+  imut era = floor_div(z, 146097)
+  imut doe = z - era * 146097
+  imut yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365)
+  imut doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100))
+  imut mp = floor((5 * doy + 2) / 153)
+  mut month = mp + 3
+  if mp >= 10 { month = mp - 9 }
+  mut year = yoe + era * 400
+  if month <= 2 { year += 1 }
+  h.pack("f64", year, to)
+  h.pack("f64", month, to + 8)
+  h.pack("f64", doy - floor((153 * mp + 2) / 5) + 1, to + 16)
+  h.pack("f64", floor(rest / 3600), to + 24)
+  h.pack("f64", floor(rest / 60) % 60, to + 32)
+  h.pack("f64", rest % 60, to + 40)
+  h.pack("f64", days + 3 - floor_div(days + 3, 7) * 7 + 1, to + 48)
+}
+fn days_from_civil(year: Number, month: Number, day: Number): Number {
+  mut y = year
+  if month <= 2 { y = year - 1 }
+  imut era = floor_div(y, 400)
+  imut yoe = y - era * 400
+  mut m = month + 9
+  if month > 2 { m = month - 3 }
+  imut doy = floor((153 * m + 2) / 5) + day - 1
+  imut doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+}
+// read_date: all ways to write a time that start with a date. Twice the milliseconds, + 1 if there was a zone; or NONE.
+fn read_date(h: Bytes, begin: Number, stop: Number): Number {
+  mut from = begin
+  mut to = stop
+  while from < to and h[from] <= 32 { from += 1 }
+  while to > from and h[to - 1] <= 32 { to -= 1 }
+  imut year = next_digits(h, from, to, 4)
+  imut month = next_digits(h, from + 5, to, 2)
+  imut day = next_digits(h, from + 8, to, 2)
+  if year < 0 or month < 1 or month > 12 or day < 1 or day > 31 { return NONE }
+  mut ms = days_from_civil(year, month, day) * DAY_MS
+  mut at = from + 10
+  if at == to { return ms * 2 }
+  if h[at] != 32 and h[at] != 84 and h[at] != 116 { return NONE }
+  at += 1
+  imut hour = next_digits(h, at, to, 2)
+  at += 2
+  if at >= to or h[at] != 58 { return NONE }
+  at += 1
+  imut minute = next_digits(h, at, to, 2)
+  at += 2
+  if hour < 0 or hour > 24 or minute < 0 or minute > 59 { return NONE }
+  ms += (hour * 60 + minute) * 60000
+  if at < to and h[at] == 58 {
+    at += 1
+    imut second = next_digits(h, at, to, 2)
+    at += 2
+    if second < 0 or second > 60 { return NONE }
+    ms += second * 1000
+    if at < to and (h[at] == 46 or h[at] == 44) {
+      at += 1
+      imut start = at
+      mut scale = 100
+      while at < to and h[at] >= 48 and h[at] <= 57 {
+        ms += (h[at] - 48) * scale
+        scale = floor(scale / 10)
+        at += 1
+      }
+      if at == start { return NONE }
+    }
+  }
+  while at < to and h[at] <= 32 { at += 1 }
+  imut n = to - at
+  if n == 0 { return ms * 2 }
+  if n == 1 and (h[at] == 90 or h[at] == 122) { return ms * 2 + 1 }
+  if n == 3 and ((h[at] == 85 and h[at + 1] == 84 and h[at + 2] == 67) or (h[at] == 71 and h[at + 1] == 77 and h[at + 2] == 84)) { return ms * 2 + 1 }
+  if h[at] != 43 and h[at] != 45 { return NONE }
+  mut v = 0
+  mut count = 0
+  for i in at + 1..to {
+    if h[i] == 58 { continue }
+    if h[i] < 48 or h[i] > 57 { return NONE }
+    v = v * 10 + h[i] - 48
+    count += 1
+  }
+  if count != 2 and count != 4 { return NONE }
+  if count == 2 { v = v * 100 }
+  imut ahead = floor(v / 100) * 60 + v % 100
+  if ahead > 1080 { return NONE }
+  if h[at] == 43 { return (ms - ahead * 60000) * 2 + 1 }
+  return (ms + ahead * 60000) * 2 + 1
+}
+// The next n digits as a number, or -1.
+fn next_digits(h: Bytes, at: Number, to: Number, n: Number): Number {
+  if at + n > to { return -1 }
+  mut v = 0
+  for i in at..at + n {
+    if h[i] < 48 or h[i] > 57 { return -1 }
+    v = v * 10 + h[i] - 48
+  }
+  return v
+}
+
+// Zone: f64 pairs in the plan p: from this moment on (UTC) local time is ahead by this much. Sorted.
+fn zone_local(p: Bytes, utc: Number): Number {
+  imut steps = p.unpack("u32", 64)
+  mut i = p.unpack("u32", 68) - 1
+  while i > 0 and p.unpack("f64", steps + i * 16) > utc { i -= 1 }
+  return utc + p.unpack("f64", steps + i * 16 + 8)
+}
+// The moment when the clock on the wall says this: the first one, if the clock says it twice.
+fn zone_utc(p: Bytes, local: Number): Number {
+  imut steps = p.unpack("u32", 64)
+  imut n = p.unpack("u32", 68)
+  mut i = n - 1
+  while i > 0 and local - p.unpack("f64", steps + i * 16 + 8) < p.unpack("f64", steps + i * 16) { i -= 1 }
+  imut t = local - p.unpack("f64", steps + i * 16 + 8)
+  if i + 1 < n and t >= p.unpack("f64", steps + i * 16 + 16) { return p.unpack("f64", steps + i * 16 + 16) }
+  if i > 0 and local - p.unpack("f64", steps + i * 16 - 8) < p.unpack("f64", steps + i * 16) { return local - p.unpack("f64", steps + i * 16 - 8) }
+  return t
+}
+
+// ---------- as text, for the answer ----------
+fn show_num(x: Number): str => str(x)
+fn push_padded(n: Number, width: Number): str => pad_left(str(n), width, "0")
+fn show_time(ms: Number): str {
+  mut c = Bytes(56)
+  civil_of(&c, 0, ms)
+  imut f = fn(i) => c.unpack("f64", i * 8)
+  return push_padded(f(0), 4) + "-" + push_padded(f(1), 2) + "-" + push_padded(f(2), 2) + " " +
+    push_padded(f(3), 2) + ":" + push_padded(f(4), 2) + ":" + push_padded(f(5), 2)
+}

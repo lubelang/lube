@@ -51,8 +51,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LUBE_PLUGIN_API 4  /* this header's version; later ones only add to LubeAPI (2: operators, ranges,
-                              plugins that use each other; 3: take_error; 4: unsafe, exact ints, shareable) */
+#define LUBE_PLUGIN_API 5  /* this header's version; later ones only add to LubeAPI (2: operators, ranges,
+                              plugins that use each other; 3: take_error; 4: unsafe, exact ints, shareable;
+                              5: changer, adding to Bytes in place) */
 
 #ifdef _WIN32
 #define LUBE_PLUGIN_EXPORT __declspec(dllexport)
@@ -219,6 +220,15 @@ typedef struct LubeAPI {
      *   attach(data, h)   initializes a fresh foreign object's data taking ownership of one reference to h */
     void (*shareable)(LubeType *type, void *(*share)(const void *data), void *(*retain_h)(void *handle),
                       void (*unshare)(void *handle), void (*attach)(void *data, void *handle));
+
+    /* --- version 5 --- */
+    /* A function of the package that changes its first argument: it is called with & (fs.read_into(&b, f, n)), and
+     * argv[0] is that value, nobody else's. */
+    void (*changer)(LubePlugin *plugin, const char *name, LubeFn fn, int min_args, int max_args);
+    /* Adds to Bytes with no copy (a changer's argv[0], or Bytes just made): where `more` bytes after its end go (NULL if
+     * not Bytes), and then how many of them were written there. */
+    unsigned char *(*bytes_room)(LubeValue bytes, size_t more);
+    void (*bytes_added)(LubeValue bytes, size_t n);
 } LubeAPI;
 
 #ifdef __cplusplus

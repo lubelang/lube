@@ -32,6 +32,8 @@ typedef __int64 FilePos;  /* positions in a file, and its size: 64-bit everywher
 #define file_tell _ftelli64
 typedef struct _stat64 StatBuf;
 #define stat_call _stat64
+#define file_stat(f, st) _fstat64(_fileno(f), st)
+#define IS_FILE(m) (((m) & _S_IFMT) == _S_IFREG)
 #ifndef S_ISDIR  /* (hidden by some headers under -std=c99) */
 #define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
 #endif
@@ -43,6 +45,12 @@ typedef off_t FilePos;
 #define file_tell ftello
 typedef struct stat StatBuf;
 #define stat_call stat
+#define file_stat(f, st) fstat(fileno(f), st)
+#define IS_FILE(m) S_ISREG(m)
+#endif
+
+#ifndef _WIN32
+#include <unistd.h>
 #endif
 
 #define FN(name) static LubeValue name(LubeVM *vm, int argc, const LubeValue *argv)
@@ -63,6 +71,8 @@ static LubeType *FileType;
 typedef struct {
     FILE *f;    /* NULL once closed */
     char *path;
+    unsigned char writable;
+    unsigned char dirty;
 } File;
 
 static LubeValue io_error(LubeVM *vm, const char *what, const char *path) {
@@ -130,8 +140,11 @@ FN(f_open) {
     if (!fp) return io_error(vm, "cannot open", STR(0));
     void *data;
     LubeValue f = lube->new_foreign(vm, FileType, &data);
-    ((File *)data)->f = fp;
-    ((File *)data)->path = copy_of(STR(0));
+    File *x = (File *)data;
+    x->f = fp;
+    x->path = copy_of(STR(0));
+    x->writable = (unsigned char)(mode[0] != 'r' || strchr(mode, '+') != NULL);
+    x->dirty = 0;
     return f;
 }
 
@@ -143,6 +156,17 @@ static File *open_file(LubeVM *vm, LubeValue v, const char *fn, LubeValue *err) 
     return NULL;
 }
 
+#define BIG_READ 65536.0
+#define MAX_READ 1073741824.0  /* (more is read in pieces, so only what is there takes room) */
+
+/* How many bytes f still has from position `at` (-1: where it is reading): 0 when that is not known (a pipe, a terminal). */
+static double bytes_left(FILE *f, double at) {
+    StatBuf st;
+    if (file_stat(f, &st) != 0 || !IS_FILE(st.st_mode)) return 0;
+    double left = (double)st.st_size - (at < 0 ? (double)file_tell(f) : at);
+    return left > 0 ? left : 0;
+}
+
 /* f.read(n): up to n bytes (fewer at the end); f.read(): the rest. */
 FN(m_read) {
     LubeValue err;
@@ -152,6 +176,13 @@ FN(m_read) {
     if (argc > 1) {
         want = lube->kind(argv[1]) == LUBE_NUMBER ? lube->number(argv[1]) : -1;
         if (want != floor(want) || want < 0) return lube->error(vm, "read(n): n must be a whole Number, 0 or more");
+    }
+    double left = bytes_left(x->f, -1);
+    if (want >= 0 && left > want) left = want;
+    if (left >= BIG_READ && left <= MAX_READ) {  /* much of a file: straight into the Bytes, with no copy */
+        LubeValue whole = lube->new_bytes(vm, NULL, (size_t)left);
+        lube->bytes_resize(whole, fread(lube->bytes_buffer(whole), 1, (size_t)left, x->f));
+        return whole;
     }
     Buf b = {0};
     unsigned char chunk[65536];
@@ -166,6 +197,57 @@ FN(m_read) {
     LubeValue out = lube->new_bytes(vm, b.data, b.len);
     free(b.data);
     return out;
+}
+
+/* Reads up to n bytes of x at position `at` (-1: where it is reading, which moves on); how many. */
+static size_t read_some(File *x, unsigned char *to, size_t n, double at) {
+    if (at < 0) return fread(to, 1, n, x->f);
+#ifdef _WIN32
+    FilePos was = file_tell(x->f);
+    size_t got = file_seek(x->f, (FilePos)at, SEEK_SET) ? 0 : fread(to, 1, n, x->f);
+    file_seek(x->f, was, SEEK_SET);
+    return got;
+#else
+    size_t got = 0;
+    while (got < n) {
+        ssize_t k = pread(fileno(x->f), to + got, n - got, (off_t)at + (off_t)got);
+        if (k < 0 && errno == EINTR) continue;  /* LCOV_EXCL_LINE: a signal just then */
+        if (k <= 0) break;
+        got += (size_t)k;
+    }
+    return got;
+#endif
+}
+
+/* read_into(&b, f, n): adds up to n bytes of the file f to the end of b, with no copy in between, and returns how many
+ * (fewer at the end). read_into(&b, f, n, at): those at position `at`, and f goes on reading where it was. */
+FN(f_read_into) {
+    LubeValue err;
+    if (lube->kind(argv[0]) != LUBE_BYTES) return lube->error(vm, "read_into() expects Bytes as argument 1, got %s", lube->type_name(argv[0]));
+    if (!lube->foreign(argv[1], FileType)) return lube->error(vm, "read_into() expects a File as argument 2, got %s", lube->type_name(argv[1]));
+    File *x = open_file(vm, argv[1], "read_into", &err);
+    if (!x) return err;
+    double want = lube->kind(argv[2]) == LUBE_NUMBER ? lube->number(argv[2]) : -1, at = -1, total = 0;
+    if (want != floor(want) || want < 0) return lube->error(vm, "read_into(): n must be a whole Number, 0 or more");
+    if (argc > 3) {
+        at = lube->kind(argv[3]) == LUBE_NUMBER ? lube->number(argv[3]) : -1;
+        if (at != floor(at) || at < 0 || at > 9e15) return lube->error(vm, "read_into(): the position must be a whole Number, 0 or more");
+        if (x->dirty) { fflush(x->f); x->dirty = 0; }  /* (what was written to it and is still in memory) */
+    }
+    while (total < want) {
+        /* as much as there is, at once; in pieces when that isn't known (a pipe) */
+        double ask = want - total;
+        if (ask > BIG_READ) {
+            double left = bytes_left(x->f, at < 0 ? at : at + total);
+            if (ask > left) ask = left > BIG_READ ? left : BIG_READ;
+        }
+        if (ask > MAX_READ) ask = MAX_READ;
+        size_t got = read_some(x, lube->bytes_room(argv[0], (size_t)ask), (size_t)ask, at < 0 ? at : at + total);
+        lube->bytes_added(argv[0], got);
+        total += (double)got;
+        if ((double)got < ask) break;
+    }
+    return lube->number_value(total);
 }
 
 /* f.read_line(): the next line, without its end ("\n" or "\r\n"); an error at the end. */
@@ -201,6 +283,7 @@ FN(m_write) {
     else if (lube->kind(argv[1]) == LUBE_STR) p = lube->str(argv[1], &n);
     else return lube->error(vm, "write() expects Bytes or a str as argument 2, got %s", lube->type_name(argv[1]));
     if (n && fwrite(p, 1, n, x->f) != n) return io_error(vm, "cannot write to", x->path);  /* LCOV_EXCL_LINE: a full disk */
+    x->dirty = 1;
     return lube->number_value((double)n);
 }
 
@@ -248,7 +331,8 @@ FN(m_flush) {
     LubeValue err;
     File *x = open_file(vm, argv[0], "flush", &err);
     if (!x) return err;
-    fflush(x->f);
+    if (x->writable) fflush(x->f);
+    x->dirty = 0;
     return lube->nothing();
 }
 
@@ -380,6 +464,9 @@ FN(f_make_dir) {
     StatBuf st;
     for (size_t i = 1; i <= len; i++) {
         if (i < len && path[i] != '/' && path[i] != '\\') continue;
+#ifdef _WIN32
+        if (i == 2 && path[1] == ':') continue;
+#endif
         char c = path[i];
         path[i] = '\0';
         int made = stat_of(path, &st) ? S_ISDIR(st.st_mode) : make_one(path) == 0;
@@ -434,6 +521,13 @@ FN(f_read_bytes) {
     NEED_STR(0);
     FILE *fp = fopen(STR(0), "rb");
     if (!fp) return io_error(vm, "cannot open", STR(0));
+    double left = bytes_left(fp, -1);
+    if (left >= BIG_READ && left <= MAX_READ) {
+        LubeValue whole = lube->new_bytes(vm, NULL, (size_t)left);
+        lube->bytes_resize(whole, fread(lube->bytes_buffer(whole), 1, (size_t)left, fp));
+        fclose(fp);
+        return whole;
+    }
     Buf b = {0};
     unsigned char chunk[65536];
     size_t n;
@@ -470,6 +564,7 @@ LUBE_PLUGIN(fs) {
     api->function(plugin, "rename_file", f_rename_file, 2, 2);
     api->function(plugin, "read_bytes", f_read_bytes, 1, 1);
     api->function(plugin, "write_bytes", f_write_bytes, 2, 2);
+    api->changer(plugin, "read_into", f_read_into, 3, 4);
     FileType = api->type(plugin, "File", sizeof(File), file_release, file_describe);
     api->method(FileType, "read", m_read, 1, 2);
     api->method(FileType, "read_line", m_read_line, 1, 1);

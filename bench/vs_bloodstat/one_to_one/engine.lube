@@ -1,0 +1,1052 @@
+// engine.blood: answers questions about events. Each part file is worked on by itself, several at a time, and the
+// results are added up at the end. A condition is worked out once for every value of a column, and the events then
+// only need a look in a small table. All of this file is machine code.
+//
+// The plan p (plan.lube makes it) is Bytes:
+//   f64 from @0, to @8; u64 seed @16; u32 people @24, person @28, session @32, keys @36; (u32 place, u32 how many) of
+//   filters @40, groups @48, totals @56, zone @64, canon @72; u32 numbered @80 (a byte a key), times @84, uuids @88,
+//   u32 having @92; f64 now @96; (place, n) of items @104, order @112 (u32 expression, u32 down);
+//   u32 want @120, offset @124
+// An expression: u32 kind, u32 function or number, u32 arguments, u32 conditions (only), 16 bytes of its own (a value,
+// a f64), and u32 where each argument is.
+import "funcs"
+
+imut LIT = 0
+imut CALL = 1
+imut AGG = 2
+imut COLUMN = 3
+imut FIELD = 4
+imut GROUP = 5
+imut TOTAL = 6
+imut F_TIME = 1
+imut F_PERSON = 3
+imut F_UUID = 5
+imut F_MILLIS = 6
+imut COUNT = 0
+imut UNIQ = 1
+imut SUM = 2
+imut AVG = 3
+imut MIN = 4
+imut MAX = 5
+imut QUANTILE = 9
+imut NO_COLUMN = 4294967295
+imut MANY = 4294967294
+
+fn arg(p: Bytes, e: Number, i: Number): Number => p.unpack("u32", e + 32 + i * 4)
+// Plan.who: the person an id with this number belongs to.
+fn who(p: Bytes, id: Number): Number { if id < p.unpack("u32", 76) { return p.unpack("u32", p.unpack("u32", 72) + id * 4) }; return id }
+
+// The value of an expression goes to `to`. What its columns are (`mode`): 0 nothing; 1 those of code y of column x;
+// 2 the local time x; 3 those of row x; 4 the groups' values at x and the totals' at y.
+fn eval(&h: Bytes, p: Bytes, e: Number, mode: Number, x: Number, y: Number, to: Number) {
+  imut kind = p.unpack("u32", e)
+  if kind == LIT {
+    if p[e + 16] == TEXT {
+      imut n = p.unpack("u32", e + 20)
+      imut at = heap_take(&h, heap_size(n))
+      put_bytes(&h, at, p.slice(p.unpack("u32", e + 24), p.unpack("u32", e + 24) + n))
+      h.pack("u32", TEXT, to); h.pack("u32", n, to + 4); h.pack("u32", at, to + 8); h.pack("u32", 0, to + 12)
+    } else { set_cell(&h, to, p[e + 16], p.unpack("f64", e + 24)) }
+  }
+  else if kind == CALL {
+    imut n = p.unpack("u32", e + 8)
+    imut k = heap_size(n * 16)
+    imut vals = heap_take(&h, k)
+    for i in 0..n { eval(&h, p, arg(p, e, i), mode, x, y, vals + i * 16) }
+    call(&h, p, e, vals, n, to)
+    heap_give(&h, vals, k)
+  }
+  else if mode == 1 { leaf_of_code(&h, p, x, y, e, to) }
+  else if mode == 2 { set_cell(&h, to, TIME, x) }
+  else if mode == 3 { leaf_of_row(&h, p, x, e, to) }
+  else if mode == 4 {
+    mut at = x
+    if kind == TOTAL { at = y }
+    clone_cell(&h, to, at + p.unpack("u32", e + 4) * 16)
+  }
+  else { set_cell(&h, to, NULL, 0) }
+}
+fn leaf_of_code(&h: Bytes, p: Bytes, column: Number, code: Number, e: Number, to: Number) {
+  if code == 0 { set_cell(&h, to, NULL, 0) }
+  else if p.unpack("u32", e) == COLUMN { from_entry(&h, to, col_from(h, column, code), col_to(h, column, code)) }
+  else { set_cell(&h, to, NUM, who(p, col_number(h, column, code))) }        // the person
+}
+fn leaf_of_row(&h: Bytes, p: Bytes, r: Number, e: Number, to: Number) {
+  imut what = p.unpack("u32", e + 4)
+  mut c = what
+  if p.unpack("u32", e) == FIELD {
+    if what == F_TIME { set_cell(&h, to, TIME, zone_local(p, part_time(h, r))); return }
+    if what == F_MILLIS { set_cell(&h, to, NUM, part_time(h, r)); return }
+    if what == F_UUID { not_ported(h) }
+    c = p.unpack("u32", 28)
+  }
+  if not has_codes(h, c) { set_cell(&h, to, NULL, 0) }
+  else { leaf_of_code(&h, p, c, h.unpack("u16", h.unpack("u32", part_col(h, c)) + r * 2), e, to) }
+}
+
+// Plan.uses: what an expression depends on, at u: u32 the only column it uses (or NO_COLUMN, or MANY), u32 whether it
+// needs the row, f64 how many milliseconds it stays the same for (0: it doesn't use the time, 1: it needs it exactly).
+fn uses(&h: Bytes, p: Bytes, e: Number, u: Number) {
+  imut kind = p.unpack("u32", e)
+  h.pack("u32", NO_COLUMN, u); h.pack("u32", 0, u + 4); h.pack("f64", 0, u + 8)
+  if kind == COLUMN { h.pack("u32", p.unpack("u32", e + 4), u) }
+  else if kind == FIELD {
+    imut f = p.unpack("u32", e + 4)
+    if f == F_PERSON { h.pack("u32", p.unpack("u32", 28), u) }
+    else if f == F_UUID { h.pack("u32", 1, u + 4) }
+    else { h.pack("f64", 1, u + 8) }
+  }
+  else if kind == CALL {
+    imut n = p.unpack("u32", e + 8)
+    imut v = heap_take(&h, 4)
+    for i in 0..n { uses(&h, p, arg(p, e, i), v); uses_join(&h, u, v) }
+    heap_give(&h, v, 4)
+    // The start of a day stays the same for a whole day. An hour is the longest step that fits every zone.
+    if n > 0 and p.unpack("u32", arg(p, e, 0)) == FIELD and p.unpack("u32", arg(p, e, 0) + 4) == F_TIME and h.unpack("u32", u) == NO_COLUMN {
+      imut f = p.unpack("u32", e + 4)
+      imut unit = p.unpack("f64", e + 16)
+      if f == 20 { if unit >= 6 { h.pack("f64", 3600000, u + 8) } else if unit == 1 { h.pack("f64", 1, u + 8) } else { h.pack("f64", 60000, u + 8) } }
+      else if f == 18 { h.pack("f64", 3600000, u + 8) }
+    }
+  }
+}
+fn uses_join(&h: Bytes, a: Number, b: Number) {
+  imut c = h.unpack("u32", a)
+  imut d = h.unpack("u32", b)
+  if c == NO_COLUMN { h.pack("u32", d, a) } else if d != NO_COLUMN and c != d { h.pack("u32", MANY, a) }
+  imut s = h.unpack("f64", a + 8)
+  imut t = h.unpack("f64", b + 8)
+  if s == 0 { h.pack("f64", t, a + 8) } else if t != 0 { h.pack("f64", min(s, t), a + 8) }
+  if h.unpack("u32", b + 4) == 1 { h.pack("u32", 1, a + 4) }
+}
+
+// A Lane: an expression for the chosen rows of a part. Every row is in a slot, and every slot has a value.
+// The Vecs slots (u16 a row; empty when all rows are in slot 0), values @12 (16 bytes each), used @24 (a byte: whether a
+// chosen row is in the slot), and u32 plain @36: the values are those of this column, unchanged.
+imut LANE = 40
+fn lane_new(&h: Bytes, l: Number) {
+  vec_clear(&h, l); vec_clear(&h, l + 12); vec_clear(&h, l + 24)
+  h.pack("u32", NO_COLUMN, l + 36)
+}
+fn lane_drop(&h: Bytes, l: Number) { vec_drop(&h, l); vec_drop(&h, l + 12); vec_drop(&h, l + 24) }
+fn push_value(&h: Bytes, l: Number): Number {        // room for one more
+  imut n = vec_len(h, l + 12)
+  vec_room(&h, l + 12, n + 16)
+  h.pack("u32", n + 16, l + 16)
+  return vec_at(h, l + 12) + n
+}
+fn mark_used(&h: Bytes, slots: Number, sel: Number, n: Number, used: Number) {
+  for i in 0..n { h[used + h.unpack("u16", slots + h.unpack("u16", sel + i * 2) * 2)] = 1 }
+}
+fn lane_one(&h: Bytes, p: Bytes, e: Number, l: Number) {      // the same for every row
+  imut v = push_value(&h, l)
+  eval(&h, p, e, 0, 0, 0, v)
+  push_u8(&h, l + 24, 1)
+}
+fn lane(&h: Bytes, p: Bytes, e: Number, sel: Number, l: Number) {
+  lane_new(&h, l)
+  imut u = heap_take(&h, 4)
+  uses(&h, p, e, u)
+  imut col = h.unpack("u32", u)
+  imut row = h.unpack("u32", u + 4) == 1
+  imut step = h.unpack("f64", u + 8)
+  heap_give(&h, u, 4)
+  imut chosen = vec_len(h, sel) >> 1
+  if col == NO_COLUMN and step == 0 and not row { lane_one(&h, p, e, l); return }
+  if col < MANY and step == 0 and not row {
+    if not has_codes(h, col) { lane_one(&h, p, e, l); return }
+    imut n = part_values(h, col) + 1
+    vec_clone(&h, l, part_col(h, col))
+    vec_filled(&h, l + 24, n, 0)
+    mark_used(&h, vec_at(h, l), vec_at(h, sel), chosen, vec_at(h, l + 24))
+    if p.unpack("u32", e) == COLUMN { h.pack("u32", col, l + 36); return }
+    for code in 0..n {
+      imut v = push_value(&h, l)
+      if h[vec_at(h, l + 24) + code] == 1 {
+        imut t = heap_take(&h, 4)
+        eval(&h, p, e, 1, col, code, t)
+        heap_copy(&h, vec_at(h, l + 12) + code * 16, t, 16)
+        heap_give(&h, t, 4)
+      } else { set_cell(&h, v, NULL, 0) }
+    }
+    return
+  }
+  vec_filled(&h, l, part_rows(h) * 2, 0)
+  if col == NO_COLUMN and step > 1 and not row and chosen > 0 { lane_steps(&h, p, e, sel, l, step); return }
+  // Everything else is worked out for every row.
+  for k in 0..chosen {
+    imut r = h.unpack("u16", vec_at(h, sel) + k * 2)
+    h.pack("u16", k, vec_at(h, l) + r * 2)
+    imut t = heap_take(&h, 4)
+    eval(&h, p, e, 3, r, 0, t)
+    heap_copy(&h, push_value(&h, l), t, 16)
+    heap_give(&h, t, 4)
+    push_u8(&h, l + 24, 1)
+  }
+}
+// Stretches of rows for which the value can't change.
+fn lane_steps(&h: Bytes, p: Bytes, e: Number, sel: Number, l: Number, step: Number) {
+  mut at = h.unpack("u16", vec_at(h, sel))
+  imut end = h.unpack("u16", vec_at(h, sel) + vec_len(h, sel) - 2) + 1
+  while at < end {
+    imut local = zone_local(p, part_time(h, at))
+    imut next = row_at(h, zone_utc(p, (floor_div(local, step) + 1) * step))
+    imut to = min(max(next, at + 1), end)
+    imut slot = vec_len(h, l + 12) >> 4
+    fill_slots(&h, vec_at(h, l), at, to, slot)
+    imut t = heap_take(&h, 4)
+    eval(&h, p, e, 2, local, 0, t)
+    heap_copy(&h, push_value(&h, l), t, 16)
+    heap_give(&h, t, 4)
+    push_u8(&h, l + 24, 1)
+    at = to
+  }
+}
+fn fill_slots(&h: Bytes, slots: Number, from: Number, to: Number, slot: Number) { for r in from..to { h.pack("u16", slot, slots + r * 2) } }
+
+// Lane.value: the value of a slot.
+fn lane_value(&h: Bytes, l: Number, slot: Number, to: Number) {
+  imut plain = h.unpack("u32", l + 36)
+  if plain == NO_COLUMN { clone_cell(&h, to, vec_at(h, l + 12) + slot * 16) }
+  else if slot == 0 { set_cell(&h, to, NULL, 0) }
+  else { from_entry(&h, to, col_from(h, plain, slot), col_to(h, plain, slot)) }
+}
+fn lane_slot(h: Bytes, l: Number, r: Number): Number { if vec_len(h, l) == 0 { return 0 }; return h.unpack("u16", vec_at(h, l) + r * 2) }
+// Lane.truths: which slots hold a value that counts as true (a Vec of bytes).
+fn lane_truths(&h: Bytes, l: Number, out: Number) {
+  imut n = vec_len(h, l + 24)
+  vec_clear(&h, out)
+  vec_room(&h, out, n)
+  imut v = heap_take(&h, 4)
+  for i in 0..n {
+    mut yes = 0
+    if h[vec_at(h, l + 24) + i] == 1 {
+      lane_value(&h, l, i, v)
+      if value_truth(h, v) { yes = 1 }
+    }
+    push_u8(&h, out, yes)
+  }
+  heap_give(&h, v, 4)
+}
+
+// Keeps the chosen rows whose slot is in the table. How many that are.
+fn keep(&h: Bytes, sel: Number, count: Number, slots: Number, table: Number, out: Number): Number {
+  mut n = 0
+  for i in 0..count {
+    imut r = h.unpack("u16", sel + i * 2)
+    h.pack("u16", r, out + n * 2)
+    n += h[table + h.unpack("u16", slots + r * 2)]
+  }
+  return n
+}
+// Plan.in_time: the rows of a part that are in the time of the question, whatever else it asks.
+fn in_time(&h: Bytes, p: Bytes, sel: Number) {
+  imut from = p.unpack("f64", 0)
+  imut to = p.unpack("f64", 8)
+  mut a = 0
+  if h.unpack("f64", PART + 8) < from { a = row_at(h, from) }
+  mut b = part_rows(h)
+  if h.unpack("f64", PART + 16) >= to { b = row_at(h, to) }
+  vec_clear(&h, sel)
+  if b <= a { return }
+  vec_room(&h, sel, (b - a) * 2)
+  h.pack("u32", (b - a) * 2, sel + 4)
+  imut at = vec_at(h, sel)
+  for r in a..b { h.pack("u16", r, at + (r - a) * 2) }
+}
+// Plan.choose: the rows of a part that the question is about.
+fn choose(&h: Bytes, p: Bytes, sel: Number) {
+  in_time(&h, p, sel)
+  imut filters = p.unpack("u32", 40)
+  imut u = heap_take(&h, 6)
+  // Conditions on one column first. They are cheap, and leave fewer rows for the others.
+  for pass in 0..2 {
+    for i in 0..p.unpack("u32", 44) {
+      imut f = p.unpack("u32", filters + i * 4)
+      uses(&h, p, f, u)
+      imut cheap = h.unpack("u32", u) != MANY and h.unpack("f64", u + 8) == 0 and h.unpack("u32", u + 4) == 0
+      if cheap != (pass == 0) or vec_len(h, sel) == 0 { continue }
+      imut l = heap_take(&h, 6)
+      lane(&h, p, f, sel, l)
+      lane_truths(&h, l, u + 16)
+      if vec_len(h, l) == 0 { if h[vec_at(h, u + 16)] == 0 { vec_cut(&h, sel, 0) } }
+      else {
+        imut n = vec_len(h, sel) >> 1
+        vec_clear(&h, u + 32)
+        vec_room(&h, u + 32, n * 2)
+        imut left = keep(&h, vec_at(h, sel), n, vec_at(h, l), vec_at(h, u + 16), vec_at(h, u + 32))
+        h.pack("u32", left * 2, u + 36)
+        vec_drop(&h, sel)
+        heap_copy(&h, sel, u + 32, 12)
+      }
+      vec_drop(&h, u + 16)
+      lane_drop(&h, l)
+      heap_give(&h, l, 6)
+    }
+  }
+  heap_give(&h, u, 6)
+}
+
+// ---------- counting ----------
+// An IdSet: numbers below some limit. It starts as a small table and becomes one bit per number when it grows.
+// The Vecs bits (u64) and table @12 (u32), and u32 n @24.
+imut ID_SET = 28
+fn ids_add(&s: Bytes, set: Number, id: Number, limit: Number) {
+  if s.unpack("u32", set + 4) > 0 {
+    imut i = id >> 6
+    if i * 8 < s.unpack("u32", set + 4) {
+      imut at = s.unpack("u32", set) + (id >> 3)     // (the byte of the u64 that has the bit)
+      imut bit = 1 << (id & 7)
+      imut b = s[at]
+      if b & bit == 0 { s[at] = b + bit }
+    }
+    return
+  }
+  ids_add_small(&s, set, id, limit)
+}
+fn ids_add_small(&s: Bytes, set: Number, id: Number, limit: Number) {
+  imut room = s.unpack("u32", set + 16) >> 2
+  if s.unpack("u32", set + 24) * 2 >= room {
+    imut old = s.unpack("u32", set + 12)
+    imut cap = s.unpack("u32", set + 20)
+    vec_clear(&s, set + 12)
+    imut size = max(room * 4, 16)
+    if size * 4 >= floor(limit / 8) + 8 {
+      vec_filled(&s, set, (floor(limit / 64) + 1) * 8, 0)
+      for i in 0..room { imut x = s.unpack("u32", old + i * 4); if x != 0 { ids_add(&s, set, x - 1, limit) } }
+      ids_add(&s, set, id, limit)
+      if cap > 0 { heap_give(&s, old, heap_size(cap)) }
+      return
+    }
+    vec_filled(&s, set + 12, size * 4, 0)
+    s.pack("u32", 0, set + 24)
+    for i in 0..room { imut x = s.unpack("u32", old + i * 4); if x != 0 { ids_add_small(&s, set, x - 1, limit) } }
+    if cap > 0 { heap_give(&s, old, heap_size(cap)) }
+  }
+  imut table = s.unpack("u32", set + 12)
+  imut mask = (s.unpack("u32", set + 16) >> 2) - 1
+  mut at = mix64(id, mask)
+  mut x = s.unpack("u32", table + at * 4)
+  while x != 0 {
+    if x == id + 1 { return }
+    at = (at + 1) & mask
+    x = s.unpack("u32", table + at * 4)
+  }
+  s.pack("u32", id + 1, table + at * 4)
+  s.pack("u32", s.unpack("u32", set + 24) + 1, set + 24)
+}
+fn ids_absorb(&s: Bytes, set: Number, b: Bytes, other: Number, limit: Number) {
+  imut bits = b.unpack("u32", other + 4)
+  imut from = b.unpack("u32", other)
+  // A day is mostly in the hands of one worker, so there is often nothing to merge with.
+  if s.unpack("u32", set + 24) == 0 and s.unpack("u32", set + 4) == 0 {
+    vec_drop(&s, set)
+    vec_drop(&s, set + 12)
+    push_bytes(&s, set, b.slice(from, from + bits))
+    push_bytes(&s, set + 12, b.slice(b.unpack("u32", other + 12), b.unpack("u32", other + 12) + b.unpack("u32", other + 16)))
+    s.pack("u32", b.unpack("u32", other + 24), set + 24)
+    return
+  }
+  if bits > 0 {
+    if s.unpack("u32", set + 4) == 0 {
+      imut old = s.unpack("u32", set + 12)
+      imut room = s.unpack("u32", set + 16) >> 2
+      vec_clear(&s, set + 12)
+      push_bytes(&s, set, b.slice(from, from + bits))
+      for i in 0..room { imut x = s.unpack("u32", old + i * 4); if x != 0 { ids_add(&s, set, x - 1, limit) } }
+    } else { or_bits(&s, s.unpack("u32", set), b, from, bits >> 3) }
+    return
+  }
+  imut table = b.unpack("u32", other + 12)
+  for i in 0..b.unpack("u32", other + 16) >> 2 { imut x = b.unpack("u32", table + i * 4); if x != 0 { ids_add(&s, set, x - 1, limit) } }
+}
+fn or_bits(&s: Bytes, to: Number, b: Bytes, from: Number, n: Number) {
+  for i in 0..n {
+    imut x = s.unpack("u64", to + i * 8)
+    imut y = b.unpack("u64", from + i * 8)
+    s.pack("u64", (x ^ y) ^ (x & y), to + i * 8)       // (x or y)
+  }
+}
+fn ids_len(s: Bytes, set: Number): Number {
+  if s.unpack("u32", set + 4) == 0 { return s.unpack("u32", set + 24) }
+  imut at = s.unpack("u32", set)
+  mut n = 0
+  for i in 0..s.unpack("u32", set + 4) >> 3 { n += popcount(s.unpack("u64", at + i * 8)) }
+  return n
+}
+
+// A Spread: how often every number came by, for `quantile`. With very many different numbers it keeps the first twelve
+// bits of each. A Vec of 16 bytes each (f64 number, u32 how often, 0: an empty place), u32 n @12, u32 rough @16.
+imut SPREAD = 20
+imut SPREAD_MAX = 50000
+fn spread_add(&s: Bytes, d: Number, number: Number, n: Number) {
+  s.pack("f64", number, 128)                           // (the first 256 bytes of a heap have room)
+  if s.unpack("u32", d + 16) == 1 { s.pack("u64", (s.unpack("u64", 128) & uint64("18446741874686296064")) ^ uint64("1099511627776"), 128) }
+  if s.unpack("u32", d + 12) * 32 >= s.unpack("u32", d + 4) { spread_grow(&s, d) }
+  imut mask = (s.unpack("u32", d + 4) >> 4) - 1
+  imut table = s.unpack("u32", d)
+  mut at = spread_place(s, mask)
+  while s.unpack("u32", table + at * 16 + 8) != 0 {
+    if s.unpack("u64", table + at * 16) == s.unpack("u64", 128) {
+      s.pack("u32", s.unpack("u32", table + at * 16 + 8) + n, table + at * 16 + 8)
+      return
+    }
+    at = (at + 1) & mask
+  }
+  s.pack("u64", s.unpack("u64", 128), table + at * 16)
+  s.pack("u32", n, table + at * 16 + 8)
+  s.pack("u32", s.unpack("u32", d + 12) + 1, d + 12)
+  if s.unpack("u32", d + 16) == 0 and s.unpack("u32", d + 12) > SPREAD_MAX { make_rough(&s, d) }
+}
+fn spread_place(s: Bytes, mask: Number): Number {
+  mut x = s.unpack("u64", 128)
+  x = x ^ (x >> 33)
+  x = wrapping_mul(x, uint64("18397679294719823053"))
+  x = x ^ (x >> 33)
+  return num(x & mask)
+}
+fn spread_grow(&s: Bytes, d: Number) {
+  imut old = s.unpack("u32", d)
+  imut size = s.unpack("u32", d + 4)
+  imut cap = s.unpack("u32", d + 8)
+  imut key = heap_take(&s, 4)
+  heap_copy(&s, key, 128, 8)
+  vec_filled(&s, d, max(size * 2, 256), 0)
+  imut mask = (s.unpack("u32", d + 4) >> 4) - 1
+  imut table = s.unpack("u32", d)
+  for i in 0..size >> 4 {
+    if s.unpack("u32", old + i * 16 + 8) == 0 { continue }
+    heap_copy(&s, 128, old + i * 16, 8)
+    mut at = spread_place(s, mask)
+    while s.unpack("u32", table + at * 16 + 8) != 0 { at = (at + 1) & mask }
+    heap_copy(&s, table + at * 16, old + i * 16, 16)
+  }
+  if cap > 0 { heap_give(&s, old, heap_size(cap)) }
+  heap_copy(&s, 128, key, 8)
+  heap_give(&s, key, 4)
+}
+fn make_rough(&s: Bytes, d: Number) {
+  if s.unpack("u32", d + 16) == 1 { return }
+  imut old = s.unpack("u32", d)
+  imut size = s.unpack("u32", d + 4)
+  imut cap = s.unpack("u32", d + 8)
+  vec_clear(&s, d)
+  s.pack("u32", 0, d + 12)
+  s.pack("u32", 1, d + 16)
+  for i in 0..size >> 4 {
+    imut n = s.unpack("u32", old + i * 16 + 8)
+    if n > 0 { spread_add(&s, d, s.unpack("f64", old + i * 16), n) }
+  }
+  if cap > 0 { heap_give(&s, old, heap_size(cap)) }
+}
+fn spread_absorb(&s: Bytes, d: Number, b: Bytes, other: Number) {
+  if b.unpack("u32", other + 16) == 1 { make_rough(&s, d) }
+  imut at = b.unpack("u32", other)
+  for i in 0..b.unpack("u32", other + 4) >> 4 {
+    imut n = b.unpack("u32", at + i * 16 + 8)
+    if n > 0 { spread_add(&s, d, b.unpack("f64", at + i * 16), n) }
+  }
+}
+// The number that a share q of all numbers stays below.
+fn spread_at(&s: Bytes, d: Number, q: Number): Number {
+  imut count = s.unpack("u32", d + 12)
+  if count == 0 { return NONE }
+  imut k = heap_size(count * 16)
+  imut all = heap_take(&s, k)
+  imut spare = heap_take(&s, k)
+  imut table = s.unpack("u32", d)
+  mut n = 0
+  mut j = 0
+  for i in 0..s.unpack("u32", d + 4) >> 4 {
+    if s.unpack("u32", table + i * 16 + 8) == 0 { continue }
+    heap_copy(&s, all + j * 16, table + i * 16, 16)
+    n += s.unpack("u32", table + i * 16 + 8)
+    j += 1
+  }
+  imut at = sort_numbers(&s, all, spare, count)
+  imut place = max(0, min(q, 1)) * (n - 1)
+  imut i = floor(place)
+  mut low = NONE
+  mut before = 0
+  mut answer = NONE
+  for m in 0..count {
+    imut x = s.unpack("f64", at + m * 16)
+    before += s.unpack("u32", at + m * 16 + 8)
+    if low == NONE and before > i { low = x }
+    // The place can be between two numbers.
+    if (low != NONE and before > i + 1) or before == n {
+      if low == NONE { low = x }
+      answer = low + (x - low) * (place - i)
+      break
+    }
+  }
+  heap_give(&s, all, k)
+  heap_give(&s, spare, k)
+  return answer
+}
+// sort_by: a merge sort of n items of 16 bytes by their f64. Where they are then: one of the two places.
+fn sort_numbers(&s: Bytes, a: Number, b: Number, n: Number): Number {
+  mut from = a
+  mut to = b
+  mut run = 1
+  while run < n {
+    mut lo = 0
+    while lo < n {
+      imut mid = min(lo + run, n)
+      imut hi = min(mid + run, n)
+      mut i = lo
+      mut j = mid
+      for k in lo..hi {
+        mut left = j >= hi
+        if i < mid and j < hi { left = s.unpack("f64", from + i * 16) <= s.unpack("f64", from + j * 16) }
+        if left { heap_copy(&s, to + k * 16, from + i * 16, 16); i += 1 } else { heap_copy(&s, to + k * 16, from + j * 16, 16); j += 1 }
+      }
+      lo = hi
+    }
+    imut t = from
+    from = to
+    to = t
+    run = run * 2
+  }
+  return from
+}
+
+// A Tally: what one total has added up so far, for every group. Only the Vecs of its way are used:
+// u32 way, n @4 (u64), ids @16 (IdSets), sum @28 (f64), time @40 (f64), spreads @52 (Spreads).
+imut TALLY = 64
+imut W_COUNTS = 0
+imut W_IDS = 1
+imut W_SUMS = 2
+imut W_TIMES = 3
+imut W_SPREADS = 4
+imut W_OTHER = 9                                       // (Hashes, Best, Lists and Steps: not ported)
+fn tally_way(p: Bytes, e: Number): Number {
+  imut f = p.unpack("u32", e + 4)
+  if f == COUNT { return W_COUNTS }
+  if f == SUM or f == AVG { return W_SUMS }
+  if f == QUANTILE { return W_SPREADS }
+  if f == UNIQ and p.unpack("u32", e + 8) == 1 and is_numbered(p, arg(p, e, 0)) { return W_IDS }
+  if (f == MIN or f == MAX) and p.unpack("u32", arg(p, e, 0)) == FIELD and p.unpack("u32", arg(p, e, 0) + 4) != F_PERSON { return W_TIMES }
+  return W_OTHER
+}
+// Whether the values of an expression have global numbers, so that bits are enough to count them.
+fn is_numbered(p: Bytes, e: Number): Bool {
+  if p.unpack("u32", e) == FIELD { return p.unpack("u32", e + 4) == F_PERSON }
+  return p.unpack("u32", e) == COLUMN and p[p.unpack("u32", 80) + p.unpack("u32", e + 4)] == 1
+}
+
+// A State, at ROOT of a heap of its own: the Dict keys (the groups so far: the values each was grouped by), the Vec of
+// tallies @48, and the answer's rows @60.
+imut STATE = 256
+imut STATE_TALLIES = 304
+imut STATE_ROWS = 316
+imut STATE_SIZE = 80
+fn new_state(&s: Bytes, p: Bytes) {
+  heap_new(&s, STATE_SIZE)
+  imut n = p.unpack("u32", 60)
+  vec_filled(&s, STATE_TALLIES, n * TALLY, 0)
+  for i in 0..n { s.pack("u32", tally_way(p, p.unpack("u32", p.unpack("u32", 56) + i * 4)), vec_at(s, STATE_TALLIES) + i * TALLY) }
+  // Without GROUP BY there is always one row in the answer.
+  if p.unpack("u32", 52) == 0 { dict_intern(&s, STATE, TEXT, p.slice(0, 0), p.slice(16, 24)) }
+}
+imut COMBOS_MAX = 500000
+
+// Plan.group_rows: the number of the group that each chosen row belongs to (u32s in the Vec local).
+fn group_rows(&s: Bytes, &h: Bytes, p: Bytes, sel: Number, local: Number) {
+  imut chosen = vec_len(h, sel) >> 1
+  vec_filled(&h, local, chosen * 4, 0)
+  imut n = p.unpack("u32", 52)
+  if n == 0 { return }
+  // First the combinations within this part. They have small numbers. (A Vec of Vecs of u32s, as there.)
+  imut lanes = heap_take(&h, heap_size(n * LANE))
+  for k in 0..n { lane(&h, p, p.unpack("u32", p.unpack("u32", 48) + k * 4), sel, lanes + k * LANE) }
+  imut v = heap_take(&h, 6)                            // the Vecs combos, next @12, table @24, key @36
+  vec_filled(&h, v, 12, 0)
+  for k in 0..n {
+    imut l = lanes + k * LANE
+    imut slots = vec_len(h, l + 24)
+    imut was = floor(vec_len(h, v) / 12)
+    vec_clear(&h, v + 12)
+    if vec_len(h, l) == 0 { for c in 0..was { push_combo(&h, v, c, 0) } }
+    else {
+      if was * slots > COMBOS_MAX { not_ported(h) }
+      vec_filled(&h, v + 24, was * slots * 4, 0)
+      combine(&h, vec_at(h, sel), vec_at(h, l), slots, vec_at(h, local), v, chosen)
+      vec_drop(&h, v + 24)
+    }
+    for c in 0..was { vec_drop(&h, vec_at(h, v) + c * 12) }
+    vec_drop(&h, v)
+    heap_copy(&h, v, v + 12, 12)
+  }
+  // Then each combination gets the number it has everywhere.
+  imut combos = floor(vec_len(h, v) / 12)
+  vec_clear(&h, v + 12)
+  vec_clear(&h, v + 36)
+  imut value = heap_take(&h, 4)
+  for c in 0..combos {
+    vec_cut(&h, v + 36, 0)
+    for k in 0..n {
+      imut l = lanes + k * LANE
+      imut at = vec_len(h, v + 36)
+      push_u32(&h, v + 36, 0)
+      imut slot = h.unpack("u32", vec_at(h, vec_at(h, v) + c * 12) + k * 4)
+      imut plain = h.unpack("u32", l + 36)
+      if plain != NO_COLUMN and slot > 0 { push_own(&h, v + 36, col_from(h, plain, slot), col_to(h, plain, slot)) }
+      else { lane_value(&h, l, slot, value); push_entry(&h, v + 36, value) }
+      h.pack("u32", vec_len(h, v + 36) - at - 4, vec_at(h, v + 36) + at)
+    }
+    push_u32(&h, v + 12, dict_intern(&s, STATE, TEXT, h.slice(vec_at(h, v + 36), vec_at(h, v + 36) + vec_len(h, v + 36)), p.slice(16, 24)) - 1)
+  }
+  renumber(&h, vec_at(h, local), chosen, vec_at(h, v + 12))
+  for k in 0..n { lane_drop(&h, lanes + k * LANE) }
+}
+fn push_own(&h: Bytes, v: Number, from: Number, to: Number) {       // push_bytes, of bytes in the same heap
+  imut n = vec_len(h, v)
+  vec_room(&h, v, n + to - from)
+  heap_copy(&h, vec_at(h, v) + n, from, to - from)
+  h.pack("u32", n + to - from, v + 4)
+}
+fn push_combo(&h: Bytes, v: Number, c: Number, slot: Number) {      // next.push(combos[c] + slot)
+  imut n = vec_len(h, v + 12)
+  vec_room(&h, v + 12, n + 12)
+  h.pack("u32", n + 12, v + 16)
+  imut row = vec_at(h, v + 12) + n
+  vec_clone(&h, row, vec_at(h, v) + c * 12)
+  push_u32(&h, row, slot)
+}
+fn combine(&h: Bytes, sel: Number, slots: Number, width: Number, local: Number, v: Number, n: Number) {
+  imut table = vec_at(h, v + 24)
+  for i in 0..n {
+    imut slot = h.unpack("u16", slots + h.unpack("u16", sel + i * 2) * 2)
+    imut mine = h.unpack("u32", local + i * 4)
+    imut at = table + (mine * width + slot) * 4
+    mut c = h.unpack("u32", at)
+    if c == 0 {
+      push_combo(&h, v, mine, slot)
+      c = floor(vec_len(h, v + 12) / 12)
+      h.pack("u32", c, at)
+    }
+    h.pack("u32", c - 1, local + i * 4)
+  }
+}
+fn renumber(&h: Bytes, local: Number, n: Number, global: Number) {
+  for i in 0..n { h.pack("u32", h.unpack("u32", global + h.unpack("u32", local + i * 4) * 4), local + i * 4) }
+}
+
+fn count_groups(h: Bytes, groups: Number, n: Number, &s: Bytes, counts: Number) {
+  for i in 0..n {
+    imut at = counts + h.unpack("u32", groups + i * 4) * 8
+    s.pack("u64", wrapping_add(s.unpack("u64", at), 1), at)
+  }
+}
+
+// Plan.tally: adds the chosen rows of a part to every total.
+fn tally(&s: Bytes, &h: Bytes, p: Bytes, sel: Number) {
+  if vec_len(h, sel) == 0 { return }
+  imut v = heap_take(&h, 6)                            // the Vecs groups, few @12, few_groups @24, table @36
+  group_rows(&s, &h, p, sel, v)
+  imut n = dict_len(s, STATE)
+  for i in 0..p.unpack("u32", 60) {
+    imut e = p.unpack("u32", p.unpack("u32", 56) + i * 4)
+    imut t = vec_at(s, STATE_TALLIES) + i * TALLY
+    if p.unpack("u32", e + 12) > 0 {
+      // `countIf`: the same with fewer rows.
+      imut l = heap_take(&h, 6)
+      lane(&h, p, arg(p, e, p.unpack("u32", e + 8)), sel, l)
+      lane_truths(&h, l, v + 36)
+      if vec_len(h, l) == 0 { if h[vec_at(h, v + 36)] != 0 { add_up(&s, &h, p, sel, v, e, n, t) } }
+      else {
+        vec_clear(&h, v + 12)
+        vec_clear(&h, v + 24)
+        for k in 0..vec_len(h, sel) >> 1 {
+          imut r = h.unpack("u16", vec_at(h, sel) + k * 2)
+          if h[vec_at(h, v + 36) + h.unpack("u16", vec_at(h, l) + r * 2)] != 0 {
+            push_u16(&h, v + 12, r)
+            push_u32(&h, v + 24, h.unpack("u32", vec_at(h, v) + k * 4))
+          }
+        }
+        add_up(&s, &h, p, v + 12, v + 24, e, n, t)
+      }
+      lane_drop(&h, l)
+      heap_give(&h, l, 6)
+    } else { add_up(&s, &h, p, sel, v, e, n, t) }
+  }
+}
+
+fn add_up(&s: Bytes, &h: Bytes, p: Bytes, sel: Number, groups: Number, e: Number, n: Number, t: Number) {
+  imut way = s.unpack("u32", t)
+  imut chosen = vec_len(h, sel) >> 1
+  if way == W_COUNTS {
+    vec_fill(&s, t + 4, n * 8, 0)
+    if p.unpack("u32", e + 8) == 0 { count_groups(h, vec_at(h, groups), chosen, &s, vec_at(s, t + 4)); return }
+    imut l = heap_take(&h, 6)
+    lane(&h, p, arg(p, e, 0), sel, l)
+    imut plain = h.unpack("u32", l + 36) != NO_COLUMN
+    for k in 0..chosen {
+      imut slot = lane_slot(h, l, h.unpack("u16", vec_at(h, sel) + k * 2))
+      mut there = slot != 0
+      if not plain { there = h[vec_at(h, l + 12) + slot * 16] != NULL }
+      if there { add_one(&s, vec_at(s, t + 4), h.unpack("u32", vec_at(h, groups) + k * 4)) }
+    }
+  }
+  else if way == W_IDS {
+    grow_sets(&s, t + 16, n, ID_SET)
+    imut a = arg(p, e, 0)
+    mut col = p.unpack("u32", 28)
+    if p.unpack("u32", a) == COLUMN { col = p.unpack("u32", a + 4) }
+    if not has_codes(h, col) { return }
+    imut ids = heap_take(&h, 4)
+    vec_clone(&h, ids, part_col(h, col) + 36)
+    if p.unpack("u32", a) == FIELD and p.unpack("u32", 76) > 0 {
+      imut at = vec_at(h, ids)
+      for i in 0..vec_len(h, ids) >> 2 { h.pack("u32", who(p, h.unpack("u32", at + i * 4)), at + i * 4) }
+    }
+    add_ids(h, sel, groups, vec_at(h, part_col(h, col)), vec_at(h, ids), &s, vec_at(s, t + 16), p.unpack("u32", 24))
+  }
+  else if way == W_SUMS {
+    vec_fill(&s, t + 28, n * 8, 0)
+    vec_fill(&s, t + 4, n * 8, 0)
+    imut l = heap_take(&h, 6)
+    lane(&h, p, arg(p, e, 0), sel, l)
+    imut xs = heap_take(&h, 4)
+    lane_numbers(&h, l, xs)
+    for k in 0..chosen {
+      imut x = h.unpack("f64", vec_at(h, xs) + lane_slot(h, l, h.unpack("u16", vec_at(h, sel) + k * 2)) * 8)
+      if x != NONE {
+        imut g = h.unpack("u32", vec_at(h, groups) + k * 4)
+        s.pack("f64", s.unpack("f64", vec_at(s, t + 28) + g * 8) + x, vec_at(s, t + 28) + g * 8)
+        add_one(&s, vec_at(s, t + 4), g)
+      }
+    }
+  }
+  else if way == W_TIMES {
+    imut low = p.unpack("u32", e + 4) == MIN
+    grow_times(&s, t + 40, n, low)
+    for k in 0..chosen {
+      imut at = part_time(h, h.unpack("u16", vec_at(h, sel) + k * 2))
+      imut g = vec_at(s, t + 40) + h.unpack("u32", vec_at(h, groups) + k * 4) * 8
+      imut was = s.unpack("f64", g)
+      if (low and at < was) or (not low and at > was) { s.pack("f64", at, g) }
+    }
+  }
+  else if way == W_SPREADS {
+    grow_sets(&s, t + 52, n, SPREAD)
+    imut l = heap_take(&h, 6)
+    lane(&h, p, arg(p, e, 0), sel, l)
+    imut xs = heap_take(&h, 4)
+    lane_numbers(&h, l, xs)
+    imut slots = vec_len(h, xs) >> 3
+    if n * slots > 1000000 {
+      for k in 0..chosen {
+        imut x = h.unpack("f64", vec_at(h, xs) + lane_slot(h, l, h.unpack("u16", vec_at(h, sel) + k * 2)) * 8)
+        if x != NONE { spread_add(&s, vec_at(s, t + 52) + h.unpack("u32", vec_at(h, groups) + k * 4) * SPREAD, x, 1) }
+      }
+      return
+    }
+    // First how often each number is here, for every group.
+    imut times = heap_take(&h, 4)
+    vec_filled(&h, times, n * slots * 4, 0)
+    for k in 0..chosen {
+      imut at = vec_at(h, times) + (h.unpack("u32", vec_at(h, groups) + k * 4) * slots + lane_slot(h, l, h.unpack("u16", vec_at(h, sel) + k * 2))) * 4
+      h.pack("u32", h.unpack("u32", at) + 1, at)
+    }
+    for g in 0..n { for slot in 0..slots {
+      imut c = h.unpack("u32", vec_at(h, times) + (g * slots + slot) * 4)
+      imut x = h.unpack("f64", vec_at(h, xs) + slot * 8)
+      if c > 0 and x != NONE { spread_add(&s, vec_at(s, t + 52) + g * SPREAD, x, c) }
+    } }
+  }
+  else { not_ported(h) }
+}
+fn add_one(&s: Bytes, counts: Number, g: Number) { s.pack("u64", wrapping_add(s.unpack("u64", counts + g * 8), 1), counts + g * 8) }
+fn grow_sets(&s: Bytes, v: Number, n: Number, size: Number) { vec_fill(&s, v, n * size, 0) }      // (empty ones are all 0)
+fn grow_times(&s: Bytes, v: Number, n: Number, low: Bool) {
+  while vec_len(s, v) < n * 8 { if low { push_f64(&s, v, 9e18) } else { push_f64(&s, v, -9e18) } }
+}
+fn add_ids(h: Bytes, sel: Number, groups: Number, codes: Number, ids: Number, &s: Bytes, sets: Number, limit: Number) {
+  mut last_group = NO_COLUMN
+  mut last_code = 0
+  imut rows = vec_at(h, sel)
+  imut gs = vec_at(h, groups)
+  for k in 0..vec_len(h, sel) >> 1 {
+    imut code = h.unpack("u16", codes + h.unpack("u16", rows + k * 2) * 2)
+    imut g = h.unpack("u32", gs + k * 4)
+    // People do several things in a row.
+    if code == 0 or (code == last_code and g == last_group) { continue }
+    last_code = code
+    last_group = g
+    ids_add(&s, sets + g * ID_SET, h.unpack("u32", ids + (code - 1) * 4), limit)
+  }
+}
+// Lane.numbers: the slots as numbers, NONE for those that aren't one (a Vec of f64).
+fn lane_numbers(&h: Bytes, l: Number, out: Number) {
+  imut n = vec_len(h, l + 24)
+  imut plain = h.unpack("u32", l + 36)
+  vec_clear(&h, out)
+  vec_room(&h, out, n * 8)
+  imut v = heap_take(&h, 4)
+  for i in 0..n {
+    mut x = NONE
+    if h[vec_at(h, l + 24) + i] == 1 {
+      if plain != NO_COLUMN and i > 0 and h[col_from(h, plain, i)] == NUM { x = number_in(h, col_from(h, plain, i) + 1, col_to(h, plain, i)) }
+      else { lane_value(&h, l, i, v); x = value_num(h, v) }
+    }
+    push_f64(&h, out, x)
+  }
+  heap_give(&h, v, 4)
+}
+
+// What a worker does with a part.
+// The times are only needed if the part isn't completely inside, or if the question uses them.
+fn needs_times(catalog: Bytes, info: Number, p: Bytes): Bool => p[84] == 1 or catalog.unpack("f64", info + 8) < p.unpack("f64", 0) or catalog.unpack("f64", info + 16) >= p.unpack("f64", 8)
+fn work_part(&s: Bytes, &h: Bytes, p: Bytes, raw: Bytes, catalog: Bytes, plans: Bytes, plan: Number) {
+  part_load(&h, raw, catalog, plans, plan, p.unpack("u32", 36), needs_times(catalog, plans.unpack("u32", plan), p), p[88] == 1)
+  work(&s, &h, p)
+}
+fn work(&s: Bytes, &h: Bytes, p: Bytes) {
+  imut sel = heap_take(&h, 4)
+  choose(&h, p, sel)
+  tally(&s, &h, p, sel)
+}
+
+// ---------- adding up ----------
+// Adds what another worker found.
+fn merge_state(&s: Bytes, b: Bytes, p: Bytes) {
+  imut codes = dict_len(b, STATE)
+  imut to = heap_take(&s, heap_size(codes * 4 + 4))
+  for code in 1..codes + 1 { s.pack("u32", dict_intern(&s, STATE, TEXT, b.slice(dict_from(b, STATE, code) + 1, dict_to(b, STATE, code)), p.slice(16, 24)) - 1, to + code * 4 - 4) }
+  imut n = dict_len(s, STATE)
+  for i in 0..p.unpack("u32", 60) {
+    imut low = p.unpack("u32", p.unpack("u32", p.unpack("u32", 56) + i * 4) + 4) == MIN
+    merge_tally(&s, vec_at(s, STATE_TALLIES) + i * TALLY, b, vec_at(b, STATE_TALLIES) + i * TALLY, to, n, low, p.unpack("u32", 24))
+  }
+}
+fn merge_tally(&s: Bytes, t: Number, b: Bytes, o: Number, to: Number, n: Number, low: Bool, limit: Number) {
+  imut way = s.unpack("u32", t)
+  if way == W_COUNTS { vec_fill(&s, t + 4, n * 8, 0); merge_counts(&s, vec_at(s, t + 4), b, o + 4, to) }
+  else if way == W_IDS {
+    grow_sets(&s, t + 16, n, ID_SET)
+    imut sets = vec_at(s, t + 16)
+    for g in 0..floor(vec_len(b, o + 16) / ID_SET) { ids_absorb(&s, sets + s.unpack("u32", to + g * 4) * ID_SET, b, vec_at(b, o + 16) + g * ID_SET, limit) }
+  }
+  else if way == W_SUMS {
+    vec_fill(&s, t + 28, n * 8, 0)
+    vec_fill(&s, t + 4, n * 8, 0)
+    for g in 0..vec_len(b, o + 28) >> 3 {
+      imut at = vec_at(s, t + 28) + s.unpack("u32", to + g * 4) * 8
+      s.pack("f64", s.unpack("f64", at) + b.unpack("f64", vec_at(b, o + 28) + g * 8), at)
+    }
+    merge_counts(&s, vec_at(s, t + 4), b, o + 4, to)
+  }
+  else if way == W_TIMES {
+    grow_times(&s, t + 40, n, low)
+    for g in 0..vec_len(b, o + 40) >> 3 {
+      imut at = vec_at(s, t + 40) + s.unpack("u32", to + g * 4) * 8
+      imut x = b.unpack("f64", vec_at(b, o + 40) + g * 8)
+      if low { s.pack("f64", min(s.unpack("f64", at), x), at) } else { s.pack("f64", max(s.unpack("f64", at), x), at) }
+    }
+  }
+  else if way == W_SPREADS {
+    grow_sets(&s, t + 52, n, SPREAD)
+    imut sets = vec_at(s, t + 52)
+    for g in 0..floor(vec_len(b, o + 52) / SPREAD) { spread_absorb(&s, sets + s.unpack("u32", to + g * 4) * SPREAD, b, vec_at(b, o + 52) + g * SPREAD) }
+  }
+}
+fn merge_counts(&s: Bytes, counts: Number, b: Bytes, from: Number, to: Number) {
+  for g in 0..vec_len(b, from) >> 3 {
+    imut at = counts + s.unpack("u32", to + g * 4) * 8
+    s.pack("u64", wrapping_add(s.unpack("u64", at), b.unpack("u64", vec_at(b, from) + g * 8)), at)
+  }
+}
+
+// is_number_text: whether an entry is text that is written exactly as a number would be, such as "10" but not "010".
+fn is_number_text(s: Bytes, from: Number, to: Number): Bool {
+  if to - from < 2 or to - from > 25 or s[from] != TEXT or not (s[from + 1] == 45 or (s[from + 1] >= 48 and s[from + 1] <= 57)) { return false }
+  mut i = from + 1
+  if s[i] == 45 { i += 1 }
+  if i == to or (s[i] == 48 and i + 1 < to) { return to - i > 2 and s[i + 1] == 46 and decimals_end(s, i + 2, to) }
+  while i < to and s[i] >= 48 and s[i] <= 57 { i += 1 }
+  if i == to { return true }
+  return s[i] == 46 and i + 1 < to and decimals_end(s, i + 1, to)
+}
+fn decimals_end(s: Bytes, from: Number, to: Number): Bool {          // digits only, and no 0 at the end
+  for i in from..to { if s[i] < 48 or s[i] > 57 { return false } }
+  return s[to - 1] != 48
+}
+// Plan.unite: puts the groups of 10 and "10" together, if both are there. (Not ported: it says if there are any.)
+fn unite(s: Bytes, p: Bytes) {
+  if p.unpack("u32", 52) == 0 { return }
+  for code in 1..dict_len(s, STATE) + 1 {
+    mut at = dict_from(s, STATE, code) + 1
+    imut end = dict_to(s, STATE, code)
+    while at + 4 <= end {
+      imut n = s.unpack("u32", at)
+      if is_number_text(s, at + 4, at + 4 + n) { not_ported(s) }
+      at += 4 + n
+    }
+  }
+}
+
+// ---------- the answer ----------
+// Plan.total: the final value of a total for one group.
+fn total(&s: Bytes, p: Bytes, t: Number, e: Number, g: Number, to: Number) {
+  imut way = s.unpack("u32", t)
+  imut f = p.unpack("u32", e + 4)
+  mut x = 0
+  if way == W_COUNTS { if g * 8 < vec_len(s, t + 4) { x = num(s.unpack("u64", vec_at(s, t + 4) + g * 8)) } }
+  else if way == W_IDS { if g * ID_SET < vec_len(s, t + 16) { x = ids_len(s, vec_at(s, t + 16) + g * ID_SET) } }
+  else if way == W_SUMS {
+    mut n = 0
+    if g * 8 < vec_len(s, t + 28) { n = num(s.unpack("u64", vec_at(s, t + 4) + g * 8)) }
+    if n > 0 {
+      x = s.unpack("f64", vec_at(s, t + 28) + g * 8)
+      if f == AVG { x = x / n }
+    } else if f == AVG { x = NONE }
+  }
+  else if way == W_TIMES {
+    x = NONE
+    if g * 8 < vec_len(s, t + 40) { x = s.unpack("f64", vec_at(s, t + 40) + g * 8); if x == 9e18 or x == -9e18 { x = NONE } }
+    if x != NONE and p.unpack("u32", arg(p, e, 0) + 4) == F_TIME { set_cell(&s, to, TIME, zone_local(p, x)); return }
+  }
+  else {
+    x = NONE
+    if g * SPREAD < vec_len(s, t + 52) { x = spread_at(&s, vec_at(s, t + 52) + g * SPREAD, p.unpack("f64", e + 16)) }
+  }
+  if x == NONE { set_cell(&s, to, NULL, 0) } else { set_cell(&s, to, NUM, x) }
+}
+// key_values: the values a group was made of.
+fn key_values(&s: Bytes, code: Number, to: Number) {
+  mut at = dict_from(s, STATE, code) + 1
+  imut end = dict_to(s, STATE, code)
+  mut i = 0
+  while at + 4 <= end {
+    imut n = s.unpack("u32", at)
+    from_entry(&s, to + i * 16, at + 4, at + 4 + n)
+    at = at + 4 + n
+    i += 1
+  }
+}
+// Plan.finish: turns the totals into rows, sorted and cut to the limit. STATE_ROWS is then a Vec of u32: where the
+// values of each row are.
+fn finish(&s: Bytes, p: Bytes) {
+  imut groups = p.unpack("u32", 52)
+  imut totals = p.unpack("u32", 60)
+  imut items = p.unpack("u32", 104)
+  imut ni = p.unpack("u32", 108)
+  imut order = p.unpack("u32", 112)
+  imut no = p.unpack("u32", 116)
+  // Rows that are equal go by what they were grouped by. Otherwise it would depend on which core was first.
+  mut by = no
+  if no > 0 { by += groups }
+  // Of a hundred thousand groups, mostly only the first hundred are asked for.
+  imut need = p.unpack("u32", 124) + p.unpack("u32", 120) + 1
+  imut room = need * 2 + 1000
+  for g in 0..dict_len(s, STATE) {
+    if vec_len(s, STATE_ROWS) >> 2 >= room {
+      if no == 0 { break }
+      sort_rows(&s, p, ni, by)
+      vec_cut(&s, STATE_ROWS, need * 4)
+    }
+    imut keys = heap_take(&s, heap_size(groups * 16))
+    key_values(&s, g + 1, keys)
+    imut sums = heap_take(&s, heap_size(totals * 16))
+    for i in 0..totals { total(&s, p, vec_at(s, STATE_TALLIES) + i * TALLY, p.unpack("u32", p.unpack("u32", 56) + i * 4), g, sums + i * 16) }
+    imut row = heap_take(&s, heap_size((ni + by) * 16))
+    imut having = p.unpack("u32", 92)
+    if having > 0 {
+      eval(&s, p, having, 4, keys, sums, row)
+      if not value_truth(s, row) { continue }
+    }
+    for i in 0..ni { eval(&s, p, p.unpack("u32", items + i * 4), 4, keys, sums, row + i * 16) }
+    for i in 0..no { eval(&s, p, p.unpack("u32", order + i * 8), 4, keys, sums, row + (ni + i) * 16) }
+    if no > 0 { for i in 0..groups { clone_cell(&s, row + (ni + no + i) * 16, keys + i * 16) } }
+    push_u32(&s, STATE_ROWS, row)
+  }
+  if no > 0 { sort_rows(&s, p, ni, by) }
+}
+// order_rows, of the values from cell ni on. `down` is in the plan for the first of them; the others go up.
+fn order_rows(s: Bytes, p: Bytes, a: Number, b: Number, ni: Number, by: Number): Number {
+  for i in ni..ni + by {
+    imut x = a + i * 16
+    imut y = b + i * 16
+    // Nothing comes last, whichever way it is sorted.
+    if s[x] == NULL and s[y] != NULL { return 1 }
+    if s[x] != NULL and s[y] == NULL { return -1 }
+    imut o = value_order(s, x, y)
+    if o != 0 {
+      if i - ni < p.unpack("u32", 116) and p.unpack("u32", p.unpack("u32", 112) + (i - ni) * 8 + 4) == 1 { return 0 - o }
+      return o
+    }
+  }
+  return 0
+}
+fn sort_rows(&s: Bytes, p: Bytes, ni: Number, by: Number) {
+  imut n = vec_len(s, STATE_ROWS) >> 2
+  if n < 2 { return }
+  imut spare = heap_take(&s, heap_size(n * 4))
+  mut from = vec_at(s, STATE_ROWS)
+  mut to = spare
+  mut run = 1
+  while run < n {
+    mut lo = 0
+    while lo < n {
+      imut mid = min(lo + run, n)
+      imut hi = min(mid + run, n)
+      mut i = lo
+      mut j = mid
+      for k in lo..hi {
+        mut left = j >= hi
+        if i < mid and j < hi { left = order_rows(s, p, s.unpack("u32", from + i * 4), s.unpack("u32", from + j * 4), ni, by) <= 0 }
+        if left { s.pack("u32", s.unpack("u32", from + i * 4), to + k * 4); i += 1 } else { s.pack("u32", s.unpack("u32", from + j * 4), to + k * 4); j += 1 }
+      }
+      lo = hi
+    }
+    imut t = from
+    from = to
+    to = t
+    run = run * 2
+  }
+  if from == spare { heap_copy(&s, vec_at(s, STATE_ROWS), spare, n * 4) }
+  heap_give(&s, spare, heap_size(n * 4))
+}
+
+// ---------- single events ----------
+// Plan.pick_rows: adds the rows of one part, with the values they are sorted by.
+fn pick_rows(&s: Bytes, &h: Bytes, p: Bytes, newest_first: Bool, need: Number) {
+  imut sel = heap_take(&h, 4)
+  choose(&h, p, sel)
+  imut ni = p.unpack("u32", 108)
+  imut no = p.unpack("u32", 116)
+  mut first = 0
+  imut all = vec_len(h, sel) >> 1
+  // Rows are sorted by time, so the newest are at the end.
+  if newest_first and all > need + 1 { first = all - need - 1 }
+  if all == 0 { return }
+  imut few = heap_take(&h, 4)
+  vec_clear(&h, few)
+  for k in first..all { push_u16(&h, few, h.unpack("u16", vec_at(h, sel) + k * 2)) }
+  imut lanes = heap_take(&h, heap_size((ni + no) * LANE))
+  for i in 0..ni { lane(&h, p, p.unpack("u32", p.unpack("u32", 104) + i * 4), few, lanes + i * LANE) }
+  for i in 0..no { lane(&h, p, p.unpack("u32", p.unpack("u32", 112) + i * 8), few, lanes + (ni + i) * LANE) }
+  imut v = heap_take(&h, 4)
+  for k in 0..vec_len(h, few) >> 1 {
+    imut r = h.unpack("u16", vec_at(h, few) + k * 2)
+    imut row = heap_take(&s, heap_size((ni + no) * 16))
+    for i in 0..ni + no {
+      lane_value(&h, lanes + i * LANE, lane_slot(h, lanes + i * LANE, r), v)
+      bring_cell(&s, row + i * 16, h, v)
+    }
+    push_u32(&s, STATE_ROWS, row)
+  }
+}
+// The time of the row after the first `need` (they are in order), or NONE if there aren't that many.
+fn oldest_row(s: Bytes, ni: Number, need: Number): Number {
+  if vec_len(s, STATE_ROWS) >> 2 <= need { return NONE }
+  return cell_num(s, s.unpack("u32", vec_at(s, STATE_ROWS) + need * 4) + ni * 16)
+}
+fn sort_picked(&s: Bytes, p: Bytes, need: Number) {
+  if vec_len(s, STATE_ROWS) >> 2 > need {
+    sort_rows(&s, p, p.unpack("u32", 108), p.unpack("u32", 116))
+    vec_cut(&s, STATE_ROWS, (need + 1) * 4)
+  }
+}

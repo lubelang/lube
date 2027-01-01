@@ -1,0 +1,99 @@
+// Native loops whose places in Bytes depend on a byte or a u16 that they read: checked before the loop for all that it
+// could be, or else one by one. And loops that use i & 1, i & 3 and i & 7, which the C compiler may write out several times.
+fn tries(name, f) { try { print(name, f()) } catch e { print(name, "error:", e) } }
+fn filled(n: Number, f): Bytes { mut b = Bytes(n); for i in 0..n { b[i] = f(i) }; return b }
+
+fn sum_at(table: Bytes, codes: Bytes, n: Number): Number { mut t = 0; for i in 0..n { t += table[codes[i]] }; return t }
+fn sum_wide(table: Bytes, codes: Bytes, n: Number): Number {
+  mut t = 0
+  for i in 0..n { imut r = codes.unpack("u16", i * 2); t += table.unpack("u16", r * 2) }
+  return t
+}
+fn sum_masked(table: Bytes, n: Number, k: Number): Number { mut t = 0; for i in 0..n { t += table[8 + ((i * k) & 31)] }; return t }
+fn sum_before(table: Bytes, codes: Bytes, n: Number): Number {
+  mut t = 0
+  for i in 0..n { imut c = codes[i]; if c == 0 { continue }; t += table[(c - 1) * 2] + table[c] }
+  return t
+}
+// The last byte of the table, and one more than there are.
+imut codes = filled(600, fn(i) => i * 7 & 255)
+imut small = filled(600, fn(i) => i & 15)
+for size in [1, 16, 255, 256, 257, 511, 512] {
+  imut table = filled(size, fn(i) => i * 3 & 255)
+  tries("bytes {size}", fn() => sum_at(table, codes, 600))
+  tries("small {size}", fn() => sum_at(table, small, 600))
+  tries("before {size}", fn() => sum_before(table, small, 600))
+  tries("masked {size}", fn() => sum_masked(table, 100, 5))
+  tries("masked, backwards {size}", fn() => sum_masked(table, 100, -5))
+}
+imut low = filled(200, fn(i) => (i & 1) * 0 + (1 - (i & 1)) * (i >> 1))
+for size in [2, 198, 200, 131070, 131071, 131072, 131073] {
+  imut table = filled(size, fn(i) => i * 5 & 255)
+  tries("u16 {size}", fn() => sum_wide(table, low, 100))
+  tries("u16, all {size}", fn() => sum_wide(table, filled(200, fn(i) => 255), 100))
+}
+tries("too many codes", fn() => sum_at(codes, small, 601))
+tries("no turns", fn() => sum_at(Bytes(), Bytes(), 0))
+
+// Places that are shifted to the left, also by what was read.
+fn shifted(b: Bytes, n: Number): Number { mut t = 0; for i in 0..n { t = t * 3 % 1000003 + b.unpack("u16", i << 1) }; return t }
+fn shifted_code(b: Bytes, codes: Bytes, n: Number): Number { mut t = 0; for i in 0..n { t = t * 3 % 1000003 + b.unpack("u32", codes[i] << 2) }; return t }
+tries("shifted", fn() => shifted(codes, 300))
+tries("shifted, too far", fn() => shifted(codes, 301))
+for size in [60, 63, 64, 1023, 1024] { imut b = filled(size, fn(i) => i * 11 & 255); tries("shifted code {size}", fn() => shifted_code(b, small, 300)) }
+
+// The codes change in the loop, and so do the Bytes they are read from: longer, or other values.
+fn follow(&h: Bytes, n: Number): Number { mut at = 0; for i in 0..n { imut next = h[at]; h[at] = i & 63; at = next }; return at }
+fn grow(&h: Bytes, n: Number): Number { mut t = 0; for i in 0..n { imut c = h[i]; h.pack("u8", c, c + i); t += h[c] }; return t }
+fn cut(&h: Bytes, n: Number): Number { mut t = 0; for i in 0..n { imut c = h[i]; t += h[c]; if i == 20 { h.clear(); h.push(9) } }; return t }
+fn twice(h: Bytes, n: Number): Number { mut t = 0; for i in 0..n { mut c = h[i]; if c > 40 { c = c + 1000 }; t += h[c] }; return t }
+fn scopes(h: Bytes, n: Number): Number {
+  mut t = 0
+  for i in 0..n { if i & 1 == 0 { imut a = h[i]; t += h[a] } else { imut b = i * 300; t += h[b & 127] } }
+  return t
+}
+mut h = filled(64, fn(i) => (i * 5 + 3) & 63)
+print(follow(&h, 50), h)
+tries("grow", fn() => grow(&h, 64))
+print(len(h), h)
+tries("cut", fn() => cut(&h, 40))
+print(h)
+h = filled(128, fn(i) => i >> 1)
+tries("twice", fn() => twice(h, 81))
+tries("twice, too far", fn() => twice(h, 90))
+tries("scopes", fn() => scopes(h, 120))
+// What a loop changed before it met an error is as it was.
+fn spoil(&h: Bytes, codes: Bytes, table: Bytes, n: Number) { for i in 0..n { h[i] = table[codes[i]] } }
+tries("spoil", fn() => spoil(&h, filled(100, fn(i) => i), filled(70, fn(i) => 1), 100))
+print(h)
+
+// Functions of the program's own, named like built-ins that give a uint64: these give Numbers below 0.
+fn bor(a: Number, b: Number): Number { return 0 - (a + b) * 281474976710656 }
+fn wrapping_add(a: Number, b: Number): Number { return 0 - (a + b) * 281474976710656 }
+fn from_end(b: Bytes, n: Number): Number { mut t = 0; for i in 0..n { t = t * 3 % 1000003 + b[bor(i, 1) >> 48] }; return t }
+fn from_end2(b: Bytes, n: Number): Number { mut t = 0; for i in 0..n { imut p = wrapping_add(i, 1); t = t * 3 % 1000003 + b[p >> 48] }; return t }
+// (and the built-in ones)
+fn top_bits(b: Bytes, n: Number): Number { mut t = 0; for i in 0..n { t = t * 3 % 1000003 + b[num(wrapping_mul(b.unpack("u64", i), 1140071481932319) >> 48)] }; return t }
+mut long = filled(65536, fn(i) => i % 251)
+print(from_end(long, 20), from_end2(long, 20), from_end(long, 31))
+print(top_bits(long, 100), top_bits(long, 1000))
+imut short = filled(40000, fn(i) => i % 251)
+tries("top bits, too short", fn() => top_bits(short, 1000))
+
+// Packed 1, 2 and 4 bits at a time, from any place, for any length.
+fn bits(b: Bytes, &out: Bytes, from: Number, n: Number) { for i in from..n { out.pack("u16", (b[i >> 3] >> (i & 7)) & 1, i * 2) } }
+fn bits0(b: Bytes, &out: Bytes, n: Number) { for i in 0..n { out.pack("u16", (b[i >> 3] >> (i & 7)) & 1, i * 2) } }
+fn pairs(b: Bytes, &out: Bytes, n: Number) { for i in 0..n { out.pack("u16", (b[i >> 2] >> ((i & 3) * 2)) & 3, i * 2) } }
+fn nibbles(b: Bytes, &out: Bytes, n: Number) { for i in 0..n { out.pack("u16", (b[i >> 1] >> ((i & 1) * 4)) & 15, i * 2) } }
+fn eighth(b: Bytes, n: Number): Number { mut t = 0; for i in 8..n { t = t * 3 % 1000003 + b[i] * (i & 7) + (i & 3) }; return t }
+fn stops(b: Bytes, n: Number): Number { for i in 0..n { if b[i] == (i & 7) + 3 { return i } }; return -1 }
+imut packed = filled(40, fn(i) => i * 77 + 13 & 255)
+for n in [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 80] {
+  mut out = [Bytes(), Bytes(), Bytes(), Bytes()]
+  for i in 0..4 { mut b = Bytes(); if i == 0 { bits0(packed, &b, n) } else if i == 1 { pairs(packed, &b, n) } else if i == 2 { nibbles(packed, &b, n) } else { bits(packed, &b, 3, n) }; out[i] = b }
+  print(n, out.map(fn(b) => "{len(b)}:{b.crc32c()}").join(" "), eighth(codes, n), stops(codes, n))
+}
+mut out = Bytes()
+tries("past the end", fn() => nibbles(packed, &out, 81))
+tries("past the end", fn() => bits0(packed, &out, 321))
+print(len(out))

@@ -56,6 +56,15 @@ write_bytes(dir + "/0-first", Bytes())
 print(list_dir(dir))  // (sorted)
 remove_file(dir + "/0-first")
 print(load(dir + "/scores.sav"), file_size(dir + "/scores.sav"))
+for size in [65535, 65536, 200001] {  // (from 64 KB on, straight into the Bytes)
+    mut big = Bytes(size)
+    for i in 0..size { big[i] = i * 7 + (i >> 8) & 255 }
+    write_bytes(dir + "/big.bin", big)
+    mut back = read_bytes(dir + "/big.bin")
+    back.push(1)  // (its own: it can grow)
+    print(size, len(back), back.slice(0, size) == big)
+}
+remove_file(dir + "/big.bin")
 
 // adding to the end, then reading and writing one file
 f = open(dir + "/log.txt", "a")

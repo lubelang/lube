@@ -60,6 +60,7 @@ typedef struct {
     LubeFn fn;
     int min, max;
     void *data;              /* (a host program's function: what it gave with it) */
+    int changes;  /* takes its first argument with & (lube->changer) */
 } Fn;
 
 /* The operators a plugin's type can have (lube_plugin.h), in the order of OP_NAMES. */
@@ -162,6 +163,7 @@ void lube_api_unbind(Interp *I) {
 static Value plugin_call(Interp *I, int argc, Value *argv) {
     ObjNative *was_calling = I->calling;
     const Fn *f = (const Fn *)was_calling->plugin_fn;
+    if (was_calling->changes_first) make_unique(&argv[0]);
     LubeValue small[8] = {{{0}}};  /* (zeroed: gcc would rather it were, with no arguments) */
     LubeValue *args = argc <= 8 ? small : (LubeValue *)xmalloc(sizeof(LubeValue) * (size_t)argc);
     for (int i = 0; i < argc; i++) args[i] = L(argv[i]);  /* (a few: not worth memcpy's call) */
@@ -179,7 +181,7 @@ static Value plugin_call(Interp *I, int argc, Value *argv) {
 }
 
 static Value native_of(const Fn *f) {
-    ObjNative *n = new_native(f->name, plugin_call, f->min, f->max, 0);
+    ObjNative *n = new_native(f->name, plugin_call, f->min, f->max, f->changes);
     n->plugin_fn = f;
     return OBJ_VAL(n);
 }
@@ -195,6 +197,7 @@ static void add_fn(Fn **fns, int *n, int *cap, const char *name, LubeFn fn, int 
     f->min = min;
     f->max = max;
     f->data = NULL;
+    f->changes = 0;
 }
 
 /* ======================================================================
@@ -203,6 +206,11 @@ static void add_fn(Fn **fns, int *n, int *cap, const char *name, LubeFn fn, int 
 
 static void api_function(LubePlugin *p, const char *name, LubeFn fn, int min, int max) {
     add_fn(&p->fns, &p->nfns, &p->cap, name, fn, min, max);
+}
+
+static void api_changer(LubePlugin *p, const char *name, LubeFn fn, int min, int max) {
+    add_fn(&p->fns, &p->nfns, &p->cap, name, fn, min, max);
+    p->fns[p->nfns - 1].changes = 1;
 }
 
 static LubeType *api_type(LubePlugin *p, const char *name, size_t size, void (*release_fn)(void *),
@@ -342,18 +350,28 @@ static LubeValue api_new_str(LubeVM *vm, const char *s, size_t len) {
 static LubeValue api_new_bytes(LubeVM *vm, const void *data, size_t len) {
     (void)vm;
     if (len > LUBE_MAX_BYTES) lube_out_of_memory();
-    ObjBytes *b = new_bytes(len);
-    if (len) {
-        if (data) memcpy(b->data, data, len);
-        else memset(b->data, 0, len);
-    }
+    ObjBytes *b = (ObjBytes *)alloc_object(sizeof(ObjBytes), OBJ_BYTES);
     b->len = len;
+    b->cap = len;
+    if (len) {
+        if (data) {
+            b->data = lube_bytes_alloc(len);
+            memcpy(b->data, data, len);
+        } else {
+            b->data = lube_bytes_zalloc(len);
+        }
+    } else {
+        b->data = NULL;
+    }
     return L(OBJ_VAL(b));
 }
 
 static unsigned char *api_bytes_buffer(LubeValue x) {
     Value v = V(x);
-    return IS_BYTES(v) ? AS_BYTES(v)->data : NULL;
+    if (!IS_BYTES(v)) return NULL;
+    ObjBytes *b = AS_BYTES(v);
+    lube_bytes_mark_dirty(b->data, b->cap);
+    return b->data;
 }
 
 static void api_bytes_resize(LubeValue x, size_t len) {
@@ -362,9 +380,26 @@ static void api_bytes_resize(LubeValue x, size_t len) {
     ObjBytes *b = AS_BYTES(v);
     if (len > b->len) {
         bytes_reserve(b, len);
-        memset(b->data + b->len, 0, len - b->len);
+        lube_bytes_zero_gap(b->data, b->cap, b->len, len);
+    } else if (len < b->len) {
+        lube_bytes_mark_dirty(b->data, b->cap);
     }
     b->len = len;
+}
+
+static unsigned char *api_bytes_room(LubeValue x, size_t more) {
+    Value v = V(x);
+    if (!IS_BYTES(v)) return NULL;
+    ObjBytes *b = AS_BYTES(v);
+    if (more > LUBE_MAX_BYTES - b->len) lube_out_of_memory();
+    bytes_reserve(b, b->len + more);
+    lube_bytes_mark_dirty(b->data, b->cap);
+    return b->data + b->len;
+}
+
+static void api_bytes_added(LubeValue x, size_t n) {
+    Value v = V(x);
+    if (IS_BYTES(v) && n <= AS_BYTES(v)->cap - AS_BYTES(v)->len) AS_BYTES(v)->len += n;
 }
 
 static LubeValue api_new_list(LubeVM *vm) {
@@ -626,6 +661,7 @@ static const LubeAPI API = {
     api_call, api_call_method, api_failed, api_object_keys,
     api_take_error,
     api_in_unsafe, api_int64, api_uint64, api_int_kind, api_sized_int, api_shareable,
+    api_changer, api_bytes_room, api_bytes_added,
 };
 
 const LubeAPI *lube_plugin_api(void) { return &API; }
@@ -639,6 +675,7 @@ Value lube_host_native(Interp *I, const char *name, LubeFn fn, int min, int max,
     f->min = min;
     f->max = max;
     f->data = data;
+    f->changes = 0;
     return native_of(f);
 }
 

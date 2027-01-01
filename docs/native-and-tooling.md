@@ -50,13 +50,14 @@ native: fib, collatz, mandel
 built app: 1 file, 339570 bytes
 ```
 
-`--native` also compiles the program's functions that compute only with Numbers and Bools — or with sized integers (`int8..uint64`), bitwise operators, wrapping/saturating math, bit-casts, `unsafe` blocks, and read-only `Bytes` (`len(b)`, `b[i]`) — to machine code, through the system's C compiler. A function qualifies when its result is typed `Number`, `Bool`, or a sized integer (or it returns nothing), each parameter is typed `Number`, `Bool`, a sized integer, `Bytes`, or is a record (below), and its body uses only:
+`--native` also compiles the program's functions that compute only with Numbers and Bools — or with sized integers (`int8..uint64`), bitwise operators, wrapping/saturating math, bit-casts, `unsafe` blocks, and `Bytes` (below) — to machine code, through the system's C compiler. A function qualifies when its result is typed `Number`, `Bool`, or a sized integer (or it returns nothing), each parameter is typed `Number`, `Bool`, a sized integer, `Bytes`, or is a record (below), and its body uses only:
 - arithmetic, comparisons, `and`, `or` and `not`;
 - `if`, `while`, and `for` over a range (`0..n`, `1..=n`);
 - local `mut`s and `imut`s;
 - lists of Numbers or of Bools that the function makes itself (`[0] * n`, `Number[]`, `[a, b]`), and indexes, changes, pushes to and measures with `len`, but never passes on or returns;
 - records: an untyped parameter that the function uses as an object or class instance (`p.x`), or as a list of them (`bodies[i].vx`, `for b in bodies`, `len(bodies)`), reading and changing their Number fields (up to 16 of them). Copies (`imut b = bodies[i]`) work too. As on the VM, changes reach the caller only through a `&` parameter;
 - values: an untyped parameter that isn't a record holds any value, read with `len(t)` and `t[i]` (lists of lists, a list of Numbers from the VM...), passed on, and turned into a Number or Bool where one is needed; a list literal makes a new one (`[left, right]`), and a function without a written result type returns one;
+- `Bytes`: a parameter, or one the function makes (`Bytes()`, `Bytes(n)`). It can read them (`b[i]`, `len(b)`, `b.unpack(format, at)`, `b.slice(i, j) == c.slice(k, l)`, `wyhash`, `crc32c`, `number`), and change its own and those it got with `&` (`b[i] = x`, `push`, `pack`, `clear`), and return them. When a function stops with an error, what it changed is put back first, and the VM runs it again to report the error;
 - calls to other such functions (passing records on, with `&` or without) and to the math built-ins (`sqrt`, `abs`, `floor`, `pow`, `log`...);
 - method calls on a record, when the method qualifies too and only one class has a method of that name.
 

@@ -1,0 +1,183 @@
+// Bytes in machine code (--build --native): read, made, packed, compared and returned.
+fn sum_all(b: Bytes, n: Number): Number {
+  mut s = 0
+  for i in 0..n { s += b[i] }
+  return s
+}
+fn histogram(b: Bytes): Bytes {            // Bytes in, local lists, Bytes out
+  mut c = [0] * 256
+  for i in 0..len(b) { c[b[i]] += 1 }
+  mut out = Bytes()
+  for i in 0..256 { if c[i] > 0 { out.push(i); out.pack("u32", c[i]) } }
+  return out
+}
+fn formats(): Bytes {
+  mut b = Bytes()
+  b.pack("u8", 200); b.pack("i8", -100)
+  b.pack("u16", 65535); b.pack("u16be", 258); b.pack("i16", -2); b.pack("i16be", -32768)
+  b.pack("u32", 4294967295); b.pack("u32be", 16909060); b.pack("i32", -2147483648); b.pack("i32le", 7)
+  b.pack("f32", 1.5); b.pack("f64", -0.1); b.pack("f32be", 2.25); b.pack("f64be", 1e300)
+  b.pack("u8", 9, 60)                      // past the end: zeros up to it
+  b.pack("u16", 513, 0)
+  return b
+}
+fn total(b: Bytes): Number {
+  return b.unpack("i8", 1) + b.unpack("u16", 2) + b.unpack("u16be", 4) + b.unpack("i16", 6) + b.unpack("i16be", 8) +
+    b.unpack("u32", 10) + b.unpack("u32be", 14) + b.unpack("i32", 18) + b.unpack("i32le", 22)
+}
+fn floats(b: Bytes): Number => b.unpack("f32", 26) + b.unpack("f64", 30) + b.unpack("f32be", 38)
+fn first(b: Bytes): Number => b.unpack("u8")
+fn same_at(a: Bytes, i: Number, j: Number, n: Number): Bool => a.slice(i, i + n) == a.slice(j, j + n)
+fn slices(a: Bytes, b: Bytes): Number {    // every kind of slice end, compared
+  mut c = 0
+  for i in -3..12 {
+    for j in -3..12 {
+      if a.slice(i, j) == b.slice(j, i) { c += 1 }
+      if a.slice(i) != b.slice(j) { c += 100 }
+    }
+  }
+  if a == a { c += 10000 }
+  if a == b { c += 100000 }
+  if a.slice() != b { c += 1000000 }
+  return c
+}
+fn edit(a: Bytes, n: Number): Bytes {
+  mut b = Bytes(n)
+  push(&b, a)
+  b.push(a.slice(1, 3))
+  b.push(a.slice(5, 2))
+  b[0] = 250
+  b[1] += 3
+  b[1] *= 4
+  b[1] -= 2
+  b[-1] = 7
+  b = Bytes(2)
+  b[1] = len(a)
+  b.push(a.slice(-2))
+  return b
+}
+fn lend(b: Bytes): Number => sum_all(b, len(b)) + 1
+fn same(b: Bytes): Bytes { return b }
+fn pair(b: Bytes, n: Number) {             // a list back: its whole-number version
+  mut c = [0] * 4
+  for i in 0..n { c[b[i] % 4] += i }
+  return [c[0], c[1], c[2], c[3]]
+}
+fn half(b: Bytes, i: Number): Number => b[i * 2]
+fn put(i: Number, v: Number): Bytes { mut b = Bytes(3); b[i] = v; return b }
+fn pack_it(v: Number, at: Number): Bytes { mut b = Bytes(3); b.pack("i16", v, at); return b }
+fn room(n: Number): Number { mut b = Bytes(n); return len(b) }
+fn changes(mut b: Bytes): Bytes { b[0] = 1; return b }   // the VM's
+
+imut text = Bytes("hello, native bytes: hello!")
+print(sum_all(text, len(text)), lend(text), sum_all(text, 0))
+imut h = histogram(text)
+print(h, len(h))
+print(formats(), len(formats()))
+print(total(formats()), floats(formats()), first(formats()))
+print(same_at(text, 0, 21, 5), same_at(text, 0, 20, 5), same_at(text, 0, 1, 0), same_at(text, 0, 0, 27))
+for n in 0..27 { assert(same_at(text + text, 0, 27, n) and not same_at(text, 0, 1, n + 1), "slices of {n}") }
+print(slices(Bytes("abcabcabc"), Bytes("abcabcabd")), slices(Bytes(), Bytes()))
+print(edit(text, 4), same(text) == text, pair(text, len(text)), pair(text, 2))
+print(half(text, 1.5), half(text, -1), room(5), room(0))
+print(put(1, 255), put(-1, 3), pack_it(-5, 0), pack_it(6, 3), changes(Bytes(2)))
+// The VM's errors, from calls the machine code gave up on.
+fn fails(f) { try { print("no error:", f()) } catch e { print(e) } }
+fails(fn() => half(text, 99))
+fails(fn() => half(text, 0.25))
+fails(fn() => put(3, 1))
+fails(fn() => put(0, 256))
+fails(fn() => put(0, 1.5))
+fails(fn() => pack_it(40000, 0))
+fails(fn() => pack_it(1, -1))
+fails(fn() => total(Bytes(4)))
+fails(fn() => first(Bytes()))
+fails(fn() => room(-1))
+fails(fn() => room(0.5))
+fails(fn() => sum_all("text", 2))
+// min and max of two Numbers, and new Bytes returned as they are made.
+fn lowest(b: Bytes): Number { mut lo = 300; for i in 0..len(b) { lo = min(lo, b[i]) }; return lo }
+fn clamp(x: Number, lo: Number, hi: Number): Number => max(lo, min(x, hi))
+fn zeros(n: Number): Bytes { if n == 0 { return Bytes() }; return Bytes(n) }
+print(lowest(text), lowest(Bytes()), clamp(5, 0, 3), clamp(-0.5, 0, 3), clamp(1.25, 0, 3), clamp(INF, -1, 1))
+print(zeros(0), zeros(3))
+fails(fn() => clamp(INF - INF, 0, 3))
+fails(fn() => zeros(-1))
+fails(fn() => zeros(1.5))
+// Bytes lent with &: changed where they are; a call that gives up part way leaves them to the VM as they were.
+fn set(&b: Bytes, i: Number, v: Number) { b[i] = v }
+fn bump(&b: Bytes, i: Number): Number { b[i] += 1; return b[i] }
+fn fill(&b: Bytes, n: Number, v: Number) {
+  for i in 0..n { b.pack("u16", v + i, i * 2) }
+}
+fn grow(&b: Bytes, more: Bytes, times: Number): Number {
+  for i in 0..times { b.push(more); b.push(more.slice(1, 3)); push(&b, i) }
+  return len(b)
+}
+fn twice(&b: Bytes, i: Number): Number => bump(&b, i) + bump(&b, i)
+fn both(&a: Bytes, &b: Bytes, n: Number) { for i in 0..n { a[i] = b[i]; b[i] = n - i } }
+fn build(more: Bytes, n: Number): Bytes { // a local of the fn's own, lent and read on
+  mut b = Bytes()
+  for i in 0..n { grow(&b, more, 1) }
+  return b
+}
+fn made(n: Number): Number {
+  mut b = Bytes(4)
+  fill(&b, n, 7)
+  bump(&b, 1)
+  return sum_all(b, len(b)) + lowest(b.slice(0, 2)) + twice(&b, 0)
+}
+fn scatter(&b: Bytes, seed: Number, n: Number, stop: Number): Number {
+  mut x = seed
+  for i in 0..n {
+    x = (x * 1103 + 12345) % 1048576
+    if i == stop { b[x % len(b)] = x }     // (too big for a byte: an error, after i changes)
+    b[x % len(b)] = (x >> 4) & 255
+  }
+  return x
+}
+fn bits(x: Number, y: Number): Number => ((x & 255) << 8) + (x >> y) + (x ^ 5)
+fn give(&b: Bytes): Bytes { b[0] = 9; return b }
+fn slow(&b: Bytes, x: Number): Number { b[0] += 1; return 1 / x }
+mut t = Bytes("abcdef")
+imut before = t
+set(&t, 0, 65); set(&t, -1, 90)
+print(t, before, bump(&t, 1), twice(&t, 2), t)
+fill(&t, 5, 513)
+print(t, grow(&t, Bytes("xyz"), 2), t)
+mut u = Bytes(3)
+both(&t, &u, 3)
+print(t, u, made(6), give(&u), u, build(Bytes("pq"), 3))
+fails(fn() => both(&t, &u, 4))
+print(t, u, bits(1000, 3), bits(-7, 1))
+fails(fn() => bits(1.5, 1))
+for size in [1, 511, 512, 513, 1024, 5000, 70000] {
+  mut a = Bytes(size); mut b = Bytes(size)
+  imut ends = [scatter(&a, size, 400, -1), scatter(&b, size, 400, -1)]
+  assert(a == b and ends[0] == ends[1], "scatter {size}")
+  imut kept = b
+  try { scatter(&b, 7, 400, 390) } catch e { b[0] = b[0] }
+  mut c = kept                             // the same changes up to the error, one by one
+  mut x = 7
+  for i in 0..391 { x = (x * 1103 + 12345) % 1048576; if i < 390 { c[x % size] = (x >> 4) & 255 } }
+  assert(b == c and kept == a, "undone {size}")
+}
+print(slow(&u, 2), u)
+fails(fn() => slow(&u, 0))
+print(u)
+
+// uint64 values: compared, taken apart, and wrapped around.
+fn words(a: Bytes, i: Number, j: Number): Number {
+  imut x = a.unpack("u64", i)
+  imut y = a.unpack("u64", j)
+  mut n = 0
+  if x < y { n += 1 }
+  if x <= y { n += 2 }
+  if x > y { n += 4 }
+  if x >= y { n += 8 }
+  if wrapping_sub(x, y) > x { n += 16 }
+  return n * 100 + ctz(bor(x, y))
+}
+mut w = Bytes()
+for x in [uint64(0), uint64(1), uint64(4096), wrapping_sub(uint64(0), uint64(1)), wrapping_sub(uint64(0), uint64(8))] { w.pack("u64", x) }
+for i in 0..5 { print(words(w, i * 8, 0), words(w, i * 8, 16), words(w, i * 8, 32), words(w, 24, i * 8)) }

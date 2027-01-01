@@ -1,0 +1,165 @@
+// ids.blood and people.blood: one number for every person and every session, the same in all files, and which ids turned
+// out to be the same person. A Book is a struct in a heap, all of it machine code; files and who may use it are the VM's.
+import "heap"
+import fs
+import sys
+
+// Ids: the Vecs hashes (u64) and slots @12 (u32).
+// Book, at ROOT: people @0, sessions @24, merges @48: the Vecs pairs (u32, u32), to @60 (a map: u32 id + 1, u32 person),
+// named @72 (a set: u32 id + 1), u32 how many are in them @84 and @88; u32 saved people @92, sessions @96;
+// the Vecs unsaved @100 and flat @112 (pairs), u32 flat_of @124
+imut BOOK = 256
+imut SESSIONS = 280
+imut PAIRS = 304
+imut MERGED_TO = 316
+imut NAMED = 328
+imut UNSAVED = 356
+imut FLAT = 368
+imut BOOK_SIZE = 176                 // (with the Recent of recent.lube behind it)
+
+// Ids.number: the number of the id whose hash is at `at` in b. A new id gets the next number.
+fn ids_number(&k: Bytes, t: Number, b: Bytes, at: Number): Number {
+  if (k.unpack("u32", t + 4) >> 3) * 2 >= k.unpack("u32", t + 16) >> 2 { ids_grow(&k, t) }
+  imut hash = b.unpack("u64", at)
+  imut slots = k.unpack("u32", t + 12)
+  imut hashes = k.unpack("u32", t)
+  imut mask = (k.unpack("u32", t + 16) >> 2) - 1
+  mut i = num(hash & mask)
+  mut n = k.unpack("u32", slots + i * 4)
+  while n != 0 {
+    if k.unpack("u64", hashes + (n - 1) * 8) == hash { return n - 1 }
+    i = (i + 1) & mask
+    n = k.unpack("u32", slots + i * 4)
+  }
+  n = k.unpack("u32", t + 4) >> 3
+  push_bytes(&k, t, b.slice(at, at + 8))
+  k.pack("u32", n + 1, slots + i * 4)
+  return n
+}
+// Ids.find: the number of an id that is known already, or -1.
+fn ids_find(k: Bytes, t: Number, b: Bytes, at: Number): Number {
+  if k.unpack("u32", t + 16) == 0 { return -1 }
+  imut hash = b.unpack("u64", at)
+  imut slots = k.unpack("u32", t + 12)
+  imut mask = (k.unpack("u32", t + 16) >> 2) - 1
+  mut i = num(hash & mask)
+  mut n = k.unpack("u32", slots + i * 4)
+  while n != 0 {
+    if k.unpack("u64", k.unpack("u32", t) + (n - 1) * 8) == hash { return n - 1 }
+    i = (i + 1) & mask
+    n = k.unpack("u32", slots + i * 4)
+  }
+  return -1
+}
+fn ids_grow(&k: Bytes, t: Number) {
+  imut count = k.unpack("u32", t + 4) >> 3
+  mut n = (k.unpack("u32", t + 16) >> 2) * 2
+  if n == 0 { n = 64 }
+  while n <= count * 2 { n = n * 2 }
+  vec_drop(&k, t + 12)
+  vec_filled(&k, t + 12, n * 4, 0)
+  imut slots = k.unpack("u32", t + 12)
+  imut hashes = k.unpack("u32", t)
+  imut mask = n - 1
+  for i in 0..count {
+    mut at = num(k.unpack("u64", hashes + i * 8) & mask)
+    while k.unpack("u32", slots + at * 4) != 0 { at = (at + 1) & mask }
+    k.pack("u32", i + 1, slots + at * 4)
+  }
+}
+
+// Merges.to and Merges.named: a map from u32 to u32 (v: 8 bytes each, id + 1 first), with how many it has at v + 24 or so.
+fn map_place(k: Bytes, v: Number, id: Number): Number {
+  imut mask = (k.unpack("u32", v + 4) >> 3) - 1
+  imut table = k.unpack("u32", v)
+  mut at = mix64(id, mask)
+  while k.unpack("u32", table + at * 8) != 0 and k.unpack("u32", table + at * 8) != id + 1 { at = (at + 1) & mask }
+  return table + at * 8
+}
+fn map_get(k: Bytes, v: Number, id: Number): Number {
+  if k.unpack("u32", v + 4) == 0 { return -1 }
+  imut at = map_place(k, v, id)
+  if k.unpack("u32", at) == 0 { return -1 }
+  return k.unpack("u32", at + 4)
+}
+fn map_put(&k: Bytes, v: Number, count: Number, id: Number, x: Number): Bool {      // whether it is new
+  if k.unpack("u32", count) * 16 >= k.unpack("u32", v + 4) {
+    imut old = k.unpack("u32", v)
+    imut size = k.unpack("u32", v + 4)
+    imut cap = k.unpack("u32", v + 8)
+    vec_filled(&k, v, max(size * 2, 128), 0)
+    for i in 0..size >> 3 {
+      imut was = k.unpack("u32", old + i * 8)
+      if was != 0 { imut to = map_place(k, v, was - 1); heap_copy(&k, to, old + i * 8, 8) }
+    }
+    if cap > 0 { heap_give(&k, old, heap_size(cap)) }
+  }
+  imut at = map_place(k, v, id)
+  imut fresh = k.unpack("u32", at) == 0
+  k.pack("u32", id + 1, at)
+  k.pack("u32", x, at + 4)
+  if fresh { k.pack("u32", k.unpack("u32", count) + 1, count) }
+  return fresh
+}
+// Merges.person: the person an id belongs to.
+fn merges_person(k: Bytes, id: Number): Number {
+  mut at = id
+  mut next = map_get(k, MERGED_TO, at)
+  while next >= 0 { at = next; next = map_get(k, MERGED_TO, at) }
+  return at
+}
+// Merges.join: joins id to person, as identify does. Whether something changed.
+fn merges_join(&k: Bytes, id: Number, person: Number, force: Bool): Bool {
+  imut a = merges_person(k, id)
+  imut b = merges_person(k, person)
+  if a == b or (not force and map_get(k, NAMED, a) >= 0) { return false }
+  map_put(&k, MERGED_TO, 340, a, b)
+  push_u32(&k, PAIRS, a)
+  push_u32(&k, PAIRS, b)
+  return true
+}
+fn merges_name(&k: Bytes, id: Number): Bool => map_put(&k, NAMED, 344, merges_person(k, id), 1)
+
+fn book_join(&k: Bytes, id: Number, person: Number, force: Bool) {
+  if merges_name(&k, person) { push_u32(&k, UNSAVED, person); push_u32(&k, UNSAVED, person) }
+  if merges_join(&k, id, person, force) { push_u32(&k, UNSAVED, id); push_u32(&k, UNSAVED, person) }
+}
+// Book.merged: every id that belongs to another one, with the person it belongs to (u32, u32).
+fn book_merged(&k: Bytes): Bytes {
+  if k.unpack("u32", 380) != vec_len(k, PAIRS) {
+    vec_cut(&k, FLAT, 0)
+    for i in 0..vec_len(k, PAIRS) >> 3 {
+      imut id = k.unpack("u32", vec_at(k, PAIRS) + i * 8)
+      push_u32(&k, FLAT, id)
+      push_u32(&k, FLAT, merges_person(k, id))
+    }
+    k.pack("u32", vec_len(k, PAIRS), 380)
+  }
+  mut out = Bytes()
+  out.push(k.slice(vec_at(k, FLAT), vec_at(k, FLAT) + vec_len(k, FLAT)))
+  return out
+}
+fn book_people(k: Bytes): Number => vec_len(k, BOOK) >> 3
+fn book_sessions(k: Bytes): Number => vec_len(k, SESSIONS) >> 3
+
+// read_book: the three files of a folder.
+fn read_book(dir: str): Bytes {
+  mut k = Bytes()
+  heap_new(&k, BOOK_SIZE)
+  fill_book(&k, read_u64s(dir + "/people.ids"), read_u64s(dir + "/sessions.ids"), read_u64s(dir + "/people.merges"))
+  return k
+}
+fn read_u64s(path: str): Bytes { if not fs.exists(path) { return Bytes() }; imut b = fs.read_bytes(path); return b.slice(0, floor(len(b) / 8) * 8) }
+fn fill_book(&k: Bytes, people: Bytes, sessions: Bytes, merges: Bytes) {
+  push_bytes(&k, BOOK, people)
+  if len(people) > 0 { ids_grow(&k, BOOK) }
+  push_bytes(&k, SESSIONS, sessions)
+  if len(sessions) > 0 { ids_grow(&k, SESSIONS) }
+  for i in 0..len(merges) >> 3 {
+    imut a = merges.unpack("u32", i * 8 + 4)
+    imut z = merges.unpack("u32", i * 8)
+    if a == z { merges_name(&k, a) } else { merges_join(&k, a, z, true) }
+  }
+  k.pack("u32", book_people(k), 348)
+  k.pack("u32", book_sessions(k), 352)
+}

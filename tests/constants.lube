@@ -1,0 +1,40 @@
+// Expressions of constants are worked out as the program is compiled: with the same results, and the same errors when run.
+fn tries(name, f) { try { print(name, f()) } catch e { print(name, "error:", e) } }
+tries("and num", fn() => true and 5)
+tries("or num", fn() => false or 5)
+tries("and str", fn() => true and "x")
+tries("num and", fn() => 1 and true)
+tries("bool eq", fn() => true == false)
+tries("bool ne", fn() => true != false)
+tries("bool num", fn() => true == 1)
+tries("le", fn() => 2 <= 1 + 1)
+tries("ne", fn() => 2 != 1 + 1)
+tries("lt bool", fn() => true < false)
+tries("div 0", fn() => 1 / 0)
+tries("mod 0", fn() => 1 % 0)
+tries("mod neg", fn() => -7 % 3)
+tries("mod neg2", fn() => 7 % -3)
+tries("mod -0", fn() => -6 % 3)
+tries("mod frac", fn() => -7.5 % 2)
+tries("mod frac0", fn() => 1 / (-8 % 2.5 * 0 - 1))
+tries("neg zero", fn() => -0)
+tries("neg zero eq", fn() => 0 == -0)
+tries("big", fn() => 9007199254740993 + 1)
+tries("huge", fn() => 1e308 * 10)
+tries("nan", fn() => 1e308 * 10 - 1e308 * 10)
+tries("nan eq", fn() => (1e308 * 10 - 1e308 * 10) == 1)
+tries("not", fn() => not (1 > 2))
+tries("not num", fn() => not 5)
+tries("neg bool", fn() => -true)
+if 1 + 1 == 2 and 3 > 2 { print("yes") } else { print("no") }
+if 1 > 2 { print("a") } else if 2 <= 2 { print("b") }
+mut i = 0
+while true and i < 3 { i += 1 }
+print(i)
+tries("bool eq 2", fn() => (1 < 2) == (3 >= 3))
+tries("ge", fn() => 2 >= 3)
+tries("le 2", fn() => 3 <= 2)
+tries("or not", fn() => not (true and false) or 1 / 0 == 1)
+tries("in a str", fn() => "{60 * 60 * 24} {7 % 4}")
+fn day(n: Number): Number { return n * (60 * 60 * 24) - 2 * 3 }
+print(day(2), [1 + 1, 2 * 3, -4 - 1])

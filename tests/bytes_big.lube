@@ -1,0 +1,98 @@
+// Large Bytes: made, grown, let go and made again, sent to isolates, and read from files in one go.
+import fs
+
+fn check(b: Bytes, n: Number, what: str) {
+  assert(len(b) == n and b[0] == 7 and b[n - 1] == 9, "{what}: {len(b)}")
+}
+fn made(n: Number): Bytes {
+  mut b = Bytes(n)
+  assert(b[0] == 0 and b[floor(n / 2)] == 0 and b[n - 1] == 0, "{n} zeros")
+  b[0] = 7
+  b[n - 1] = 9
+  return b
+}
+for n in [262143, 262144, 262145, 300000, 400000, 290000, 1000000, 5000000, 20000000, 262144] {
+  check(made(n), n, "made")
+  imut a = made(n)
+  mut b = a                     // a copy, once one changes
+  b[1] = 5
+  check(a, n, "kept")
+  assert(a[1] == 0 and b[1] == 5)
+}
+// Grown over every size on the way: what was there stays.
+mut g = Bytes("start")
+imut piece = Bytes(70000)
+for i in 0..100 { g.push(piece); g[len(g) - 1] = i }
+print(len(g), g.slice(0, 5).decode(), g[70004], g[70004 + 70000 * 50], g[-1])
+mut grown = made(300000)
+grown.push(piece)
+print(len(grown), grown[0], grown[299999], grown[369999])
+
+fn twice(b: Bytes): Bytes { return b + b }
+imut back = spawn(twice, made(600000)).join()
+print(len(back), back[0], back[599999], back[600000], back[1199999])
+
+// Files: f.read(n) of much at once, near the end, and past it.
+fs.make_dir("build")
+imut path = "build/bytes_big.tmp"
+fs.write_bytes(path, made(500000))
+imut f = fs.open(path)
+check(f.read(), 500000, "all")
+print(len(f.read()), len(f.read(100000)))
+f.seek(0)
+imut first = f.read(200000)
+imut rest = f.read(400000)
+print(len(first), first[0], f.tell(), len(rest), rest[299999])
+f.seek(0)
+print(len(f.read(3)), len(f.read(65536)), len(f.read(65535)), f.tell())
+
+// read_into: the same, added to Bytes that are there.
+mut into = Bytes("ab")
+imut before = into
+f.seek(0)
+print(fs.read_into(&into, f, 3), len(into), into[0], into[2], before, f.tell())
+print(fs.read_into(&into, f, 1000000), len(into), into[-1], f.tell(), fs.read_into(&into, f, 10))
+print(fs.read_into(&into, f, 5, 499998), len(into), into[-1], f.tell(), fs.read_into(&into, f, 9, 500000), fs.read_into(&into, f, 9, 600000))
+print(fs.read_into(&into, f, 0), len(before))
+fn tries(what) {
+  try { what() } catch e { print("error: {e}") }
+}
+mut text = "no"
+tries(fn() => fs.read_into(&text, f, 1))
+tries(fn() => fs.read_into(&into, "f", 1))
+tries(fn() => fs.read_into(&into, f, -1))
+tries(fn() => fs.read_into(&into, f, 1.5))
+tries(fn() => fs.read_into(&into, f, "1"))
+tries(fn() => fs.read_into(&into, f, 1, -1))
+tries(fn() => fs.read_into(&into, f, 1, 0.5))
+f.close()
+tries(fn() => fs.read_into(&into, f, 1))
+mut both = fs.open(path, "w+")
+both.write("written, not yet on disk")
+mut seen = Bytes()
+print(fs.read_into(&seen, both, 7, 0), seen, both.tell())
+both.close()
+fs.remove_file(path)
+
+// clear: empties these Bytes, and no copy of them.
+mut full = Bytes("abc")
+imut copy = full
+full.clear()
+print(full, copy)
+full.push("de")
+full.clear()
+print(len(full), copy.decode())
+
+// Shared memory: every start and length around a word.
+import sync
+imut shared = sync.SharedBuf(64)
+mut want = Bytes(64)
+for off in 0..18 {
+  for n in 0..30 {
+    mut part = Bytes(n)
+    for i in 0..n { part[i] = (off * 31 + n * 7 + i) % 256; want[off + i] = part[i] }
+    shared.write_bytes(off, part)
+    assert(shared.read_bytes(0, 64) == want and shared.read_bytes(off, n) == part, "{off} {n}")
+  }
+}
+print("shared")

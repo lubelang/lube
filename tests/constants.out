@@ -1,0 +1,35 @@
+and num 5
+or num 5
+and str x
+num and true
+bool eq false
+bool ne true
+bool num false
+le true
+ne false
+lt bool error: unsupported operand types for '<': Bool and Bool
+div 0 error: division by zero
+mod 0 error: modulo by zero
+mod neg 2
+mod neg2 -2
+mod -0 0
+mod frac 0.5
+mod frac0 -1
+neg zero 0
+neg zero eq true
+big 9007199254740992
+huge inf
+nan nan
+nan eq false
+not true
+not num false
+neg bool error: cannot negate a Bool
+yes
+b
+3
+bool eq 2 true
+ge false
+le 2 false
+or not true
+in a str 86400 3
+172794 [2, 6, -5]
