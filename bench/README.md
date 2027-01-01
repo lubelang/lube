@@ -52,6 +52,17 @@ python3 bench/vs_blood_kova/run.py hello fib matmul      # run specific workload
 
 See `vs_blood_kova/REPORT.md` and `vs_blood_kova/results.json` for full Apple Silicon tables and raw metrics.
 
+## Lube's web server against others
+
+`vs_http/` asks ten web servers for the same six answers (plain text, a route, a form, JSON, an HTML page and a file): Lube, Node, Bun, Deno, Go, Rust (axum), Python, Blood, Kova and V. It checks that they all answer the same bytes, then measures requests a second, processor time for a request, waiting times and memory with `wrk`.
+
+```sh
+python3 bench/vs_http/run.py --lube ./lube --tmp /tmp/vs_http            # everything
+python3 bench/vs_http/run.py --lube ./lube --tmp /tmp/vs_http --quick    # one short round, to see that it all works
+```
+
+See `vs_http/README.md` for the results and how it measures.
+
 ## Heavy Large-Application Suite (CoW & `&` vs. Rust Scaling)
 
 `large_app/` benchmarks Lube (`lube --build --native --fast` and pure VM dynamic maps) against optimized Rust (`rustc -C opt-level=3 -C target-cpu=native` and a 6-crate Cargo workspace with `lto = "fat"` + `codegen-units = 1`) across 5 multi-subsystem workloads:
