@@ -1,0 +1,165 @@
+// part.blood, the half that writes:
+//   magic, columns, directory, u64 where the directory is, u32 crc of the directory, magic
+import "part"
+import "hot"
+
+// The order of the rows by time (u32). Rows with the same time stay in the order they came.
+fn time_order(h: Bytes, &order: Bytes) {
+  imut n = hot_rows(h)
+  imut ts = h.unpack("u32", TS)
+  mut sorted = true
+  mut low = 0
+  mut high = 0
+  for i in 0..n {
+    order.pack("u32", i, i * 4)
+    imut t = h.unpack("f64", ts + i * 8)
+    if i == 0 { low = t; high = t }
+    else {
+      if t < high { sorted = false }
+      low = min(low, t)
+      high = max(high, t)
+    }
+  }
+  if sorted { return }
+  // Vec.sort_by is part of Blood; here it takes 11 bits of the time at once.
+  mut other = Bytes(n * 4)
+  mut counts = Bytes(2049 * 4)
+  mut unit = 1
+  while unit <= high - low {
+    for i in 0..2049 { counts.pack("u32", 0, i * 4) }
+    for i in 0..n { imut d = digit_of(h, ts, order, i, low, unit) * 4 + 4; counts.pack("u32", counts.unpack("u32", d) + 1, d) }
+    for i in 1..2049 { counts.pack("u32", counts.unpack("u32", i * 4) + counts.unpack("u32", i * 4 - 4), i * 4) }
+    for i in 0..n {
+      imut d = digit_of(h, ts, order, i, low, unit) * 4
+      imut to = counts.unpack("u32", d)
+      counts.pack("u32", to + 1, d)
+      other.pack("u32", order.unpack("u32", i * 4), to * 4)
+    }
+    for i in 0..n { order.pack("u32", other.unpack("u32", i * 4), i * 4) }
+    unit = unit * 2048
+  }
+}
+fn digit_of(h: Bytes, ts: Number, order: Bytes, i: Number, low: Number, unit: Number): Number =>
+  floor((h.unpack("f64", ts + order.unpack("u32", i * 4) * 8) - low) / unit) % 2048
+
+fn put_i64(&b: Bytes, x: Number, at: Number) {
+  b.pack("u32", x - floor(x / 4294967296) * 4294967296, at)
+  b.pack("i32", floor(x / 4294967296), at + 4)
+}
+// Writes the table as the bytes of a part file.
+fn encode_part(h: Bytes): Bytes {
+  imut n = hot_rows(h)
+  mut order = Bytes(n * 4)
+  time_order(h, &order)
+  imut ts = h.unpack("u32", TS)
+  imut uuids = h.unpack("u32", UUIDS)
+  mut out = Bytes()
+  out.pack("u64", uint64("3554537836332207170"))                      // BLDSTAT1
+  imut min_ts = h.unpack("f64", ts + order.unpack("u32", 0) * 8)
+  imut max_ts = h.unpack("f64", ts + order.unpack("u32", n * 4 - 4) * 8)
+  mut ts_width = 8
+  if max_ts - min_ts <= 4294967295 { ts_width = 4 }
+  imut ts_at = len(out)
+  out.pack("u8", 0, ts_at + n * ts_width - 1)
+  if ts_width == 4 { for i in 0..n { out.pack("u32", h.unpack("f64", ts + order.unpack("u32", i * 4) * 8) - min_ts, ts_at + i * 4) } }
+  else { for i in 0..n { put_i64(&out, h.unpack("f64", ts + order.unpack("u32", i * 4) * 8), ts_at + i * 8) } }
+  imut uuids_at = len(out)
+  out.pack("u8", 0, uuids_at + n * 16 - 1)
+  for i in 0..n {
+    imut from = uuids + order.unpack("u32", i * 4) * 16
+    out.pack("u64", h.unpack("u64", from), uuids_at + i * 16)
+    out.pack("u64", h.unpack("u64", from + 8), uuids_at + i * 16 + 8)
+  }
+  mut dir = Bytes(41)
+  mut used = 0
+  mut codes = Bytes(n * 2)
+  for c in 0..hot_cols(h) {
+    imut col = column_at(h, c)
+    imut values = dict_len(h, col)
+    if values == 0 and c >= 3 { continue }
+    used += 1
+    imut filled = gather(h, h.unpack("u32", col + 48), h.unpack("u32", col + 52) >> 1, order, &codes)
+    mut width = width_for(values)
+    if values == 1 and filled == n { width = 0 }
+    imut codes_at = len(out)
+    pack_codes(&out, codes, width)
+    while len(out) % 4 != 0 { out.push(0) }
+    imut ends_at = len(out)
+    out.push(h.slice(vec_at(h, col + 12), vec_at(h, col + 12) + values * 4))
+    mut numbers_at = 0
+    if values > 0 and vec_len(h, col + 60) == values * 4 {
+      numbers_at = len(out)
+      out.push(h.slice(vec_at(h, col + 60), vec_at(h, col + 60) + values * 4))
+    }
+    imut bytes_at = len(out)
+    out.push(h.slice(vec_at(h, col), vec_at(h, col) + vec_len(h, col)))
+    imut name = dict_from(h, BY_KEY, c + 1) + 1
+    imut name_end = dict_to(h, BY_KEY, c + 1)
+    dir.pack("u32", name_end - name)
+    dir.push(h.slice(name, name_end))
+    dir.push(width)
+    dir.pack("u32", values)
+    dir.pack("u32", filled)
+    dir.pack("u64", codes_at)
+    dir.pack("u64", ends_at)
+    dir.pack("u64", bytes_at)
+    dir.pack("u64", vec_len(h, col))
+    dir.pack("u64", numbers_at)
+  }
+  while len(out) % 8 != 0 { out.push(0) }
+  dir.pack("u32", n, 0)
+  put_i64(&dir, min_ts, 4)
+  put_i64(&dir, max_ts, 12)
+  dir[20] = ts_width
+  dir.pack("u64", ts_at, 21)
+  dir.pack("u64", uuids_at, 29)
+  dir.pack("u32", used, 37)
+  imut at = len(out)
+  out.push(dir)
+  out.pack("u64", at)
+  out.pack("u32", dir.crc32c())
+  out.pack("u64", uint64("3554537836332207170"))
+  return out
+}
+// Copies the codes in time order and counts the rows that have a value.
+fn gather(h: Bytes, from: Number, size: Number, order: Bytes, &codes: Bytes): Number {
+  mut filled = 0
+  for i in 0..len(order) >> 2 {
+    imut r = order.unpack("u32", i * 4)
+    mut code = 0
+    if r < size { code = h.unpack("u16", from + r * 2) }
+    codes.pack("u16", code, i * 2)
+    if code != 0 { filled += 1 }
+  }
+  return filled
+}
+fn width_for(values: Number): Number {
+  if values < 2 { return 1 }
+  if values < 4 { return 2 }
+  if values < 16 { return 4 }
+  if values < 256 { return 8 }
+  return 16
+}
+// part.blood's pack
+fn pack_codes(&out: Bytes, codes: Bytes, width: Number) {
+  if width == 0 { return }
+  imut n = len(codes) >> 1
+  imut at = len(out)
+  if n == 0 { return }
+  if width == 16 { out.push(codes); return }
+  imut size = packed_len(n, width)
+  out.pack("u8", 0, at + size - 1)
+  if width == 8 { for i in 0..n { out[at + i] = codes[i * 2] }; return }
+  imut per = floor(8 / width)
+  for i in 0..floor(n / per) {
+    mut b = 0
+    for k in 0..per { b += codes[(i * per + k) * 2] << (k * width) }
+    out[at + i] = b
+  }
+  imut whole = floor(n / per) * per
+  if whole < n {
+    mut b = 0
+    for k in 0..n - whole { b += codes[(whole + k) * 2] << (k * width) }
+    out[at + size - 1] = b
+  }
+}

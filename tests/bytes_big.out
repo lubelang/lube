@@ -1,0 +1,22 @@
+7000005 start 0 50 99
+370000 7 9 0
+1200000 7 9 7 9
+0 0
+200000 7 500000 300000 9
+3 65536 65535 131074
+3 5 97 7 Bytes(61 62) 3
+499997 500002 9 500000 0
+2 500004 9 500000 0 0
+0 2
+error: read_into() expects Bytes as argument 1, got str
+error: read_into() expects a File as argument 2, got str
+error: read_into(): n must be a whole Number, 0 or more
+error: read_into(): n must be a whole Number, 0 or more
+error: read_into(): n must be a whole Number, 0 or more
+error: read_into(): the position must be a whole Number, 0 or more
+error: read_into(): the position must be a whole Number, 0 or more
+error: read_into(): the file 'build/bytes_big.tmp' is closed
+7 Bytes(77 72 69 74 74 65 6e) 24
+Bytes() Bytes(61 62 63)
+0 abc
+shared

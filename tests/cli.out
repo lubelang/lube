@@ -567,8 +567,8 @@ ovf1
 bdepth
 [exit 0]
 --- native: systems and sized integers, built
-native: cand_bits, cand_hoist_lists, cand_div_caller, cand_hoist_recs, cand_resize_no_hoist, pick_frac, half_flag, standalone_half, linear_bounded, bounded_rec, not_bounded_loop, not_bounded_step, not_bounded_other, not_bounded_no_ret, not_bounded_unsafe, not_bounded_nested, cand_div_leaf, sum_bounded, sys_nop, crc_step, crc32_bytes, bytes_fwd, sys_rec_sum, sys_all_ints, sys_arith_cmp, sys_builtins, sys_falloff
-not native: cand_bad_bnot (line 377), call_untyped (line 386), rej_bad_lit1 (line 153), rej_bad_lit2 (line 154), rej_bad_lit3 (line 155), rej_bad_lit4 (line 156), rej_bad_lit5 (line 157), rej_bad_lit6 (line 158), rej_bad_lit7 (line 159), rej_bad_lit8 (line 160), rej_obj_expr (line 161), rej_for_slot (line 164), rej_void_expr (line 167), rej_mix_ints (line 168), rej_pow_sys (line 169), rej_pow_signed (line 170), rej_pow_whole (line 171), rej_pow_float (line 172), rej_builtin (line 173), rej_num_bool (line 174), rej_bool_int (line 175), rej_shift_flt (line 176), rej_bool_lt (line 177), rej_flt_shl (line 178), rej_flt_amp (line 179), rej_conv_arity (line 180), rej_bor_flt (line 181), rej_bnot_flt (line 182), rej_rotl_num (line 183), rej_clz_flt (line 184), rej_bswap_num (line 185), rej_wrap_num (line 186), rej_wneg_num (line 187), rej_sat_num (line 188), rej_bcu32_b (line 189), rej_bcu64_b (line 190), rej_str_lit (line 191), rej_global_rd (line 192), rej_bytes_val (line 193), rej_tilde_flt (line 194), rej_not_int (line 195), rej_neg_bool (line 196), rej_and_int1 (line 197), rej_and_int2 (line 198), rej_idx_nonb (line 199), rej_idx_flt (line 200), rej_ufcs_decl (line 201), rej_call_arity (line 202), rej_call_bytes (line 203), rej_caller_of_rej (line 204), rej_unsafe_let (line 205), rej_list_expr (line 206), rej_assign_glob (line 207), rej_assign_bytes (line 208), rej_inner_fn (line 209), rej_if_int (line 210), rej_while_int (line 211), rej_for_bytes (line 212), rej_for_two (line 213), rej_for_flt (line 214), rej_ret_in_void (line 215), rej_try_stmt (line 216), rej_slot_reuse (line 219)
+native: rej_bytes_ret, rej_idx_flt, cand_bits, cand_hoist_lists, cand_div_caller, cand_hoist_recs, cand_resize_no_hoist, pick_frac, half_flag, standalone_half, linear_bounded, bounded_rec, not_bounded_loop, not_bounded_step, not_bounded_other, not_bounded_no_ret, not_bounded_unsafe, not_bounded_nested, cand_div_leaf, sum_bounded, sys_nop, crc_step, crc32_bytes, bytes_fwd, sys_rec_sum, sys_all_ints, sys_arith_cmp, sys_builtins, sys_falloff
+not native: cand_bad_bnot (line 377), call_untyped (line 386), rej_bad_lit1 (line 153), rej_bad_lit2 (line 154), rej_bad_lit3 (line 155), rej_bad_lit4 (line 156), rej_bad_lit5 (line 157), rej_bad_lit6 (line 158), rej_bad_lit7 (line 159), rej_bad_lit8 (line 160), rej_obj_expr (line 161), rej_for_slot (line 164), rej_void_expr (line 167), rej_mix_ints (line 168), rej_pow_sys (line 169), rej_pow_signed (line 170), rej_pow_whole (line 171), rej_pow_float (line 172), rej_builtin (line 173), rej_num_bool (line 174), rej_bool_int (line 175), rej_shift_flt (line 176), rej_bool_lt (line 177), rej_flt_shl (line 178), rej_flt_amp (line 179), rej_conv_arity (line 180), rej_bor_flt (line 181), rej_bnot_flt (line 182), rej_rotl_num (line 183), rej_clz_flt (line 184), rej_bswap_num (line 185), rej_wrap_num (line 186), rej_wneg_num (line 187), rej_sat_num (line 188), rej_bcu32_b (line 189), rej_bcu64_b (line 190), rej_str_lit (line 191), rej_global_rd (line 192), rej_bytes_val (line 193), rej_tilde_flt (line 194), rej_not_int (line 195), rej_neg_bool (line 196), rej_and_int1 (line 197), rej_and_int2 (line 198), rej_idx_nonb (line 199), rej_ufcs_decl (line 201), rej_call_arity (line 202), rej_call_bytes (line 203), rej_caller_of_rej (line 204), rej_unsafe_let (line 205), rej_list_expr (line 206), rej_assign_glob (line 207), rej_assign_bytes (line 208), rej_inner_fn (line 209), rej_if_int (line 210), rej_while_int (line 211), rej_for_bytes (line 212), rej_for_two (line 213), rej_for_flt (line 214), rej_ret_in_void (line 215), rej_try_stmt (line 216), rej_slot_reuse (line 219)
 built TMP/sys_native: 2 files, N bytes
 3421780262 126491095 55
 125
@@ -700,6 +700,2016 @@ i32_to_i64_err
 onlyx_err
 27 1 46
 [exit 0]
+--- native: Bytes, as a script
+2493 2494 0
+Bytes(20 03 00 00 00 21 01 00 00 00 2c 01 00 00 00 3a 01 00 00 00 61 01 00 00 00 62 01 00 00 00 65 04 00 00 00 68 02 00 00 00 69 01 00 00 00 6c 04 00 00 00 6e 01 00 00 00 6f 02 00 00 00 73 01 00 00 ... 80 bytes) 80
+Bytes(01 02 ff ff 01 02 fe ff 80 00 ff ff ff ff 01 02 03 04 00 00 00 80 07 00 00 00 00 00 c0 3f 9a 99 99 99 99 99 b9 bf 40 10 00 00 7e 37 e4 3c 88 00 75 9c 00 00 00 00 00 00 00 00 00 00 09) 61
+2164425739 3.65 1
+true false true true
+1031627 110225
+Bytes(00 1b 6f 21) true [142, 111, 51, 47] [0, 1, 0, 0]
+108 111 5 0
+Bytes(00 ff 00) Bytes(00 00 03) Bytes(fb ff 00) Bytes(00 00 00 06 00) Bytes(01 00)
+bytes index 198 is out of range (length 27)
+bytes index must be a whole number, got 0.5
+bytes index 3 is out of range (length 3)
+256 is not a byte (a whole Number from 0 to 255)
+1.5 is not a byte (a whole Number from 0 to 255)
+pack(): 40000 does not fit in an i16
+pack(): its position must be a whole Number, 0 or more
+unpack(): a u16be at 4 goes past the end (length 4)
+unpack(): a u8 at 0 goes past the end (length 0)
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(n): n must be a whole Number, 0 or more
+parameter 'b' of sum_all() is a Bytes, so it cannot take a str
+32 300 3 0 1.25 1
+Bytes() Bytes(00 00 00)
+min() cannot order nan
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(41 62 63 64 65 5a) Bytes(61 62 63 64 65 66) 99 201 Bytes(41 63 65 64 65 5a)
+Bytes(01 02 02 02 03 02 04 02 05 02) 22 Bytes(01 02 02 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01)
+Bytes(00 00 00 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01) Bytes(03 02 01) 76 Bytes(09 02 01) Bytes(09 02 01) Bytes(70 71 71 00 70 71 71 00 70 71 71 00)
+bytes index 3 is out of range (length 3)
+Bytes(09 02 01 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01) Bytes(04 03 02) 60522 63736
+'&' requires whole integers (within +/- 2^53 for plain Numbers; use int64/uint64 for full 64-bit)
+0.5 Bytes(05 03 02)
+division by zero
+Bytes(06 03 02)
+1064 1912 1903 1200
+1200 1900 1900 1200
+1212 1012 1903 1200
+1200 1200 1200 1000
+1203 1203 1003 1200
+[exit 0]
+--- native: Bytes, built (-Werror)
+native: sum_all, histogram, formats, total, floats, first, same_at, slices, edit, lend, same, pair, half, put, pack_it, room, lowest, clamp, zeros, set, bump, fill, grow, twice, both, build, made, scatter, bits, give, slow, words
+not native: changes (line 70)
+built TMP/bytes_app: 1 file, N bytes
+2493 2494 0
+Bytes(20 03 00 00 00 21 01 00 00 00 2c 01 00 00 00 3a 01 00 00 00 61 01 00 00 00 62 01 00 00 00 65 04 00 00 00 68 02 00 00 00 69 01 00 00 00 6c 04 00 00 00 6e 01 00 00 00 6f 02 00 00 00 73 01 00 00 ... 80 bytes) 80
+Bytes(01 02 ff ff 01 02 fe ff 80 00 ff ff ff ff 01 02 03 04 00 00 00 80 07 00 00 00 00 00 c0 3f 9a 99 99 99 99 99 b9 bf 40 10 00 00 7e 37 e4 3c 88 00 75 9c 00 00 00 00 00 00 00 00 00 00 09) 61
+2164425739 3.65 1
+true false true true
+1031627 110225
+Bytes(00 1b 6f 21) true [142, 111, 51, 47] [0, 1, 0, 0]
+108 111 5 0
+Bytes(00 ff 00) Bytes(00 00 03) Bytes(fb ff 00) Bytes(00 00 00 06 00) Bytes(01 00)
+bytes index 198 is out of range (length 27)
+bytes index must be a whole number, got 0.5
+bytes index 3 is out of range (length 3)
+256 is not a byte (a whole Number from 0 to 255)
+1.5 is not a byte (a whole Number from 0 to 255)
+pack(): 40000 does not fit in an i16
+pack(): its position must be a whole Number, 0 or more
+unpack(): a u16be at 4 goes past the end (length 4)
+unpack(): a u8 at 0 goes past the end (length 0)
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(n): n must be a whole Number, 0 or more
+parameter 'b' of sum_all() is a Bytes, so it cannot take a str
+32 300 3 0 1.25 1
+Bytes() Bytes(00 00 00)
+min() cannot order nan
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(41 62 63 64 65 5a) Bytes(61 62 63 64 65 66) 99 201 Bytes(41 63 65 64 65 5a)
+Bytes(01 02 02 02 03 02 04 02 05 02) 22 Bytes(01 02 02 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01)
+Bytes(00 00 00 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01) Bytes(03 02 01) 76 Bytes(09 02 01) Bytes(09 02 01) Bytes(70 71 71 00 70 71 71 00 70 71 71 00)
+bytes index 3 is out of range (length 3)
+Bytes(09 02 01 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01) Bytes(04 03 02) 60522 63736
+'&' requires whole integers (within +/- 2^53 for plain Numbers; use int64/uint64 for full 64-bit)
+0.5 Bytes(05 03 02)
+division by zero
+Bytes(06 03 02)
+1064 1912 1903 1200
+1200 1900 1900 1200
+1212 1012 1903 1200
+1200 1200 1200 1000
+1203 1203 1003 1200
+[exit 0]
+--- native: Bytes, --fast built (-Werror)
+native: sum_all, histogram, formats, total, floats, first, same_at, slices, edit, lend, same, pair, half, put, pack_it, room, lowest, clamp, zeros, set, bump, fill, grow, twice, both, build, made, scatter, bits, give, slow, words
+not native: changes (line 70)
+built TMP/bytes_fast: 1 file, N bytes
+2493 2494 0
+Bytes(20 03 00 00 00 21 01 00 00 00 2c 01 00 00 00 3a 01 00 00 00 61 01 00 00 00 62 01 00 00 00 65 04 00 00 00 68 02 00 00 00 69 01 00 00 00 6c 04 00 00 00 6e 01 00 00 00 6f 02 00 00 00 73 01 00 00 ... 80 bytes) 80
+Bytes(01 02 ff ff 01 02 fe ff 80 00 ff ff ff ff 01 02 03 04 00 00 00 80 07 00 00 00 00 00 c0 3f 9a 99 99 99 99 99 b9 bf 40 10 00 00 7e 37 e4 3c 88 00 75 9c 00 00 00 00 00 00 00 00 00 00 09) 61
+2164425739 3.65 1
+true false true true
+1031627 110225
+Bytes(00 1b 6f 21) true [142, 111, 51, 47] [0, 1, 0, 0]
+108 111 5 0
+Bytes(00 ff 00) Bytes(00 00 03) Bytes(fb ff 00) Bytes(00 00 00 06 00) Bytes(01 00)
+bytes index 198 is out of range (length 27)
+bytes index must be a whole number, got 0.5
+bytes index 3 is out of range (length 3)
+256 is not a byte (a whole Number from 0 to 255)
+1.5 is not a byte (a whole Number from 0 to 255)
+pack(): 40000 does not fit in an i16
+pack(): its position must be a whole Number, 0 or more
+unpack(): a u16be at 4 goes past the end (length 4)
+unpack(): a u8 at 0 goes past the end (length 0)
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(n): n must be a whole Number, 0 or more
+parameter 'b' of sum_all() is a Bytes, so it cannot take a str
+32 300 3 0 1.25 1
+Bytes() Bytes(00 00 00)
+min() cannot order nan
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(n): n must be a whole Number, 0 or more
+Bytes(41 62 63 64 65 5a) Bytes(61 62 63 64 65 66) 99 201 Bytes(41 63 65 64 65 5a)
+Bytes(01 02 02 02 03 02 04 02 05 02) 22 Bytes(01 02 02 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01)
+Bytes(00 00 00 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01) Bytes(03 02 01) 76 Bytes(09 02 01) Bytes(09 02 01) Bytes(70 71 71 00 70 71 71 00 70 71 71 00)
+bytes index 3 is out of range (length 3)
+Bytes(09 02 01 02 03 02 04 02 05 02 78 79 7a 79 7a 00 78 79 7a 79 7a 01) Bytes(04 03 02) 60522 63736
+'&' requires whole integers (within +/- 2^53 for plain Numbers; use int64/uint64 for full 64-bit)
+0.5 Bytes(05 03 02)
+division by zero
+Bytes(06 03 02)
+1064 1912 1903 1200
+1200 1900 1900 1200
+1212 1012 1903 1200
+1200 1200 1200 1000
+1203 1203 1003 1200
+[exit 0]
+--- native: Bytes in loops, as a script
+100:756749335
+190:95645528
+too big failed: pack(): 70000 does not fit in a u16
+before failed: pack(): its position must be a whole Number, 0 or more
+190:95645528
+190:2923990600
+up failed: bytes index 190 is out of range (length 190)
+plain failed: 256 is not a byte (a whole Number from 0 to 255)
+plain - failed: -1 is not a byte (a whole Number from 0 to 255)
+no such failed: bytes index 190 is out of range (length 190)
+codes failed: bytes index 4 is out of range (length 4)
+190:387640506 13474137032 1199 4235 30 279657
+sums failed: unpack(): a u32 at 188 goes past the end (length 190)
+times failed: bytes index 210 is out of range (length 190)
+190:3957344613 1000:3104723690 1260 190:3959539137
+moved failed: pack(): its position must be a whole Number, 0 or more
+grid failed: bytes index 190 is out of range (length 190)
+190:2923990600
+count 0 failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+few failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+one failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+count 7 failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+few failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+one failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+count 2047 failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+few failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+one failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+count 2048 256
+2048:2107910380
+few 3
+2048:2116353557
+one failed: one() does not return a value, so there is nothing to use here
+2048:2599139474
+count 9000 256
+9000:394597094
+few 3
+9000:1191461230
+one failed: one() does not return a value, so there is nothing to use here
+9000:622444950
+count 200000 256
+200000:1160582834
+few 3
+200000:3405812253
+one failed: one() does not return a value, so there is nothing to use here
+200000:2974505708
+again 0 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 0 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 0 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 0 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 3 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 3 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 3 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 3 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 64 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 64 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 64 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 64 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 600 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 600 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 600 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 600 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 300000 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 300000 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 300000 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 300000 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+1 2:66625362 0 10
+41 3610 0 -3 1 9 1.5
+543516788 1630550364 29 0 920 true
+12 12
+-3.25 -3.25
+ 7  7
+1e3 1000
+abc -1
+ -1
+123456789012345678901234567890 1.2345678901234568e+29
+0.1234567890123456789 0.12345678901234568
+nan nan
+0x1f 31
+1111111111111111111111111111111111111111111111111111111111111111111111 1.1111111111111112e+69
+9453038937549525072 2966222069259458450
+10250951813341924424 3414391954817054611
+8301349161740154656 7387389413054637729
+16483657862140841938 11763234073969955924
+11336637639006489314 7583349290556538538
+11008090284063778264 12283430386294445675
+true Bytes(07 00 00 00 00 00 00 00 e4 65 71 8d 00 64 82 3d 01 84 1d 0e) true
+mix failed: -1 does not fit in uint64 (0 to 18446744073709551615)
+mix 4
+wyhash failed: wyhash(): the seed must be a uint64 or a whole Number, 0 or more
+number failed: number(): the fallback must be a Number, got str
+head failed: unpack(): a u32 at 0 goes past the end (length 3)
+true Bytes(fe ff ff ff ff ff ff ff)
+truth failed: pack() expects a Number as argument 3, got Bool
+truth64 failed: pack() expects a Number as argument 3, got Bool
+Bytes(7f ff ff ff ff ff ff ff fe ff ff ff ff ff ff ff) 8916390825705714332 true
+two kinds failed: 'x' is a Number, so it cannot hold a Bytes: a mut keeps the type it starts with
+335 342 Bytes(03 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07)
+gone failed: bytes index 1 is out of range (length 1)
+Bytes(01) 0 Bytes(01)
+[exit 0]
+--- native: Bytes in loops, built (-Werror)
+native: fill16, rows, codes, plain, self_plus, up, sums, times, last_first, moved, own, grid, count, one, again, cleared, by_call, mine, anew, place, at_half, after, sign, signs, back, head, heads, digits, ones, mix, hash, both, near, nears, bump, less, gone, of_self
+not native: put_signed (line 138), put_truth (line 139), put_truth64 (line 140), doubled (line 141), halved (line 142), two_kinds (line 143), places (line 159), signed (line 137)
+built TMP/loops_app: 1 file, N bytes
+100:756749335
+190:95645528
+too big failed: pack(): 70000 does not fit in a u16
+before failed: pack(): its position must be a whole Number, 0 or more
+190:95645528
+190:2923990600
+up failed: bytes index 190 is out of range (length 190)
+plain failed: 256 is not a byte (a whole Number from 0 to 255)
+plain - failed: -1 is not a byte (a whole Number from 0 to 255)
+no such failed: bytes index 190 is out of range (length 190)
+codes failed: bytes index 4 is out of range (length 4)
+190:387640506 13474137032 1199 4235 30 279657
+sums failed: unpack(): a u32 at 188 goes past the end (length 190)
+times failed: bytes index 210 is out of range (length 190)
+190:3957344613 1000:3104723690 1260 190:3959539137
+moved failed: pack(): its position must be a whole Number, 0 or more
+grid failed: bytes index 190 is out of range (length 190)
+190:2923990600
+count 0 failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+few failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+one failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+count 7 failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+few failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+one failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+count 2047 failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+few failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+one failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+count 2048 256
+2048:2107910380
+few 3
+2048:2116353557
+one failed: one() does not return a value, so there is nothing to use here
+2048:2599139474
+count 9000 256
+9000:394597094
+few 3
+9000:1191461230
+one failed: one() does not return a value, so there is nothing to use here
+9000:622444950
+count 200000 256
+200000:1160582834
+few 3
+200000:3405812253
+one failed: one() does not return a value, so there is nothing to use here
+200000:2974505708
+again 0 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 0 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 0 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 0 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 3 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 3 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 3 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 3 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 64 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 64 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 64 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 64 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 600 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 600 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 600 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 600 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 300000 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 300000 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 300000 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 300000 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+1 2:66625362 0 10
+41 3610 0 -3 1 9 1.5
+543516788 1630550364 29 0 920 true
+12 12
+-3.25 -3.25
+ 7  7
+1e3 1000
+abc -1
+ -1
+123456789012345678901234567890 1.2345678901234568e+29
+0.1234567890123456789 0.12345678901234568
+nan nan
+0x1f 31
+1111111111111111111111111111111111111111111111111111111111111111111111 1.1111111111111112e+69
+9453038937549525072 2966222069259458450
+10250951813341924424 3414391954817054611
+8301349161740154656 7387389413054637729
+16483657862140841938 11763234073969955924
+11336637639006489314 7583349290556538538
+11008090284063778264 12283430386294445675
+true Bytes(07 00 00 00 00 00 00 00 e4 65 71 8d 00 64 82 3d 01 84 1d 0e) true
+mix failed: -1 does not fit in uint64 (0 to 18446744073709551615)
+mix 4
+wyhash failed: wyhash(): the seed must be a uint64 or a whole Number, 0 or more
+number failed: number(): the fallback must be a Number, got str
+head failed: unpack(): a u32 at 0 goes past the end (length 3)
+true Bytes(fe ff ff ff ff ff ff ff)
+truth failed: pack() expects a Number as argument 3, got Bool
+truth64 failed: pack() expects a Number as argument 3, got Bool
+Bytes(7f ff ff ff ff ff ff ff fe ff ff ff ff ff ff ff) 8916390825705714332 true
+two kinds failed: 'x' is a Number, so it cannot hold a Bytes: a mut keeps the type it starts with
+335 342 Bytes(03 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07)
+gone failed: bytes index 1 is out of range (length 1)
+Bytes(01) 0 Bytes(01)
+[exit 0]
+--- native: Bytes in loops, --fast built (-Werror)
+native: fill16, rows, codes, plain, self_plus, up, sums, times, last_first, moved, own, grid, count, one, again, cleared, by_call, mine, anew, place, at_half, after, sign, signs, back, head, heads, digits, ones, mix, hash, both, near, nears, bump, less, gone, of_self
+not native: put_signed (line 138), put_truth (line 139), put_truth64 (line 140), doubled (line 141), halved (line 142), two_kinds (line 143), places (line 159), signed (line 137)
+built TMP/loops_fast: 1 file, N bytes
+100:756749335
+190:95645528
+too big failed: pack(): 70000 does not fit in a u16
+before failed: pack(): its position must be a whole Number, 0 or more
+190:95645528
+190:2923990600
+up failed: bytes index 190 is out of range (length 190)
+plain failed: 256 is not a byte (a whole Number from 0 to 255)
+plain - failed: -1 is not a byte (a whole Number from 0 to 255)
+no such failed: bytes index 190 is out of range (length 190)
+codes failed: bytes index 4 is out of range (length 4)
+190:387640506 13474137032 1199 4235 30 279657
+sums failed: unpack(): a u32 at 188 goes past the end (length 190)
+times failed: bytes index 210 is out of range (length 190)
+190:3957344613 1000:3104723690 1260 190:3959539137
+moved failed: pack(): its position must be a whole Number, 0 or more
+grid failed: bytes index 190 is out of range (length 190)
+190:2923990600
+count 0 failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+few failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+one failed: unpack(): a u64 at 2040 goes past the end (length 0)
+0:0
+count 7 failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+few failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+one failed: unpack(): a u64 at 2040 goes past the end (length 7)
+7:3141429869
+count 2047 failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+few failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+one failed: unpack(): a u64 at 2040 goes past the end (length 2047)
+2047:2296563397
+count 2048 256
+2048:2107910380
+few 3
+2048:2116353557
+one failed: one() does not return a value, so there is nothing to use here
+2048:2599139474
+count 9000 256
+9000:394597094
+few 3
+9000:1191461230
+one failed: one() does not return a value, so there is nothing to use here
+9000:622444950
+count 200000 256
+200000:1160582834
+few 3
+200000:3405812253
+one failed: one() does not return a value, so there is nothing to use here
+200000:2974505708
+again 0 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 0 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 0 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 0 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 3 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 3 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 3 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 3 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 64 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 64 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 64 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 64 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 600 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 600 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 600 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 600 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+again 300000 0 failed: bytes index 1 is out of range (length 0)
+0:0 true
+again failed: bytes index 99999999 is out of range (length 0)
+0:0
+cleared 0
+0:0
+by call failed: bytes index 0 is out of range (length 0)
+0:0
+again 300000 3 0
+12:3711691771 true
+again failed: bytes index 99999999 is out of range (length 12)
+12:3711691771
+cleared 0
+12:4130632328
+by call 3
+12:3711691771
+again 300000 9 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 49
+2:4111365330
+by call 45
+12:3711691771
+again 300000 100000 2
+2:66625362 true
+again failed: bytes index 99999999 is out of range (length 2)
+2:66625362
+cleared 304
+2:832231254
+by call 68
+12:3711691771
+1 2:66625362 0 10
+41 3610 0 -3 1 9 1.5
+543516788 1630550364 29 0 920 true
+12 12
+-3.25 -3.25
+ 7  7
+1e3 1000
+abc -1
+ -1
+123456789012345678901234567890 1.2345678901234568e+29
+0.1234567890123456789 0.12345678901234568
+nan nan
+0x1f 31
+1111111111111111111111111111111111111111111111111111111111111111111111 1.1111111111111112e+69
+9453038937549525072 2966222069259458450
+10250951813341924424 3414391954817054611
+8301349161740154656 7387389413054637729
+16483657862140841938 11763234073969955924
+11336637639006489314 7583349290556538538
+11008090284063778264 12283430386294445675
+true Bytes(07 00 00 00 00 00 00 00 e4 65 71 8d 00 64 82 3d 01 84 1d 0e) true
+mix failed: -1 does not fit in uint64 (0 to 18446744073709551615)
+mix 4
+wyhash failed: wyhash(): the seed must be a uint64 or a whole Number, 0 or more
+number failed: number(): the fallback must be a Number, got str
+head failed: unpack(): a u32 at 0 goes past the end (length 3)
+true Bytes(fe ff ff ff ff ff ff ff)
+truth failed: pack() expects a Number as argument 3, got Bool
+truth64 failed: pack() expects a Number as argument 3, got Bool
+Bytes(7f ff ff ff ff ff ff ff fe ff ff ff ff ff ff ff) 8916390825705714332 true
+two kinds failed: 'x' is a Number, so it cannot hold a Bytes: a mut keeps the type it starts with
+335 342 Bytes(03 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07 07)
+gone failed: bytes index 1 is out of range (length 1)
+Bytes(01) 0 Bytes(01)
+[exit 0]
+--- native: the order of things, as a script
+0 49 Bytes(32 32 33 34 35)
+1 49 Bytes(32 32 33 34 35)
+2 3 Bytes(07)
+3 199 Bytes(32 32 33 34 35)
+4 21 Bytes(15 32 33 34 35)
+5 100 Bytes(64 32 33 34 35)
+6 51 Bytes(33 32 33 34 35)
+7 51005 Bytes(33 01 33 34 35)
+8 7002 Bytes(07 01)
+9 7005 Bytes(07 00 00 00 05)
+10 7002 Bytes(07 04)
+11 bytes index 2 is out of range (length 1) Bytes(07)
+12 bytes index 2 is out of range (length 1) Bytes(07)
+13 false Bytes(32 32 33 34 35)
+14 bytes index 4 is out of range (length 1) Bytes(07)
+15 2 Bytes(32 32 33 34 35)
+16 true Bytes(32 32 33 34 35)
+17 12345 Bytes(32 32 33 34 35)
+7003 Bytes(07 78 79)
+7052 Bytes(07 32)
+49006 Bytes(07)
+50005 Bytes(07)
+1 Bytes(08)
+true Bytes(07)
+false Bytes(07)
+1 Bytes(3a)
+12 Bytes(07)
+1000 405409 130285 130285 926205 405409 89802 405409 405409 458479 712271
+1003 921459 271711 271711 691097 921459 460763 503288 921459 846770 201704
+20 2120273686 624296811 81526342 3669597708
+130 180443115 1125387134 2042299632 3805842419
+1000 986585312 3892044194 257423801 507632724
+8 0 Bytes(00 00 00 00 08 00 00 00 04 00 00 00) true
+2625440854 1632091466 1075045161
+[exit 0]
+--- native: the order of things, built (-Werror)
+native: set0, cut, r4, r8, r9, r10, r11, r18, give, a3, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, put2, b1, b2, b3, b4, chain, linked, same_ends, turns, keep
+not native: r1 (line 5), r2 (line 6), r3 (line 7), r5 (line 9), r6 (line 10), r7 (line 11), r12 (line 16), r13 (line 17), r14 (line 18), r15 (line 19), r16 (line 20), r17 (line 21), r19 (line 23), r20 (line 24), a1 (line 30), a2 (line 31), a4 (line 33), a5 (line 34), a6 (line 35), a7 (line 36)
+built TMP/order_app: 1 file, N bytes
+0 49 Bytes(32 32 33 34 35)
+1 49 Bytes(32 32 33 34 35)
+2 3 Bytes(07)
+3 199 Bytes(32 32 33 34 35)
+4 21 Bytes(15 32 33 34 35)
+5 100 Bytes(64 32 33 34 35)
+6 51 Bytes(33 32 33 34 35)
+7 51005 Bytes(33 01 33 34 35)
+8 7002 Bytes(07 01)
+9 7005 Bytes(07 00 00 00 05)
+10 7002 Bytes(07 04)
+11 bytes index 2 is out of range (length 1) Bytes(07)
+12 bytes index 2 is out of range (length 1) Bytes(07)
+13 false Bytes(32 32 33 34 35)
+14 bytes index 4 is out of range (length 1) Bytes(07)
+15 2 Bytes(32 32 33 34 35)
+16 true Bytes(32 32 33 34 35)
+17 12345 Bytes(32 32 33 34 35)
+7003 Bytes(07 78 79)
+7052 Bytes(07 32)
+49006 Bytes(07)
+50005 Bytes(07)
+1 Bytes(08)
+true Bytes(07)
+false Bytes(07)
+1 Bytes(3a)
+12 Bytes(07)
+1000 405409 130285 130285 926205 405409 89802 405409 405409 458479 712271
+1003 921459 271711 271711 691097 921459 460763 503288 921459 846770 201704
+20 2120273686 624296811 81526342 3669597708
+130 180443115 1125387134 2042299632 3805842419
+1000 986585312 3892044194 257423801 507632724
+8 0 Bytes(00 00 00 00 08 00 00 00 04 00 00 00) true
+2625440854 1632091466 1075045161
+[exit 0]
+--- native: the order of things, --fast built (-Werror)
+native: set0, cut, r4, r8, r9, r10, r11, r18, give, a3, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, put2, b1, b2, b3, b4, chain, linked, same_ends, turns, keep
+not native: r1 (line 5), r2 (line 6), r3 (line 7), r5 (line 9), r6 (line 10), r7 (line 11), r12 (line 16), r13 (line 17), r14 (line 18), r15 (line 19), r16 (line 20), r17 (line 21), r19 (line 23), r20 (line 24), a1 (line 30), a2 (line 31), a4 (line 33), a5 (line 34), a6 (line 35), a7 (line 36)
+built TMP/order_fast: 1 file, N bytes
+0 49 Bytes(32 32 33 34 35)
+1 49 Bytes(32 32 33 34 35)
+2 3 Bytes(07)
+3 199 Bytes(32 32 33 34 35)
+4 21 Bytes(15 32 33 34 35)
+5 100 Bytes(64 32 33 34 35)
+6 51 Bytes(33 32 33 34 35)
+7 51005 Bytes(33 01 33 34 35)
+8 7002 Bytes(07 01)
+9 7005 Bytes(07 00 00 00 05)
+10 7002 Bytes(07 04)
+11 bytes index 2 is out of range (length 1) Bytes(07)
+12 bytes index 2 is out of range (length 1) Bytes(07)
+13 false Bytes(32 32 33 34 35)
+14 bytes index 4 is out of range (length 1) Bytes(07)
+15 2 Bytes(32 32 33 34 35)
+16 true Bytes(32 32 33 34 35)
+17 12345 Bytes(32 32 33 34 35)
+7003 Bytes(07 78 79)
+7052 Bytes(07 32)
+49006 Bytes(07)
+50005 Bytes(07)
+1 Bytes(08)
+true Bytes(07)
+false Bytes(07)
+1 Bytes(3a)
+12 Bytes(07)
+1000 405409 130285 130285 926205 405409 89802 405409 405409 458479 712271
+1003 921459 271711 271711 691097 921459 460763 503288 921459 846770 201704
+20 2120273686 624296811 81526342 3669597708
+130 180443115 1125387134 2042299632 3805842419
+1000 986585312 3892044194 257423801 507632724
+8 0 Bytes(00 00 00 00 08 00 00 00 04 00 00 00) true
+2625440854 1632091466 1075045161
+[exit 0]
+--- native: places that depend on what is read, as a script
+bytes 1 error: bytes index 7 is out of range (length 1)
+small 1 error: bytes index 1 is out of range (length 1)
+before 1 error: bytes index 1 is out of range (length 1)
+masked 1 error: bytes index 8 is out of range (length 1)
+masked, backwards 1 error: bytes index 8 is out of range (length 1)
+bytes 16 error: bytes index 21 is out of range (length 16)
+small 16 13404
+before 16 error: bytes index 16 is out of range (length 16)
+masked 16 error: bytes index 18 is out of range (length 16)
+masked, backwards 16 error: bytes index 35 is out of range (length 16)
+bytes 255 error: bytes index 255 is out of range (length 255)
+small 255 13404
+before 255 36840
+masked 255 6954
+masked, backwards 255 7062
+bytes 256 76292
+small 256 13404
+before 256 36840
+masked 256 6954
+masked, backwards 256 7062
+bytes 257 76292
+small 257 13404
+before 257 36840
+masked 257 6954
+masked, backwards 257 7062
+bytes 511 76292
+small 511 13404
+before 511 36840
+masked 511 6954
+masked, backwards 511 7062
+bytes 512 76292
+small 512 13404
+before 512 36840
+masked 512 6954
+masked, backwards 512 7062
+u16 2 error: unpack(): a u16 at 2 goes past the end (length 2)
+u16, all 2 error: unpack(): a u16 at 131070 goes past the end (length 2)
+u16 198 error: unpack(): a u16 at 198 goes past the end (length 198)
+u16, all 198 error: unpack(): a u16 at 131070 goes past the end (length 198)
+u16 200 3244124
+u16, all 200 error: unpack(): a u16 at 131070 goes past the end (length 200)
+u16 131070 3244124
+u16, all 131070 error: unpack(): a u16 at 131070 goes past the end (length 131070)
+u16 131071 3244124
+u16, all 131071 error: unpack(): a u16 at 131070 goes past the end (length 131071)
+u16 131072 3244124
+u16, all 131072 6450200
+u16 131073 3244124
+u16, all 131073 6450200
+too many codes error: bytes index 600 is out of range (length 600)
+no turns 0
+shifted 152984
+shifted, too far error: unpack(): a u16 at 600 goes past the end (length 600)
+shifted code 60 error: unpack(): a u32 at 60 goes past the end (length 60)
+shifted code 63 error: unpack(): a u32 at 60 goes past the end (length 63)
+shifted code 64 100650567
+shifted code 1023 100650567
+shifted code 1024 100650567
+2 Bytes(00 27 0d 01 17 2b 06 25 28 2f 1a 09 1c 04 2e 2d 10 18 02 11 04 2c 16 36 3b 00 2a 19 2c 03 19 1e 20 07 12 21 14 0b 26 05 08 0f 15 29 1f 13 0e 0d 30 17 22 31 24 1b 11 15 18 1f 0a 2a 0c 23 1e 1d)
+grow 2388
+65 Bytes(00 27 0d 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 ... 65 bytes)
+cut error: bytes index 21 is out of range (length 1)
+Bytes(09)
+twice 780
+twice, too far error: bytes index 1041 is out of range (length 128)
+scopes 2758
+spoil error: bytes index 70 is out of range (length 70)
+Bytes(01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 ... 128 bytes)
+593803 593803 505846
+704903 202049
+top bits, too short error: bytes index 41035 is out of range (length 40000)
+0 0:0 0:0 0:0 0:0 0 -1
+1 2:3804491685 2:3804491685 2:828198337 0:0 0 -1
+2 4:2502091135 4:2714061286 4:407155562 0:0 0 -1
+3 6:2880999396 6:3661143722 6:3501771693 0:0 0 -1
+7 14:2684773429 14:112657874 14:3760475749 14:1062685398 0 -1
+8 16:1247492225 16:3412459676 16:649061181 16:2301026639 0 -1
+9 18:2738507385 18:3525229873 18:2463218292 18:4166261012 0 -1
+15 30:4002013452 30:273578416 30:4028648680 30:3600557066 38354 -1
+16 32:866390054 32:1998694590 32:1012365623 32:2887207897 115800 -1
+17 34:3839469918 34:2231832349 34:2671830569 34:2408997766 347400 -1
+80 160:1121250766 160:1574789890 160:555987113 160:1713899873 852454 -1
+past the end error: bytes index 40 is out of range (length 40)
+past the end error: bytes index 40 is out of range (length 40)
+640
+[exit 0]
+--- native: places that depend on what is read, built (-Werror)
+native: sum_at, sum_wide, sum_masked, sum_before, shifted, shifted_code, follow, grow, cut, twice, scopes, spoil, bor, wrapping_add, from_end, from_end2, top_bits, bits, bits0, pairs, nibbles, eighth, stops
+not native: filled (line 4)
+built TMP/ranges_app: 1 file, N bytes
+bytes 1 error: bytes index 7 is out of range (length 1)
+small 1 error: bytes index 1 is out of range (length 1)
+before 1 error: bytes index 1 is out of range (length 1)
+masked 1 error: bytes index 8 is out of range (length 1)
+masked, backwards 1 error: bytes index 8 is out of range (length 1)
+bytes 16 error: bytes index 21 is out of range (length 16)
+small 16 13404
+before 16 error: bytes index 16 is out of range (length 16)
+masked 16 error: bytes index 18 is out of range (length 16)
+masked, backwards 16 error: bytes index 35 is out of range (length 16)
+bytes 255 error: bytes index 255 is out of range (length 255)
+small 255 13404
+before 255 36840
+masked 255 6954
+masked, backwards 255 7062
+bytes 256 76292
+small 256 13404
+before 256 36840
+masked 256 6954
+masked, backwards 256 7062
+bytes 257 76292
+small 257 13404
+before 257 36840
+masked 257 6954
+masked, backwards 257 7062
+bytes 511 76292
+small 511 13404
+before 511 36840
+masked 511 6954
+masked, backwards 511 7062
+bytes 512 76292
+small 512 13404
+before 512 36840
+masked 512 6954
+masked, backwards 512 7062
+u16 2 error: unpack(): a u16 at 2 goes past the end (length 2)
+u16, all 2 error: unpack(): a u16 at 131070 goes past the end (length 2)
+u16 198 error: unpack(): a u16 at 198 goes past the end (length 198)
+u16, all 198 error: unpack(): a u16 at 131070 goes past the end (length 198)
+u16 200 3244124
+u16, all 200 error: unpack(): a u16 at 131070 goes past the end (length 200)
+u16 131070 3244124
+u16, all 131070 error: unpack(): a u16 at 131070 goes past the end (length 131070)
+u16 131071 3244124
+u16, all 131071 error: unpack(): a u16 at 131070 goes past the end (length 131071)
+u16 131072 3244124
+u16, all 131072 6450200
+u16 131073 3244124
+u16, all 131073 6450200
+too many codes error: bytes index 600 is out of range (length 600)
+no turns 0
+shifted 152984
+shifted, too far error: unpack(): a u16 at 600 goes past the end (length 600)
+shifted code 60 error: unpack(): a u32 at 60 goes past the end (length 60)
+shifted code 63 error: unpack(): a u32 at 60 goes past the end (length 63)
+shifted code 64 100650567
+shifted code 1023 100650567
+shifted code 1024 100650567
+2 Bytes(00 27 0d 01 17 2b 06 25 28 2f 1a 09 1c 04 2e 2d 10 18 02 11 04 2c 16 36 3b 00 2a 19 2c 03 19 1e 20 07 12 21 14 0b 26 05 08 0f 15 29 1f 13 0e 0d 30 17 22 31 24 1b 11 15 18 1f 0a 2a 0c 23 1e 1d)
+grow 2388
+65 Bytes(00 27 0d 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 ... 65 bytes)
+cut error: bytes index 21 is out of range (length 1)
+Bytes(09)
+twice 780
+twice, too far error: bytes index 1041 is out of range (length 128)
+scopes 2758
+spoil error: bytes index 70 is out of range (length 70)
+Bytes(01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 ... 128 bytes)
+593803 593803 505846
+704903 202049
+top bits, too short error: bytes index 41035 is out of range (length 40000)
+0 0:0 0:0 0:0 0:0 0 -1
+1 2:3804491685 2:3804491685 2:828198337 0:0 0 -1
+2 4:2502091135 4:2714061286 4:407155562 0:0 0 -1
+3 6:2880999396 6:3661143722 6:3501771693 0:0 0 -1
+7 14:2684773429 14:112657874 14:3760475749 14:1062685398 0 -1
+8 16:1247492225 16:3412459676 16:649061181 16:2301026639 0 -1
+9 18:2738507385 18:3525229873 18:2463218292 18:4166261012 0 -1
+15 30:4002013452 30:273578416 30:4028648680 30:3600557066 38354 -1
+16 32:866390054 32:1998694590 32:1012365623 32:2887207897 115800 -1
+17 34:3839469918 34:2231832349 34:2671830569 34:2408997766 347400 -1
+80 160:1121250766 160:1574789890 160:555987113 160:1713899873 852454 -1
+past the end error: bytes index 40 is out of range (length 40)
+past the end error: bytes index 40 is out of range (length 40)
+640
+[exit 0]
+--- native: places that depend on what is read, --fast built (-Werror)
+native: sum_at, sum_wide, sum_masked, sum_before, shifted, shifted_code, follow, grow, cut, twice, scopes, spoil, bor, wrapping_add, from_end, from_end2, top_bits, bits, bits0, pairs, nibbles, eighth, stops
+not native: filled (line 4)
+built TMP/ranges_fast: 1 file, N bytes
+bytes 1 error: bytes index 7 is out of range (length 1)
+small 1 error: bytes index 1 is out of range (length 1)
+before 1 error: bytes index 1 is out of range (length 1)
+masked 1 error: bytes index 8 is out of range (length 1)
+masked, backwards 1 error: bytes index 8 is out of range (length 1)
+bytes 16 error: bytes index 21 is out of range (length 16)
+small 16 13404
+before 16 error: bytes index 16 is out of range (length 16)
+masked 16 error: bytes index 18 is out of range (length 16)
+masked, backwards 16 error: bytes index 35 is out of range (length 16)
+bytes 255 error: bytes index 255 is out of range (length 255)
+small 255 13404
+before 255 36840
+masked 255 6954
+masked, backwards 255 7062
+bytes 256 76292
+small 256 13404
+before 256 36840
+masked 256 6954
+masked, backwards 256 7062
+bytes 257 76292
+small 257 13404
+before 257 36840
+masked 257 6954
+masked, backwards 257 7062
+bytes 511 76292
+small 511 13404
+before 511 36840
+masked 511 6954
+masked, backwards 511 7062
+bytes 512 76292
+small 512 13404
+before 512 36840
+masked 512 6954
+masked, backwards 512 7062
+u16 2 error: unpack(): a u16 at 2 goes past the end (length 2)
+u16, all 2 error: unpack(): a u16 at 131070 goes past the end (length 2)
+u16 198 error: unpack(): a u16 at 198 goes past the end (length 198)
+u16, all 198 error: unpack(): a u16 at 131070 goes past the end (length 198)
+u16 200 3244124
+u16, all 200 error: unpack(): a u16 at 131070 goes past the end (length 200)
+u16 131070 3244124
+u16, all 131070 error: unpack(): a u16 at 131070 goes past the end (length 131070)
+u16 131071 3244124
+u16, all 131071 error: unpack(): a u16 at 131070 goes past the end (length 131071)
+u16 131072 3244124
+u16, all 131072 6450200
+u16 131073 3244124
+u16, all 131073 6450200
+too many codes error: bytes index 600 is out of range (length 600)
+no turns 0
+shifted 152984
+shifted, too far error: unpack(): a u16 at 600 goes past the end (length 600)
+shifted code 60 error: unpack(): a u32 at 60 goes past the end (length 60)
+shifted code 63 error: unpack(): a u32 at 60 goes past the end (length 63)
+shifted code 64 100650567
+shifted code 1023 100650567
+shifted code 1024 100650567
+2 Bytes(00 27 0d 01 17 2b 06 25 28 2f 1a 09 1c 04 2e 2d 10 18 02 11 04 2c 16 36 3b 00 2a 19 2c 03 19 1e 20 07 12 21 14 0b 26 05 08 0f 15 29 1f 13 0e 0d 30 17 22 31 24 1b 11 15 18 1f 0a 2a 0c 23 1e 1d)
+grow 2388
+65 Bytes(00 27 0d 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 ... 65 bytes)
+cut error: bytes index 21 is out of range (length 1)
+Bytes(09)
+twice 780
+twice, too far error: bytes index 1041 is out of range (length 128)
+scopes 2758
+spoil error: bytes index 70 is out of range (length 70)
+Bytes(01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 01 ... 128 bytes)
+593803 593803 505846
+704903 202049
+top bits, too short error: bytes index 41035 is out of range (length 40000)
+0 0:0 0:0 0:0 0:0 0 -1
+1 2:3804491685 2:3804491685 2:828198337 0:0 0 -1
+2 4:2502091135 4:2714061286 4:407155562 0:0 0 -1
+3 6:2880999396 6:3661143722 6:3501771693 0:0 0 -1
+7 14:2684773429 14:112657874 14:3760475749 14:1062685398 0 -1
+8 16:1247492225 16:3412459676 16:649061181 16:2301026639 0 -1
+9 18:2738507385 18:3525229873 18:2463218292 18:4166261012 0 -1
+15 30:4002013452 30:273578416 30:4028648680 30:3600557066 38354 -1
+16 32:866390054 32:1998694590 32:1012365623 32:2887207897 115800 -1
+17 34:3839469918 34:2231832349 34:2671830569 34:2408997766 347400 -1
+80 160:1121250766 160:1574789890 160:555987113 160:1713899873 852454 -1
+past the end error: bytes index 40 is out of range (length 40)
+past the end error: bytes index 40 is out of range (length 40)
+640
+[exit 0]
+--- native: places checked before, as a script
+near 0 250213053
+back 0 error: unpack(): a u32 at -4 goes past the end (length 40)
+near 4 2726248501
+back 4 2052497284
+near 30 1681934529
+back 30 1008248654
+near 32 2928373885
+back 32 2254622656
+near 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+back 33 2877842553
+near 36 error: unpack(): a u32 at 40 goes past the end (length 40)
+back 36 452338084
+near 40 error: unpack(): a u32 at 44 goes past the end (length 40)
+back 40 2928373896
+near -1 3922157023
+back -1 error: unpack(): a u32 at -5 goes past the end (length 40)
+near -4 2052497221
+back -4 error: unpack(): a u32 at -8 goes past the end (length 40)
+near -5 error: unpack(): a u32 at -1 goes past the end (length 40)
+back -5 error: unpack(): a u32 at -9 goes past the end (length 40)
+row 0 856628630
+times 0 2052559929
+row 1 1530293774
+times 1 250220505
+row 3 2877754622
+times 3 907213849
+row 4 error: unpack(): a u32 at 37 goes past the end (length 40)
+times 4 3400103609
+row 9 error: unpack(): a u32 at 77 goes past the end (length 40)
+times 9 2928463321
+row 10 error: unpack(): a u32 at 85 goes past the end (length 40)
+times 10 error: unpack(): a u32 at 40 goes past the end (length 40)
+row -1 error: unpack(): a u32 at -3 goes past the end (length 40)
+times -1 error: unpack(): a u32 at -4 goes past the end (length 40)
+first of 0 error: unpack(): a u32 at 0 goes past the end (length 0)
+first of 3 error: unpack(): a u32 at 0 goes past the end (length 3)
+first of 4 269224457
+first of 40 269224457
+longer 0 2302616768
+longer 32 3380610624
+longer 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+longer 36 error: unpack(): a u32 at 40 goes past the end (length 40)
+longer 37 error: unpack(): a u32 at 37 goes past the end (length 40)
+longer 39 error: unpack(): a u16 at 39 goes past the end (length 40)
+far 0 2509146140
+far 16 100595932
+far 17 error: unpack(): a u32 at 2.00002e+06 goes past the end (length 2000020)
+far 2000000 error: unpack(): a u32 at 4e+06 goes past the end (length 2000020)
+moved 0 500402494
+moved 32 3178440926
+moved 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+moved -4 2302604458
+moved -5 error: unpack(): a u32 at -1 goes past the end (length 40)
+cut error: unpack(): a u32 at 8 goes past the end (length 1)
+Bytes(01)
+swapped 40 7
+swapped 12 7
+swapped 11 error: unpack(): a u32 at 8 goes past the end (length 11)
+swapped 0 error: unpack(): a u32 at 8 goes past the end (length 0)
+again 0 15290744084
+again 36 19669926424
+again 37 error: unpack(): a u32 at 37 goes past the end (length 40)
+walks 0 2052403211
+walks 9 20625156210
+walks 10 error: unpack(): a u32 at 40 goes past the end (length 40)
+branch 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+both 3 0 error: unpack(): a u16 at 6 goes past the end (length 3)
+and 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+or 3 0 error: unpack(): a u32 at 4 goes past the end (length 3)
+no turns 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+while 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+branch 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+both 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+and 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+or 3 1 error: unpack(): a u8 at 7 goes past the end (length 3)
+no turns 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+while 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+leaves 3 error: unpack(): a u32 at 0 goes past the end (length 3)
+branch 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+both 7 0 error: unpack(): a u16 at 6 goes past the end (length 7)
+and 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+or 7 0 error: unpack(): a u32 at 4 goes past the end (length 7)
+no turns 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+while 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+branch 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+both 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+and 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+or 7 1 error: unpack(): a u8 at 7 goes past the end (length 7)
+no turns 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+while 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+leaves 7 error: unpack(): a u32 at 4 goes past the end (length 7)
+branch 8 0 8
+both 8 0 2068
+and 8 0 8
+or 8 0 9
+no turns 8 0 8
+while 8 0 8
+branch 8 1 134678029
+both 8 1 134678034
+and 8 1 9
+or 8 1 9
+no turns 8 1 134678029
+while 8 1 134678029
+leaves 8 error: unpack(): a u8 at 11 goes past the end (length 8)
+branch 12 0 8
+both 12 0 2068
+and 12 0 8
+or 12 0 9
+no turns 12 0 8
+while 12 0 8
+branch 12 1 134678029
+both 12 1 134678034
+and 12 1 9
+or 12 1 9
+no turns 12 1 134678029
+while 12 1 134678029
+leaves 12 201984018
+bump 0 error: f() does not return a value, so there is nothing to use here
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0c 0d 0e 0f)
+bump 8 error: f() does not return a value, so there is nothing to use here
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+bump 9 error: unpack(): a u32 at 13 goes past the end (length 16)
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+bump 12 error: unpack(): a u32 at 16 goes past the end (length 16)
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+put 0 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+put 3 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05)
+put 4 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05)
+put 5 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05 4d 00 00 05)
+put 6 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05 4d 00 00 05 4d 00 00 05)
+a place that is a Bool error: pack(): its position must be a whole Number, 0 or more
+many 2967
+many, too far error: bytes index 40 is out of range (length 40)
+field 143
+Bytes(01 02 03 04 01 02 01 02 01 02 01 02 01 02 01 02 01 02 01 02 01 02)
+field, cleared error: bytes index 3 is out of range (length 0)
+Bytes()
+unsafe, 3 turns 6
+Bytes()
+unsafe, 5 turns error: bytes index 3 is out of range (length 0)
+Bytes()
+[exit 0]
+--- native: places checked before, built (-Werror)
+native: near, back, row, times, first, longer, far, moved, cut, swapped, again, walks, branch, both, with_and, with_or, no_turns, while_no, leaves, bump, put, many, with_unsafe
+not native: filled (line 4), place (line 71), with_field (line 88), field_clears (line 89)
+built TMP/chk_app: 1 file, N bytes
+near 0 250213053
+back 0 error: unpack(): a u32 at -4 goes past the end (length 40)
+near 4 2726248501
+back 4 2052497284
+near 30 1681934529
+back 30 1008248654
+near 32 2928373885
+back 32 2254622656
+near 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+back 33 2877842553
+near 36 error: unpack(): a u32 at 40 goes past the end (length 40)
+back 36 452338084
+near 40 error: unpack(): a u32 at 44 goes past the end (length 40)
+back 40 2928373896
+near -1 3922157023
+back -1 error: unpack(): a u32 at -5 goes past the end (length 40)
+near -4 2052497221
+back -4 error: unpack(): a u32 at -8 goes past the end (length 40)
+near -5 error: unpack(): a u32 at -1 goes past the end (length 40)
+back -5 error: unpack(): a u32 at -9 goes past the end (length 40)
+row 0 856628630
+times 0 2052559929
+row 1 1530293774
+times 1 250220505
+row 3 2877754622
+times 3 907213849
+row 4 error: unpack(): a u32 at 37 goes past the end (length 40)
+times 4 3400103609
+row 9 error: unpack(): a u32 at 77 goes past the end (length 40)
+times 9 2928463321
+row 10 error: unpack(): a u32 at 85 goes past the end (length 40)
+times 10 error: unpack(): a u32 at 40 goes past the end (length 40)
+row -1 error: unpack(): a u32 at -3 goes past the end (length 40)
+times -1 error: unpack(): a u32 at -4 goes past the end (length 40)
+first of 0 error: unpack(): a u32 at 0 goes past the end (length 0)
+first of 3 error: unpack(): a u32 at 0 goes past the end (length 3)
+first of 4 269224457
+first of 40 269224457
+longer 0 2302616768
+longer 32 3380610624
+longer 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+longer 36 error: unpack(): a u32 at 40 goes past the end (length 40)
+longer 37 error: unpack(): a u32 at 37 goes past the end (length 40)
+longer 39 error: unpack(): a u16 at 39 goes past the end (length 40)
+far 0 2509146140
+far 16 100595932
+far 17 error: unpack(): a u32 at 2.00002e+06 goes past the end (length 2000020)
+far 2000000 error: unpack(): a u32 at 4e+06 goes past the end (length 2000020)
+moved 0 500402494
+moved 32 3178440926
+moved 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+moved -4 2302604458
+moved -5 error: unpack(): a u32 at -1 goes past the end (length 40)
+cut error: unpack(): a u32 at 8 goes past the end (length 1)
+Bytes(01)
+swapped 40 7
+swapped 12 7
+swapped 11 error: unpack(): a u32 at 8 goes past the end (length 11)
+swapped 0 error: unpack(): a u32 at 8 goes past the end (length 0)
+again 0 15290744084
+again 36 19669926424
+again 37 error: unpack(): a u32 at 37 goes past the end (length 40)
+walks 0 2052403211
+walks 9 20625156210
+walks 10 error: unpack(): a u32 at 40 goes past the end (length 40)
+branch 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+both 3 0 error: unpack(): a u16 at 6 goes past the end (length 3)
+and 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+or 3 0 error: unpack(): a u32 at 4 goes past the end (length 3)
+no turns 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+while 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+branch 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+both 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+and 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+or 3 1 error: unpack(): a u8 at 7 goes past the end (length 3)
+no turns 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+while 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+leaves 3 error: unpack(): a u32 at 0 goes past the end (length 3)
+branch 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+both 7 0 error: unpack(): a u16 at 6 goes past the end (length 7)
+and 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+or 7 0 error: unpack(): a u32 at 4 goes past the end (length 7)
+no turns 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+while 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+branch 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+both 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+and 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+or 7 1 error: unpack(): a u8 at 7 goes past the end (length 7)
+no turns 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+while 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+leaves 7 error: unpack(): a u32 at 4 goes past the end (length 7)
+branch 8 0 8
+both 8 0 2068
+and 8 0 8
+or 8 0 9
+no turns 8 0 8
+while 8 0 8
+branch 8 1 134678029
+both 8 1 134678034
+and 8 1 9
+or 8 1 9
+no turns 8 1 134678029
+while 8 1 134678029
+leaves 8 error: unpack(): a u8 at 11 goes past the end (length 8)
+branch 12 0 8
+both 12 0 2068
+and 12 0 8
+or 12 0 9
+no turns 12 0 8
+while 12 0 8
+branch 12 1 134678029
+both 12 1 134678034
+and 12 1 9
+or 12 1 9
+no turns 12 1 134678029
+while 12 1 134678029
+leaves 12 201984018
+bump 0 error: f() does not return a value, so there is nothing to use here
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0c 0d 0e 0f)
+bump 8 error: f() does not return a value, so there is nothing to use here
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+bump 9 error: unpack(): a u32 at 13 goes past the end (length 16)
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+bump 12 error: unpack(): a u32 at 16 goes past the end (length 16)
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+put 0 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+put 3 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05)
+put 4 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05)
+put 5 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05 4d 00 00 05)
+put 6 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05 4d 00 00 05 4d 00 00 05)
+a place that is a Bool error: pack(): its position must be a whole Number, 0 or more
+many 2967
+many, too far error: bytes index 40 is out of range (length 40)
+field 143
+Bytes(01 02 03 04 01 02 01 02 01 02 01 02 01 02 01 02 01 02 01 02 01 02)
+field, cleared error: bytes index 3 is out of range (length 0)
+Bytes()
+unsafe, 3 turns 6
+Bytes()
+unsafe, 5 turns error: bytes index 3 is out of range (length 0)
+Bytes()
+[exit 0]
+--- native: places checked before, --fast built (-Werror)
+native: near, back, row, times, first, longer, far, moved, cut, swapped, again, walks, branch, both, with_and, with_or, no_turns, while_no, leaves, bump, put, many, with_unsafe
+not native: filled (line 4), place (line 71), with_field (line 88), field_clears (line 89)
+built TMP/chk_fast: 1 file, N bytes
+near 0 250213053
+back 0 error: unpack(): a u32 at -4 goes past the end (length 40)
+near 4 2726248501
+back 4 2052497284
+near 30 1681934529
+back 30 1008248654
+near 32 2928373885
+back 32 2254622656
+near 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+back 33 2877842553
+near 36 error: unpack(): a u32 at 40 goes past the end (length 40)
+back 36 452338084
+near 40 error: unpack(): a u32 at 44 goes past the end (length 40)
+back 40 2928373896
+near -1 3922157023
+back -1 error: unpack(): a u32 at -5 goes past the end (length 40)
+near -4 2052497221
+back -4 error: unpack(): a u32 at -8 goes past the end (length 40)
+near -5 error: unpack(): a u32 at -1 goes past the end (length 40)
+back -5 error: unpack(): a u32 at -9 goes past the end (length 40)
+row 0 856628630
+times 0 2052559929
+row 1 1530293774
+times 1 250220505
+row 3 2877754622
+times 3 907213849
+row 4 error: unpack(): a u32 at 37 goes past the end (length 40)
+times 4 3400103609
+row 9 error: unpack(): a u32 at 77 goes past the end (length 40)
+times 9 2928463321
+row 10 error: unpack(): a u32 at 85 goes past the end (length 40)
+times 10 error: unpack(): a u32 at 40 goes past the end (length 40)
+row -1 error: unpack(): a u32 at -3 goes past the end (length 40)
+times -1 error: unpack(): a u32 at -4 goes past the end (length 40)
+first of 0 error: unpack(): a u32 at 0 goes past the end (length 0)
+first of 3 error: unpack(): a u32 at 0 goes past the end (length 3)
+first of 4 269224457
+first of 40 269224457
+longer 0 2302616768
+longer 32 3380610624
+longer 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+longer 36 error: unpack(): a u32 at 40 goes past the end (length 40)
+longer 37 error: unpack(): a u32 at 37 goes past the end (length 40)
+longer 39 error: unpack(): a u16 at 39 goes past the end (length 40)
+far 0 2509146140
+far 16 100595932
+far 17 error: unpack(): a u32 at 2.00002e+06 goes past the end (length 2000020)
+far 2000000 error: unpack(): a u32 at 4e+06 goes past the end (length 2000020)
+moved 0 500402494
+moved 32 3178440926
+moved 33 error: unpack(): a u32 at 37 goes past the end (length 40)
+moved -4 2302604458
+moved -5 error: unpack(): a u32 at -1 goes past the end (length 40)
+cut error: unpack(): a u32 at 8 goes past the end (length 1)
+Bytes(01)
+swapped 40 7
+swapped 12 7
+swapped 11 error: unpack(): a u32 at 8 goes past the end (length 11)
+swapped 0 error: unpack(): a u32 at 8 goes past the end (length 0)
+again 0 15290744084
+again 36 19669926424
+again 37 error: unpack(): a u32 at 37 goes past the end (length 40)
+walks 0 2052403211
+walks 9 20625156210
+walks 10 error: unpack(): a u32 at 40 goes past the end (length 40)
+branch 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+both 3 0 error: unpack(): a u16 at 6 goes past the end (length 3)
+and 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+or 3 0 error: unpack(): a u32 at 4 goes past the end (length 3)
+no turns 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+while 3 0 error: unpack(): a u8 at 7 goes past the end (length 3)
+branch 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+both 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+and 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+or 3 1 error: unpack(): a u8 at 7 goes past the end (length 3)
+no turns 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+while 3 1 error: unpack(): a u32 at 4 goes past the end (length 3)
+leaves 3 error: unpack(): a u32 at 0 goes past the end (length 3)
+branch 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+both 7 0 error: unpack(): a u16 at 6 goes past the end (length 7)
+and 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+or 7 0 error: unpack(): a u32 at 4 goes past the end (length 7)
+no turns 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+while 7 0 error: unpack(): a u8 at 7 goes past the end (length 7)
+branch 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+both 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+and 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+or 7 1 error: unpack(): a u8 at 7 goes past the end (length 7)
+no turns 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+while 7 1 error: unpack(): a u32 at 4 goes past the end (length 7)
+leaves 7 error: unpack(): a u32 at 4 goes past the end (length 7)
+branch 8 0 8
+both 8 0 2068
+and 8 0 8
+or 8 0 9
+no turns 8 0 8
+while 8 0 8
+branch 8 1 134678029
+both 8 1 134678034
+and 8 1 9
+or 8 1 9
+no turns 8 1 134678029
+while 8 1 134678029
+leaves 8 error: unpack(): a u8 at 11 goes past the end (length 8)
+branch 12 0 8
+both 12 0 2068
+and 12 0 8
+or 12 0 9
+no turns 12 0 8
+while 12 0 8
+branch 12 1 134678029
+both 12 1 134678034
+and 12 1 9
+or 12 1 9
+no turns 12 1 134678029
+while 12 1 134678029
+leaves 12 201984018
+bump 0 error: f() does not return a value, so there is nothing to use here
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0c 0d 0e 0f)
+bump 8 error: f() does not return a value, so there is nothing to use here
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+bump 9 error: unpack(): a u32 at 13 goes past the end (length 16)
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+bump 12 error: unpack(): a u32 at 16 goes past the end (length 16)
+Bytes(00 01 02 03 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+put 0 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 0d 0d f1 0f)
+put 3 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05)
+put 4 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05)
+put 5 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05 4d 00 00 05)
+put 6 83886157
+Bytes(4d 00 00 05 05 05 f9 07 08 09 0a 0b 4d 00 00 05 4d 00 00 05 4d 00 00 05 4d 00 00 05)
+a place that is a Bool error: pack(): its position must be a whole Number, 0 or more
+many 2967
+many, too far error: bytes index 40 is out of range (length 40)
+field 143
+Bytes(01 02 03 04 01 02 01 02 01 02 01 02 01 02 01 02 01 02 01 02 01 02)
+field, cleared error: bytes index 3 is out of range (length 0)
+Bytes()
+unsafe, 3 turns 6
+Bytes()
+unsafe, 5 turns error: bytes index 3 is out of range (length 0)
+Bytes()
+[exit 0]
+--- native: how large values can be, as a script
+parts 0 8209363688731931
+to_num 0 1.6812706124602434e+19
+widest 0 18156261269068251096
+sum_over 0 true
+parts 1 4535683109223583
+to_num 1 9.289046670154004e+18
+widest 1 9366352526475001599
+sum_over 1 true
+parts 9 1992483031339490
+to_num 9 4.080554230107451e+18
+widest 9 8782897748749844031
+sum_over 9 false
+parts 48 2027806358240545
+to_num 48 4.152894402945528e+18
+widest 48 8927858487087595320
+sum_over 48 false
+parts 56 8491943861485264
+to_num 56 1.7391427507307047e+19
+widest 56 17581990813183700976
+sum_over 56 true
+parts 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+to_num 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+widest 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+sum_over 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+to_num, 2^53 - 1 9007199254740991
+to_num, 2^53 9007199254740992
+to_num, far more 35184372088831
+tops 156867
+tops, short error: bytes index 59730 is out of range (length 900)
+tops, too far error: unpack(): a u64 at 57 goes past the end (length 64)
+mixed 941552
+mixed, short error: bytes index 14880 is out of range (length 900)
+signed 342814
+signed, short 342814
+number_bits 0 58
+number_bits 9007199254740991 11311
+number_bits -1 27162
+number_bits -9007199254740991 15909
+masked 684936
+masked, short error: bytes index 903 is out of range (length 900)
+masked, short, few 124081
+product 0 -3
+inverse 0 -0.3333333333333333
+shifted 0 281473902968832
+larger 0 255050
+product 4 0
+inverse 4 error: division by zero
+shifted 4 70363375468544
+larger 4 251050
+product 8 0
+inverse 8 error: division by zero
+shifted 8 492581209243648
+larger 8 100000
+product 12 0
+inverse 12 error: division by zero
+shifted 12 1073741824
+larger 12 100001
+product 13 0
+inverse 13 error: division by zero
+shifted 13 error: unpack(): a u32 at 13 goes past the end (length 16)
+larger 13 100000
+product 14 error: unpack(): a u8 at 16 goes past the end (length 16)
+inverse 14 error: unpack(): a u8 at 16 goes past the end (length 16)
+shifted 14 error: unpack(): a u32 at 14 goes past the end (length 16)
+larger 14 100000
+shifted_by 0 4294639619
+down_by 0 4296639625
+shifted_by 1 8589279238
+down_by 1 2148319812
+shifted_by 20 4503256033132544
+down_by 20 4096
+shifted_by 21 9006512066265088
+down_by 21 2047
+shifted_by 22 18013024132530176
+down_by 22 1023
+shifted_by 63 -9.223372036854776e+18
+down_by 63 0
+shifted_by 64 error: '<<' count 64 is out of range for 64-bit integer (0..63)
+down_by 64 error: '>>' count 64 is out of range for 64-bit integer (0..63)
+shifted_by -1 error: '<<' count cannot be negative
+down_by -1 error: '>>' count cannot be negative
+steps 0 18
+steps 1 28
+steps 2.5 84
+steps -3 -152
+steps 1e+300 4.5e+301
+steps -1e+17 -4.5e+18
+hits 2
+count_left 905
+count_left -1395
+count_left, huge 3.0666666666666665e+302
+marks 5
+9
+[exit 0]
+--- native: how large values can be, built (-Werror)
+native: parts, to_num, sum_over, tops, mixed, signed, masked, number_bits, product, inverse, shifted, shifted_by, down_by, larger, is_near, cell, steps, left_of, column, count_left, mark, marks
+not native: filled (line 4), widest (line 20)
+built TMP/wide_app: 1 file, N bytes
+parts 0 8209363688731931
+to_num 0 1.6812706124602434e+19
+widest 0 18156261269068251096
+sum_over 0 true
+parts 1 4535683109223583
+to_num 1 9.289046670154004e+18
+widest 1 9366352526475001599
+sum_over 1 true
+parts 9 1992483031339490
+to_num 9 4.080554230107451e+18
+widest 9 8782897748749844031
+sum_over 9 false
+parts 48 2027806358240545
+to_num 48 4.152894402945528e+18
+widest 48 8927858487087595320
+sum_over 48 false
+parts 56 8491943861485264
+to_num 56 1.7391427507307047e+19
+widest 56 17581990813183700976
+sum_over 56 true
+parts 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+to_num 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+widest 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+sum_over 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+to_num, 2^53 - 1 9007199254740991
+to_num, 2^53 9007199254740992
+to_num, far more 35184372088831
+tops 156867
+tops, short error: bytes index 59730 is out of range (length 900)
+tops, too far error: unpack(): a u64 at 57 goes past the end (length 64)
+mixed 941552
+mixed, short error: bytes index 14880 is out of range (length 900)
+signed 342814
+signed, short 342814
+number_bits 0 58
+number_bits 9007199254740991 11311
+number_bits -1 27162
+number_bits -9007199254740991 15909
+masked 684936
+masked, short error: bytes index 903 is out of range (length 900)
+masked, short, few 124081
+product 0 -3
+inverse 0 -0.3333333333333333
+shifted 0 281473902968832
+larger 0 255050
+product 4 0
+inverse 4 error: division by zero
+shifted 4 70363375468544
+larger 4 251050
+product 8 0
+inverse 8 error: division by zero
+shifted 8 492581209243648
+larger 8 100000
+product 12 0
+inverse 12 error: division by zero
+shifted 12 1073741824
+larger 12 100001
+product 13 0
+inverse 13 error: division by zero
+shifted 13 error: unpack(): a u32 at 13 goes past the end (length 16)
+larger 13 100000
+product 14 error: unpack(): a u8 at 16 goes past the end (length 16)
+inverse 14 error: unpack(): a u8 at 16 goes past the end (length 16)
+shifted 14 error: unpack(): a u32 at 14 goes past the end (length 16)
+larger 14 100000
+shifted_by 0 4294639619
+down_by 0 4296639625
+shifted_by 1 8589279238
+down_by 1 2148319812
+shifted_by 20 4503256033132544
+down_by 20 4096
+shifted_by 21 9006512066265088
+down_by 21 2047
+shifted_by 22 18013024132530176
+down_by 22 1023
+shifted_by 63 -9.223372036854776e+18
+down_by 63 0
+shifted_by 64 error: '<<' count 64 is out of range for 64-bit integer (0..63)
+down_by 64 error: '>>' count 64 is out of range for 64-bit integer (0..63)
+shifted_by -1 error: '<<' count cannot be negative
+down_by -1 error: '>>' count cannot be negative
+steps 0 18
+steps 1 28
+steps 2.5 84
+steps -3 -152
+steps 1e+300 4.5e+301
+steps -1e+17 -4.5e+18
+hits 2
+count_left 905
+count_left -1395
+count_left, huge 3.0666666666666665e+302
+marks 5
+9
+[exit 0]
+--- native: how large values can be, --fast built (-Werror)
+native: parts, to_num, sum_over, tops, mixed, signed, masked, number_bits, product, inverse, shifted, shifted_by, down_by, larger, is_near, cell, steps, left_of, column, count_left, mark, marks
+not native: filled (line 4), widest (line 20)
+built TMP/wide_fast: 1 file, N bytes
+parts 0 8209363688731931
+to_num 0 1.6812706124602434e+19
+widest 0 18156261269068251096
+sum_over 0 true
+parts 1 4535683109223583
+to_num 1 9.289046670154004e+18
+widest 1 9366352526475001599
+sum_over 1 true
+parts 9 1992483031339490
+to_num 9 4.080554230107451e+18
+widest 9 8782897748749844031
+sum_over 9 false
+parts 48 2027806358240545
+to_num 48 4.152894402945528e+18
+widest 48 8927858487087595320
+sum_over 48 false
+parts 56 8491943861485264
+to_num 56 1.7391427507307047e+19
+widest 56 17581990813183700976
+sum_over 56 true
+parts 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+to_num 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+widest 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+sum_over 57 error: unpack(): a u64 at 57 goes past the end (length 64)
+to_num, 2^53 - 1 9007199254740991
+to_num, 2^53 9007199254740992
+to_num, far more 35184372088831
+tops 156867
+tops, short error: bytes index 59730 is out of range (length 900)
+tops, too far error: unpack(): a u64 at 57 goes past the end (length 64)
+mixed 941552
+mixed, short error: bytes index 14880 is out of range (length 900)
+signed 342814
+signed, short 342814
+number_bits 0 58
+number_bits 9007199254740991 11311
+number_bits -1 27162
+number_bits -9007199254740991 15909
+masked 684936
+masked, short error: bytes index 903 is out of range (length 900)
+masked, short, few 124081
+product 0 -3
+inverse 0 -0.3333333333333333
+shifted 0 281473902968832
+larger 0 255050
+product 4 0
+inverse 4 error: division by zero
+shifted 4 70363375468544
+larger 4 251050
+product 8 0
+inverse 8 error: division by zero
+shifted 8 492581209243648
+larger 8 100000
+product 12 0
+inverse 12 error: division by zero
+shifted 12 1073741824
+larger 12 100001
+product 13 0
+inverse 13 error: division by zero
+shifted 13 error: unpack(): a u32 at 13 goes past the end (length 16)
+larger 13 100000
+product 14 error: unpack(): a u8 at 16 goes past the end (length 16)
+inverse 14 error: unpack(): a u8 at 16 goes past the end (length 16)
+shifted 14 error: unpack(): a u32 at 14 goes past the end (length 16)
+larger 14 100000
+shifted_by 0 4294639619
+down_by 0 4296639625
+shifted_by 1 8589279238
+down_by 1 2148319812
+shifted_by 20 4503256033132544
+down_by 20 4096
+shifted_by 21 9006512066265088
+down_by 21 2047
+shifted_by 22 18013024132530176
+down_by 22 1023
+shifted_by 63 -9.223372036854776e+18
+down_by 63 0
+shifted_by 64 error: '<<' count 64 is out of range for 64-bit integer (0..63)
+down_by 64 error: '>>' count 64 is out of range for 64-bit integer (0..63)
+shifted_by -1 error: '<<' count cannot be negative
+down_by -1 error: '>>' count cannot be negative
+steps 0 18
+steps 1 28
+steps 2.5 84
+steps -3 -152
+steps 1e+300 4.5e+301
+steps -1e+17 -4.5e+18
+hits 2
+count_left 905
+count_left -1395
+count_left, huge 3.0666666666666665e+302
+marks 5
+9
+[exit 0]
 --- native hardening: --small --native (-Werror)
 native: the loop on line 23
 small: 2 of N built-ins, 4 of 5 fns and classes
@@ -747,6 +2757,12 @@ lube: an isolate running sq() failed: spawn() cannot run while an isolate is sta
 [exit 0]
 --- a built program with isolates
 [3, 5, 7] ["x", "y"]
+[exit 0]
+--- a built program with many functions, and isolates in isolates
+2 152 301 637
+[exit 0]
+--- the same built with --native: its functions come compiled
+2 152 301 637
 [exit 0]
 --- isolates from the REPL
 Lube 0.1.2  (type exit() or press Ctrl-D to quit)
@@ -1460,7 +3476,7 @@ a kept text that is longer a kept text that is longer a kept text that is longer
 é é ["m", 1, true] ["abcdefghij", 10, true] ["abcdefghijk", 11, true] ["", 0, true]
 [exit 0]
 --- plugin: made for a later Lube
-lube: plugin 'old' needs a newer Lube (it was made for plugin API 5; this Lube has 4)
+lube: plugin 'old' needs a newer Lube (it was made for plugin API 6; this Lube has 5)
 <eval>:1: error: cannot load plugin old (see above)
     1 | import old
 [exit 65]

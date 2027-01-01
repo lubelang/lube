@@ -1,0 +1,233 @@
+// Bloodstat's ten benchmark questions, over a folder that load.lube or Bloodstat itself wrote.
+// usage: query DIR THREADS TIMES OUT.json QUESTIONS.txt (one in every line)
+// Each question is timed from its text to the rows of its answer, as the server's own `seconds` are.
+import "plan"
+import sync
+
+fn part_file(&files: Object, path: str, i: Number) {
+  if has(files, i) { return files[i] }
+  imut opened = fs.open(path)
+  files[i] = opened
+  return opened
+}
+
+// The workers wait for a question: [plan, its PartPlans, how many columns, times, uuids, the number of the next part].
+fn worker(catalog: Bytes, paths: Object, asks: Channel, answers: Channel) {
+  mut files = {}
+  mut raw = Bytes()
+  mut h = Bytes()
+  for q in asks {
+    try { answers.send([run_parts(catalog, paths, q, &files, &raw, &h), ""]) } catch e { answers.send([Bytes(), str(e)]) }
+  }
+  for k in keys(files) { files[k].close() }
+}
+fn run_parts(catalog: Bytes, paths: Object, q: List, &files: Object, &raw: Bytes, &h: Bytes): Bytes {
+  imut p = q[0]
+  imut plans = q[1]
+  imut n = q[2]
+  imut size = 4 + n * 4
+  imut jobs = len(plans) / size
+  imut next = q[5]
+  mut s = Bytes()
+  new_state(&s, p)
+  while true {
+    imut i = num(next.add(1))
+    if i >= jobs { break }
+    imut info = plans.unpack("u32", i * size)
+    imut times = needs_times(catalog, info, p)
+    imut f = part_file(&files, paths[info], info)
+    read_part_from(f, catalog, plans, i * size, n, times, q[4], &raw)
+    h.clear()
+    work_part(&s, &h, p, raw, catalog, plans, i * size)
+  }
+  return s
+}
+
+class Engine {
+  mut store = Store
+  mut asks = List
+  mut answers = Channel
+  mut files = {}
+  mut raw = Bytes
+  mut h = Bytes
+  constructor(store, threads) {
+    this.store = store
+    this.files = {}
+    imut jobs = store.catalog.unpack("u32", 0)
+    for _ in 1..max(min(threads, jobs), 1) + 1 { if threads == 1 { break }; imut c = channel(); this.asks.push(c); spawn(worker, store.catalog, store.paths, c, this.answers) }
+  }
+  fn run_local(q, p) {
+    imut plans = q[1]
+    imut n = q[2]
+    imut size = 4 + n * 4
+    imut jobs = len(plans) / size
+    mut s = Bytes()
+    new_state(&s, p)
+    imut catalog = this.store.catalog
+    for i in 0..jobs {
+      imut info = plans.unpack("u32", i * size)
+      imut times = needs_times(catalog, info, p)
+      imut f = part_file(&this.files, this.store.paths[info], info)
+      read_part_from(f, catalog, plans, i * size, n, times, q[4], &this.raw)
+      this.h.clear()
+      work_part(&s, &this.h, p, this.raw, catalog, plans, i * size)
+    }
+    return s
+  }
+  // Plan.run: works through all parts, on as many threads as there are.
+  fn run(q, p) {
+    imut plans = look(this.store.catalog, encode_keys(q.keys), len(q.keys), q.from, q.to)
+    imut job = [p, plans, len(q.keys), q.times, q.uuids, sync.AtomicInt(0)]
+    mut first = Bytes()
+    if len(this.asks) == 0 {
+      first = this.run_local(job, p)
+    } else {
+      for c in this.asks { c.send(job) }
+      mut have = false
+      for _ in this.asks {
+        imut a = this.answers.receive()
+        if a[1] != "" { error(a[1]) }
+        if not have { first = a[0]; have = true }
+        else { merge_state(&first, a[0], p) }
+      }
+    }
+    unite(first, p)
+    return first
+  }
+  fn ask(sql, now) {
+    imut q = parse_sql(sql)
+    if q.from != "events" { error("not ported: questions about {q.from}") }
+    return this.answer_events(q, now)
+  }
+  fn answer_events(q, now) {
+    mut items = []
+    for it in q.items {
+      if it[0].kind == STAR { error("not ported: SELECT *") }
+      items.push([spell_out(it[0], q.items, 0), it[1]])
+    }
+    mut p = Plan()
+    p.now = now
+    p.world = zone_of(min(this.store.first, now) - 400 * DAY_MS, now + 400 * DAY_MS)
+    if q.limit < 0 { p.want = 1000 } else { p.want = min(q.limit, 5000000) }
+    p.offset = q.offset
+    p.from = this.store.oldest
+    if len(q.filter) > 0 {
+      mut all = []
+      conditions(spell_out(q.filter[0], items, 0), &all)
+      for c in all {
+        if has_total(c) { error("A condition on a total, such as count() > 5, belongs in HAVING.") }
+        check_times(c)
+        if not p.narrow(c) { p.filters.push(p.bind(c)) }
+      }
+    }
+    mut groups = []
+    for g in q.groups { groups.push(spell_out(by_number(g, items), items, 0)) }
+    if q.distinct { for it in items { groups.push(it[0]) } }
+    mut order = []
+    for o in q.order { order.push([spell_out(by_number(o[0], items), items, 0), o[1]]) }
+    if len(groups) == 0 and len(q.having) == 0 and not any(items, fn(it) => has_total(it[0])) { return this.answer_single(p, items, order) }
+    mut totals = []
+    for it in items { p.items.push(split_totals(it[0], groups, &totals)) }
+    if len(q.having) > 0 { p.having = [split_totals(spell_out(q.having[0], items, 0), groups, &totals)] }
+    for o in order { p.order.push([split_totals(o[0], groups, &totals), o[1]]) }
+    for g in groups { p.groups.push(p.bind(g)) }
+    for x in totals { p.totals.push(p.bind(x)) }
+    p.prepare(&this.store.book)
+    imut plan = encode_plan(p, this.store.seed)
+    mut state = this.run(p, plan)
+    finish(&state, plan)
+    return rows_of(state, len(p.items), p.offset, p.want)
+  }
+  // SELECT without totals: one row for every event.
+  fn answer_single(plan, items, order) {
+    mut p = plan
+    for it in items { p.items.push(p.bind(it[0])) }
+    for o in order { p.order.push([p.bind(o[0]), o[1]]) }
+    p.prepare(&this.store.book)
+    imut need = p.offset + p.want
+    imut newest_first = len(p.order) == 0 or (len(p.order) == 1 and is_time(p.order[0][0]) and p.order[0][1])
+    // The clock on the wall shows the same hour twice in autumn. Sorted by milliseconds, that hour is in order too.
+    for i, o in p.order { if is_time(o[0]) { p.order[i] = [a_field(6), o[1]] } }
+    if newest_first { p.order = [[a_field(6), true]] }
+    imut b = encode_plan(p, this.store.seed)
+    imut plans = look(this.store.catalog, encode_keys(p.keys), len(p.keys), p.from, p.to)
+    imut n = len(p.keys)
+    mut s = Bytes()
+    heap_new(&s, STATE_SIZE)
+    mut left = []
+    for i in 0..len(plans) / (4 + n * 4) { left.push(i * (4 + n * 4)) }
+    imut catalog = this.store.catalog
+    for at in left.sort(fn(at) => -catalog.unpack("f64", plans.unpack("u32", at) + 16)) {
+      // Older parts can't have anything newer than what is there already.
+      imut oldest = oldest_row(s, len(p.items), need)
+      if newest_first and oldest != NONE and catalog.unpack("f64", plans.unpack("u32", at) + 16) < oldest { break }
+      imut info = plans.unpack("u32", at)
+      imut f = part_file(&this.files, this.store.paths[info], info)
+      read_part_from(f, catalog, plans, at, n, true, p.uuids, &this.raw)
+      this.h.clear()
+      part_load(&this.h, this.raw, catalog, plans, at, n, true, p.uuids)
+      pick_rows(&s, &this.h, b, newest_first, need)
+      if newest_first { sort_picked(&s, b, need) }
+    }
+    if not newest_first { sort_rows(&s, b, len(p.items), len(p.order)) }
+    return rows_of(s, len(p.items), p.offset, p.want)
+  }
+}
+// sort_and_cut, the cut: the values of the rows that were asked for, each [what it is, number or text].
+fn rows_of(s: Bytes, items: Number, offset: Number, want: Number): List {
+  mut out = []
+  for r in offset..min(len_rows(s), offset + want) {
+    imut at = s.unpack("u32", vec_at(s, STATE_ROWS) + r * 4)
+    mut row = []
+    for i in 0..items {
+      imut v = at + i * 16
+      imut tag = s[v]
+      if tag == TEXT { imut from = s.unpack("u32", v + 8); row.push([tag, s.slice(from, from + s.unpack("u32", v + 4)).decode()]) }
+      else { row.push([tag, s.unpack("f64", v + 8)]) }
+    }
+    out.push(row)
+  }
+  return out
+}
+fn len_rows(s: Bytes): Number => vec_len(s, STATE_ROWS) >> 2
+// Value.push_json (a value that is nothing: "").
+fn plain(v: List) {
+  if v[0] == TIME { return show_time(v[1]).replace(" ", "T") }
+  if v[0] == DAY { return show_time(v[1]).slice(0, 10) }
+  if v[0] == NULL { return "" }
+  if v[0] == BOOL { return v[1] == 1 }
+  return v[1]
+}
+
+fn to_json(v): str {
+  if type(v) == "str" {
+    mut t = v.replace("\\", "\\\\").replace("\"", "\\\"")
+    for i in 0..32 { t = t.replace(chr(i), "\\u00" + "0123456789abcdef"[i >> 4] + "0123456789abcdef"[i & 15]) }
+    return "\"" + t + "\""
+  }
+  if type(v) == "List" { return "[" + v.map(to_json).join(",") + "]" }
+  if type(v) == "Object" { return "\{" + keys(v).map(fn(k) => to_json(k) + ":" + to_json(v[k])).join(",") + "\}" }
+  return str(v)
+}
+
+imut dir = args[0]
+imut threads = num(args[1])
+imut times = num(args[2])
+imut started = now()
+mut engine = Engine(open_tables(dir), threads)
+imut loaded = now() - started
+imut moment = floor(time() * 1000)
+mut out = []
+for sql in read_file(args[4]).split("\n") {
+  if sql == "" { continue }
+  mut runs = []
+  imut answer = engine.ask(sql, moment)
+  for _ in 0..times {
+    imut t = now()
+    engine.ask(sql, moment)
+    runs.push((now() - t) * 1000)
+  }
+  out.push({runs: runs, answer: answer.map(fn(row) => row.map(plain))})
+}
+for c in engine.asks { c.close() }
+write_file(args[3], to_json({load_s: loaded, questions: out}))

@@ -148,6 +148,21 @@ try { spawn(waits, silent).join() } catch e { print("deadlock" in e) }
 imut full = channel(1)
 full.send(1)
 try { full.send(2) } catch e { print(e) }
+fn leaves(c: Channel) { c.receive(); sleep(0.05) }  // ends without sending, while the main isolate waits for a channel
+imut go = channel()
+spawn(leaves, go)
+go.send(1)
+try { silent.receive() } catch e { print("left alone:", "deadlock" in e) }
+spawn(leaves, go)
+go.send(1)
+try { full.send(2) } catch e { print("left alone, full:", "deadlock" in e) }
+fn waits_for(ready: Channel, c: Channel) { ready.send(1); return c.receive() }
+imut never = channel()
+imut stuck = spawn(waits_for, go, never)
+go.receive()
+sleep(0.2)  // (it waits by now)
+try { stuck.join() } catch e { print("join:", "deadlock" in e) }
+never.send(1)
 
 // an isolate can spawn isolates; globals are made when first used
 fn fan_out(n: Number): Number => sum(parallel_map(list(0..n), square))

@@ -505,6 +505,34 @@ typedef struct { SharedBufS *s; } SharedBufObj;
 static void sb_destroy(SharedBufS *s) { free(s->data); }
 DEFINE_SHARED(sb, SharedBufS, SharedBufObj, sb_destroy)
 
+/* Copies n bytes out of, or into, a shared buffer: whole words where the shared side is aligned, each of them read or
+ * written at once (so it is no data race when another isolate changes them, and not slower than a plain copy by much). */
+#if defined(__GNUC__) || defined(__clang__)
+typedef uint64_t __attribute__((may_alias)) SharedWord;
+static void copy_out(unsigned char *to, const unsigned char *from, size_t n) {
+    size_t i = 0;
+    for (; i < n && ((uintptr_t)(from + i) & 7); i++) to[i] = __atomic_load_n(from + i, __ATOMIC_RELAXED);
+    for (; n - i >= 8; i += 8) {
+        uint64_t w = __atomic_load_n((const SharedWord *)(const void *)(from + i), __ATOMIC_RELAXED);
+        memcpy(to + i, &w, 8);
+    }
+    for (; i < n; i++) to[i] = __atomic_load_n(from + i, __ATOMIC_RELAXED);
+}
+static void copy_in(unsigned char *to, const unsigned char *from, size_t n) {
+    size_t i = 0;
+    for (; i < n && ((uintptr_t)(to + i) & 7); i++) __atomic_store_n(to + i, from[i], __ATOMIC_RELAXED);
+    for (; n - i >= 8; i += 8) {
+        uint64_t w;
+        memcpy(&w, from + i, 8);
+        __atomic_store_n((SharedWord *)(void *)(to + i), w, __ATOMIC_RELAXED);
+    }
+    for (; i < n; i++) __atomic_store_n(to + i, from[i], __ATOMIC_RELAXED);
+}
+#else
+#define copy_out memcpy
+#define copy_in memcpy
+#endif
+
 static int sb_describe(const void *d, char *b, size_t sz) {
     const SharedBufS *s = ((const SharedBufObj *)d)->s;
     return snprintf(b, sz, "SharedBuf(%zu bytes)", s ? s->len : 0);
@@ -560,7 +588,8 @@ FN(m_sb_read_bytes) {
     if (off > s->len || n > s->len - off) return lube->error(vm, "SharedBuf.read_bytes() out of bounds");
     LubeValue out = lube->new_bytes(vm, NULL, n);
     unsigned char *dst = lube->bytes_buffer(out);
-    for (size_t i = 0; i < n; i++) dst[i] = A_LOAD(&s->data[off + i]);
+    copy_out(dst, s->data + off, n);
+    A_FENCE();
     return out;
 }
 
@@ -573,7 +602,9 @@ FN(m_sb_write_bytes) {
     if (!src) src = (const unsigned char *)lube->str(argv[2], &slen);
     if (!src) return lube->error(vm, "SharedBuf.write_bytes() expects Bytes or str");
     if (off > s->len || slen > s->len - off) return lube->error(vm, "SharedBuf.write_bytes() out of bounds");
-    for (size_t i = 0; i < slen; i++) A_STORE(&s->data[off + i], src[i]);
+    A_FENCE();
+    copy_in(s->data + off, src, slen);
+    A_FENCE();
     return lube->nothing();
 }
 

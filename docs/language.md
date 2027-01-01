@@ -605,6 +605,8 @@ packet.pack("u16be", len(packet), 0)   // written at a position, over what is th
 imut x = packet.unpack("f32", 3)        // the number at byte 3
 ```
 
+For code that reads or writes much of it: `b.clear()` empties `b` and keeps its memory for what comes next, `b.number(fallback)` is `num(b.decode(), fallback)` without the str in between, `b.wyhash(seed?)` is a fast 64-bit hash (a `uint64`), and `b.crc32c()` is the checksum that many file formats and protocols use.
+
 For a game loop, `now()` is a steady clock in seconds (to the microsecond), and `sleep(seconds)` waits:
 
 ```lube

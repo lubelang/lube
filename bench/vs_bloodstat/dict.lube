@@ -1,0 +1,140 @@
+// dict.blood: the values one column has seen, each stored once. A row keeps only the number of its value.
+// A Dict is a place d in a heap (see heap.lube) with four Vecs: bytes, ends, hashes, slots. All of it is machine code.
+import "heap"
+
+imut DICT = 48                                     // its size
+fn dict_len(h: Bytes, d: Number): Number => h.unpack("u32", d + 16) >> 2
+
+// Dict.entry: where the tag and text of the value with this code begin and end in the heap.
+fn dict_from(h: Bytes, d: Number, code: Number): Number {
+  imut bytes = h.unpack("u32", d)
+  if code <= 1 { return bytes }
+  return bytes + h.unpack("u32", h.unpack("u32", d + 12) + (code - 2) * 4)
+}
+fn dict_to(h: Bytes, d: Number, code: Number): Number => h.unpack("u32", d) + h.unpack("u32", h.unpack("u32", d + 12) + (code - 1) * 4)
+
+// PartColumn.entry: the same, where the ends are a table of their own.
+fn entry_from(ends: Bytes, code: Number): Number { if code <= 1 { return 0 }; return ends.unpack("u32", (code - 2) * 4) }
+fn entry_to(ends: Bytes, code: Number): Number => ends.unpack("u32", (code - 1) * 4)
+
+fn dict_is(h: Bytes, d: Number, code: Number, tag: Number, text: Bytes): Bool {
+  imut from = dict_from(h, d, code)
+  imut to = dict_to(h, d, code)
+  return to - from == len(text) + 1 and h[from] == tag and h.slice(from + 1, to) == text
+}
+
+fn dict_hash(tag: Number, text: Bytes, seed: Bytes): Number =>
+  num(text.wyhash(wrapping_add(seed.unpack("u64", 0), tag)) >> 32)
+
+// The code of a value, which is stored first if it is new.
+fn dict_intern(&h: Bytes, d: Number, tag: Number, text: Bytes, seed: Bytes): Number => dict_add(&h, d, tag, text, dict_hash(tag, text, seed))
+fn dict_add(&h: Bytes, d: Number, tag: Number, text: Bytes, hash: Number): Number {
+  if dict_len(h, d) * 2 >= h.unpack("u32", d + 40) >> 2 { dict_grow(&h, d) }
+  imut mask = (h.unpack("u32", d + 40) >> 2) - 1
+  imut slots = h.unpack("u32", d + 36)
+  imut hashes = h.unpack("u32", d + 24)
+  mut at = hash & mask
+  mut code = h.unpack("u32", slots + at * 4)
+  while code != 0 {
+    if h.unpack("u32", hashes + (code - 1) * 4) == hash and dict_is(h, d, code, tag, text) { return code }
+    at = (at + 1) & mask
+    code = h.unpack("u32", slots + at * 4)
+  }
+  push_u8(&h, d, tag)
+  push_bytes(&h, d, text)
+  push_u32(&h, d + 12, vec_len(h, d))
+  push_u32(&h, d + 24, hash)
+  code = dict_len(h, d)
+  h.pack("u32", code, slots + at * 4)
+  return code
+}
+
+// The code of a value that is there already, or 0.
+fn dict_find(h: Bytes, d: Number, tag: Number, text: Bytes, seed: Bytes): Number => dict_find_hash(h, d, tag, text, dict_hash(tag, text, seed))
+fn dict_find_hash(h: Bytes, d: Number, tag: Number, text: Bytes, hash: Number): Number {
+  if h.unpack("u32", d + 40) == 0 { return 0 }
+  imut mask = (h.unpack("u32", d + 40) >> 2) - 1
+  imut slots = h.unpack("u32", d + 36)
+  imut hashes = h.unpack("u32", d + 24)
+  mut at = hash & mask
+  mut code = h.unpack("u32", slots + at * 4)
+  while code != 0 {
+    if h.unpack("u32", hashes + (code - 1) * 4) == hash and dict_is(h, d, code, tag, text) { return code }
+    at = (at + 1) & mask
+    code = h.unpack("u32", slots + at * 4)
+  }
+  return 0
+}
+
+// Forgets the values after the first n.
+fn dict_cut(&h: Bytes, d: Number, n: Number) {
+  if n >= dict_len(h, d) { return }
+  if n == 0 { vec_cut(&h, d, 0) } else { vec_cut(&h, d, h.unpack("u32", h.unpack("u32", d + 12) + (n - 1) * 4)) }
+  vec_cut(&h, d + 12, n * 4)
+  vec_cut(&h, d + 24, n * 4)
+  dict_index(&h, d, h.unpack("u32", d + 40) >> 2)
+}
+
+fn dict_grow(&h: Bytes, d: Number) {
+  imut n = h.unpack("u32", d + 40) >> 2
+  if n == 0 { dict_index(&h, d, 16) } else { dict_index(&h, d, n * 4) }
+}
+
+// Makes the table that finds values, with room for n numbers.
+fn dict_index(&h: Bytes, d: Number, n: Number) {
+  vec_room(&h, d + 36, n * 4)
+  h.pack("u32", n * 4, d + 40)
+  imut slots = h.unpack("u32", d + 36)
+  imut hashes = h.unpack("u32", d + 24)
+  for i in 0..n { h.pack("u32", 0, slots + i * 4) }
+  imut mask = n - 1
+  for i in 0..dict_len(h, d) {
+    mut at = h.unpack("u32", hashes + i * 4) & mask
+    while h.unpack("u32", slots + at * 4) != 0 { at = (at + 1) & mask }
+    h.pack("u32", i + 1, slots + at * 4)
+  }
+}
+
+fn hex_value(c: Number): Number {
+  if c >= 48 and c <= 57 { return c - 48 }
+  if c >= 97 and c <= 102 { return c - 87 }
+  return 255
+}
+
+// The 16 bytes of a UUID in lower case go to out[at..]. False for any other text.
+fn pack_uuid(s: Bytes, &out: Bytes, at: Number): Bool {
+  if len(s) != 36 or s[8] != 45 or s[13] != 45 or s[18] != 45 or s[23] != 45 { return false }
+  mut n = at
+  mut i = 0
+  while i < 36 {
+    if s[i] == 45 { i += 1; continue }
+    imut hi = hex_value(s[i])
+    imut lo = hex_value(s[i + 1])
+    if hi > 15 or lo > 15 { return false }
+    out.pack("u8", hi * 16 + lo, n)
+    n += 1
+    i += 2
+  }
+  return true
+}
+
+fn hex_digit(x: Number): Number { if x < 10 { return 48 + x }; return 87 + x }
+
+// Writes 16 bytes as the text of a UUID.
+fn push_uuid(&out: Bytes, b: Bytes) {
+  for i in 0..16 {
+    if i == 4 or i == 6 or i == 8 or i == 10 { out.push(45) }
+    out.push(hex_digit(b[i] >> 4))
+    out.push(hex_digit(b[i] & 15))
+  }
+}
+
+// The text of a stored value, without its tag.
+fn entry_text(e: Bytes): str {
+  if len(e) == 17 and e[0] == 117 {
+    mut out = Bytes()
+    push_uuid(&out, e.slice(1))
+    return out.decode()
+  }
+  return e.slice(1).decode()
+}

@@ -2,7 +2,7 @@
 
 # Lube
 
-**A fast, general-purpose and systems programming language written from scratch in pure C99.**
+**A general-purpose and systems programming language written from scratch that lets you code in script with hot reload you can keep coding while keeping your application state.**
 
 *No garbage collector · No borrow checker · No null · Zero external dependencies*
 

@@ -14,6 +14,7 @@
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L  /* nanosleep, clock_gettime under -std=c99 */
 #endif
+#include <ctype.h>
 #include "lube.h"
 
 #include <errno.h>
@@ -43,7 +44,7 @@ ObjBytes *new_bytes(size_t cap) {
     ObjBytes *b = (ObjBytes *)alloc_object(sizeof(ObjBytes), OBJ_BYTES);
     b->len = 0;
     b->cap = cap ? cap : 0;
-    b->data = cap ? lube_block_alloc(cap) : NULL;
+    b->data = cap ? lube_bytes_alloc(cap) : NULL;
     return b;
 }
 
@@ -52,7 +53,7 @@ void bytes_reserve(ObjBytes *b, size_t n) {
     if (n > LUBE_MAX_BYTES) lube_out_of_memory();
     size_t cap = b->cap ? b->cap * 2 : 16;
     while (cap < n) cap *= 2;
-    b->data = lube_block_realloc(b->data, b->cap, cap);
+    b->data = lube_bytes_realloc(b->data, b->cap, cap);
     b->cap = cap;
 }
 
@@ -97,9 +98,11 @@ NATIVE(n_Bytes) {
         double d = numeric_value(v);
         if (d != floor(d) || d < 0) return lube_error(I, "Bytes(n): n must be a whole Number, 0 or more");
         if (d > (double)LUBE_MAX_BYTES) lube_out_of_memory();
-        ObjBytes *b = new_bytes((size_t)d);
-        if (d > 0) memset(b->data, 0, (size_t)d);
-        b->len = (size_t)d;
+        size_t sz = (size_t)d;
+        ObjBytes *b = (ObjBytes *)alloc_object(sizeof(ObjBytes), OBJ_BYTES);
+        b->len = sz;
+        b->cap = sz;
+        b->data = sz ? (unsigned char *)lube_bytes_zalloc(sz) : NULL;
         return OBJ_VAL(b);
     }
     if (IS_LIST(v)) {
@@ -173,6 +176,21 @@ NATIVE(n_unpack) {
     return NUM_VAL(kind == 'i' ? (double)(int64_t)u : (double)u);
 }
 
+/* b.clear(): none left (what they took stays theirs, for those that come). */
+NATIVE(n_bclear) {
+    (void)argc;
+    NEED(IS_BYTES(argv[0]), 0, "Bytes");
+    if (argv[0].as.obj->rc > 1) {  /* (a copy of it keeps what it had) */
+        release(argv[0]);
+        argv[0] = OBJ_VAL(new_bytes(0));
+    } else {
+        ObjBytes *b = AS_BYTES(argv[0]);
+        lube_bytes_mark_dirty(b->data, b->cap);
+    }
+    AS_BYTES(argv[0])->len = 0;
+    return NIL_VAL;
+}
+
 /* b.pack(format, value): adds it at the end; b.pack(format, value, at): there
  * (growing b if it must). */
 NATIVE(n_pack) {
@@ -218,7 +236,7 @@ NATIVE(n_pack) {
     size_t pos = at < 0 ? b->len : (size_t)at;
     if (pos + (size_t)size > b->len) {  /* (growing: zeros up to it) */
         bytes_reserve(b, pos + (size_t)size);
-        memset(b->data + b->len, 0, pos + (size_t)size - b->len);
+        lube_bytes_zero_gap(b->data, b->cap, b->len, pos + (size_t)size);
         b->len = pos + (size_t)size;
     }
     for (int i = 0; i < size; i++) b->data[pos + (size_t)(big ? size - 1 - i : i)] = (unsigned char)(u >> (8 * i));
@@ -231,6 +249,87 @@ NATIVE(n_decode) {
     (void)argc;
     ObjBytes *b = AS_BYTES(argv[0]);
     return OBJ_VAL(new_string((const char *)b->data, b->len));
+}
+
+/* CRC-32C (Castagnoli's polynomial, reflected), 8 bytes at a time: by the CPU where it can, else with tables. */
+#if defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+uint32_t lube_crc32c(const unsigned char *p, size_t n) {
+    uint32_t c = 0xffffffffu;
+    for (; n >= 8; n -= 8, p += 8) c = __crc32cd(c, lube_word_le(p));
+    for (; n; n--) c = __crc32cb(c, *p++);
+    return ~c;
+}
+#else
+static uint32_t crc_step(uint32_t c, int bits) {
+    for (int k = 0; k < bits; k++) c = c & 1 ? (c >> 1) ^ 0x82f63b78u : c >> 1;
+    return c;
+}
+uint32_t lube_crc32c(const unsigned char *p, size_t n) {
+    static LUBE_THREAD_LOCAL uint32_t t[8][256];
+    if (!t[0][1])
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = crc_step(i, 8);
+            t[0][i] = c;
+            for (int j = 1; j < 8; j++) t[j][i] = c = crc_step(c, 8);
+        }
+    uint32_t c = 0xffffffffu;
+    for (; n >= 8; n -= 8, p += 8) {
+        uint64_t w = lube_word_le(p) ^ c;
+        c = 0;
+        for (int j = 0; j < 8; j++) c ^= t[7 - j][(w >> (8 * j)) & 255];
+    }
+    for (; n; n--) c = t[0][(c ^ *p++) & 255] ^ (c >> 8);
+    return ~c;
+}
+#endif
+
+/* b.crc32c(): its CRC-32C, as iSCSI, ext4 and many file formats have it. */
+NATIVE(n_crc32c) {
+    (void)I;
+    (void)argc;
+    return NUM_VAL((double)lube_crc32c(AS_BYTES(argv[0])->data, AS_BYTES(argv[0])->len));
+}
+
+/* b.wyhash(seed = 0): a fast 64-bit hash, a uint64. */
+NATIVE(n_wyhash) {
+    uint64_t seed = 0;
+    if (argc > 1) {
+        Value v = argv[1];
+        if (IS_NUM(v) && v.as.number >= 0 && v.as.number <= 9007199254740992.0 && v.as.number == floor(v.as.number))
+            seed = (uint64_t)v.as.number;
+        else if (IS_INT(v) && v.ikind == IK_U64) seed = v.as.u;
+        else return lube_error(I, "wyhash(): the seed must be a uint64 or a whole Number, 0 or more");
+    }
+    return UINT_VAL(IK_U64, lube_wyhash(AS_BYTES(argv[0])->data, AS_BYTES(argv[0])->len, seed));
+}
+
+/* The number that some bytes are the text of, as num(text, fallback) reads it. */
+double lube_bytes_number(const unsigned char *p, size_t n, double fallback) {
+    double x;
+    char small[64], *text = small, *end;
+    if (!n) return fallback;  /* (p may be NULL) */
+    if (str_to_double((const char *)p, n, &x)) return x;
+    if (n >= sizeof small) text = xmalloc(n + 1);
+    memcpy(text, p, n);
+    text[n] = '\0';
+    const char *s = text;
+    while (isspace((unsigned char)*s)) s++;
+    x = *s ? strtod(s, &end) : fallback;
+    if (*s) {
+        int ok = end != s;
+        while (ok && isspace((unsigned char)*end)) end++;
+        if (!ok || *end) x = fallback;
+    }
+    if (text != small) free(text);
+    return x;
+}
+
+/* b.number(fallback): num(b.decode(), fallback), without the str. */
+NATIVE(n_bnumber) {
+    (void)argc;
+    if (!IS_NUM(argv[1])) return lube_error(I, "number(): the fallback must be a Number, got %s", type_name(argv[1]));
+    return NUM_VAL(lube_bytes_number(AS_BYTES(argv[0])->data, AS_BYTES(argv[0])->len, argv[1].as.number));
 }
 
 /* b.hex(): "68656c6c6f". */
@@ -260,7 +359,7 @@ NATIVE(n_bslice) {
     from = from < 0 ? 0 : from > len ? len : from;
     to = to < from ? from : to > len ? len : to;
     ObjBytes *out = new_bytes((size_t)(to - from));
-    bytes_add(out, b->data + (size_t)from, (size_t)(to - from));
+    if (to > from) bytes_add(out, b->data + (size_t)from, (size_t)(to - from));
     return OBJ_VAL(out);
 }
 
@@ -373,10 +472,14 @@ static const LubeNativeDef IO[] = {
 
 static const LubeNativeDef BYTES_METHODS[] = {  /* (the receiver is argument 0) */
     LUBE_METHOD(pack, n_pack, 3, 4, 1)
+    LUBE_METHOD(clear, n_bclear, 1, 1, 1)
     LUBE_METHOD(unpack, n_unpack, 2, 3, 0)
     LUBE_METHOD(decode, n_decode, 1, 1, 0)
     LUBE_METHOD(hex, n_hex, 1, 1, 0)
     LUBE_METHOD(slice, n_bslice, 1, 3, 0)
+    LUBE_METHOD(wyhash, n_wyhash, 1, 2, 0)
+    LUBE_METHOD(crc32c, n_crc32c, 1, 1, 0)
+    LUBE_METHOD(number, n_bnumber, 2, 2, 0)
     {NULL, NULL, 0, 0, 0}
 };
 

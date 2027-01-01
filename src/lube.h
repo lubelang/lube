@@ -599,6 +599,43 @@ ObjMap *lube_alloc_instance(void *mp, size_t entry_cap);
 void *lube_block_alloc(size_t size);
 void lube_block_free(void *p, size_t size);
 void *lube_block_realloc(void *p, size_t old, size_t size);
+void *lube_bytes_alloc(size_t size);  /* (the same, for what Bytes hold) */
+void *lube_bytes_zalloc(size_t size);
+void lube_bytes_zero_gap(void *p, size_t cap, size_t from, size_t to);
+void lube_bytes_mark_dirty(void *p, size_t cap);
+void lube_bytes_free(void *p, size_t size);
+uint32_t lube_crc32c(const unsigned char *p, size_t n);  /* (b.crc32c(); a program's machine code calls it too) */
+double lube_bytes_number(const unsigned char *p, size_t n, double fallback);  /* (b.number(fallback): the same) */
+
+/* b.wyhash(seed): a fast 64-bit hash, one multiplication for each 8 bytes (wyhash's mixing step
+ * and constants on little-endian words, with its own ending: not the published wyhash's numbers). */
+static inline uint64_t lube_wymix(uint64_t a, uint64_t b) {
+#ifdef __SIZEOF_INT128__
+    unsigned __int128 w = (unsigned __int128)a * b;
+    return (uint64_t)w ^ (uint64_t)(w >> 64);
+#else
+    uint64_t al = a & 0xffffffffu, ah = a >> 32, bl = b & 0xffffffffu, bh = b >> 32;
+    uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, mid = (ll >> 32) + (lh & 0xffffffffu) + (hl & 0xffffffffu);
+    return ((mid << 32) | (ll & 0xffffffffu)) ^ (ah * bh + (lh >> 32) + (hl >> 32) + (mid >> 32));
+#endif
+}
+static inline uint64_t lube_word_le(const unsigned char *p) {
+    return (uint64_t)p[0] | (uint64_t)p[1] << 8 | (uint64_t)p[2] << 16 | (uint64_t)p[3] << 24 |
+           (uint64_t)p[4] << 32 | (uint64_t)p[5] << 40 | (uint64_t)p[6] << 48 | (uint64_t)p[7] << 56;
+}
+static inline uint64_t lube_wyhash(const unsigned char *p, size_t n, uint64_t seed) {
+    uint64_t h = seed ^ lube_wymix(seed ^ 0xa0761d6478bd642full, 0xe7037ed1a0b428dbull);
+    size_t i = 0;
+    for (; n - i >= 8; i += 8) h = lube_wymix(lube_word_le(p + i) ^ h, 0xe7037ed1a0b428dbull);
+    h ^= (uint64_t)n * 0x589965cc75374cc3ull;
+    if (i < n) {
+        uint64_t w = 0;
+        for (unsigned s = 0; i < n; i++, s += 8) w |= (uint64_t)p[i] << s;
+        h = lube_wymix(w ^ h, 0x8ebc6af09c88c6e3ull);
+    }
+    return lube_wymix(h ^ 0xa0761d6478bd642full, 0xe7037ed1a0b428dbull);
+}
+void *lube_bytes_realloc(void *p, size_t old, size_t size);
 
 /* (The checking build stops at once if a StrTemp's ObjString, memory of some function's, is given an owner or
  * put in a list or a map: text_in()'s are for reading only.) */
@@ -682,9 +719,17 @@ struct Source {
     char *text;
     size_t length;
     int strict;             /* the file starts with #strict: every fn declares its types */
+    unsigned char borrowed; /* 1: text is owned by immutable bundle/Program; do not free */
     ObjString *package;     /* `package a.b`: the file's package (NULL: the main namespace) */
     ObjMap *aliases;        /* the names it imported (for the debugger's expressions) */
     Source *next;
+};
+
+struct ProgFile {           /* a source the program ran, kept for new isolates */
+    char *path;
+    char *text;
+    size_t len;
+    unsigned char borrowed;
 };
 
 typedef enum {
@@ -1137,7 +1182,8 @@ typedef struct {            /* try { body } catch e { ... } */
 
 typedef struct {
     Instr *code;
-    int *lines;             /* the source line of each code word */
+    int *lines;             /* the source line of each code word (NULL when lines_rle is kept) */
+    const unsigned char *lines_rle; /* RLE stream in immutable image_data, decoded lazily on error */
     int ncode;
     Value *consts;          /* numbers, bools and interned strings */
     int nconsts;
@@ -1394,6 +1440,8 @@ struct Interp {
     int nglobal_types, cap_global_types;
     ObjList *classes;               /* every class made: they live until shutdown */
     ObjMap *bundle;                 /* a built program's files (path -> text), or NULL */
+    struct ProgFile *ro_bundle;     /* read-only bundle entries backing workers (Program.bundle) */
+    int nro_bundle;
     ObjMap *watch;                  /* files the program was loaded from (path -> text), for hot reload */
     ObjList *hot_old;               /* functions and classes replaced by hot reload: kept until shutdown */
     struct Debugger *dbg;           /* while debugging (NULL otherwise) */
@@ -1455,6 +1503,7 @@ struct Interp {
     ObjComponent *components;       /* live components in this interpreter (to break cycles at shutdown) */
     Source *sources;
     struct Arena **arenas;          /* syntax trees of every program run */
+    struct Arena *img_arena;        /* shared arena for read_entry() loads in this isolate */
     int narenas, cap_arenas;
     Value stack[LUBE_STACK_MAX];    /* frames: parameters and locals (last: the fields above stay
                                        close to the struct's start, cheap to reach) */
@@ -1804,6 +1853,12 @@ void lock_acquire(LubeLock *l);
 void lock_release(LubeLock *l);
 void lock_wait(LubeLock *l);        /* releases the lock while waiting for lock_notify */
 void lock_notify(LubeLock *l);      /* wakes every waiter */
+typedef struct LubeCond LubeCond;
+LubeCond *cond_new(void);
+void cond_free(LubeCond *c);
+void cond_wait(LubeCond *c, LubeLock *l);
+void cond_signal(LubeCond *c);
+void cond_broadcast(LubeCond *c);
 int thread_start(void (*fn)(void *), void *arg, size_t stack_size);
 int lube_cores(void);
 /* Zeroed memory straight from the system, for an interpreter's big arrays: its pages become memory only once
@@ -1840,10 +1895,11 @@ void channel_release(struct Channel *ch);
 void isolate_release(struct Isolate *iso);
 int channel_next(Interp *I, Value ch, Value *out);  /* for x in ch: 1 = a value, 0 = closed, -1 = error */
 void lube_note_program(Interp *I, const char *path, const char *text, size_t len);
+void lube_note_program_ro(Interp *I, const char *path, const char *text, size_t len, int borrowed);
 int lube_isolates_leaked(void);
 void lube_wait_isolates(void);
 Value lube_join_isolate(Interp *I, Value iso);
-int lube_run_declarations(Interp *I, const char *path, const char *text, size_t len);
+int lube_run_declarations_ro(Interp *I, const char *path, const char *text, size_t len);
 int lube_find_package(Interp *I, ObjString *pkg, StrBuf *folder);
 char **lube_package_files(Interp *I, const char *folder, int *n);
 ObjMap *lube_package_names(Interp *I, ObjString *pkg, int *bad);

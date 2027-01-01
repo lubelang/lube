@@ -1,0 +1,219 @@
+// part.blood: part files. One holds about 60,000 events, sorted by time, every property in a column of its own.
+import "dict"
+import fs
+
+imut MAGIC = "BLDSTAT1"
+// The directories of all parts are kept in one Bytes, the catalog, so that machine code can look for columns:
+//   u32 parts, u32 where each is; a PartInfo: u32 rows, ts_width, f64 min_ts, max_ts, u32 ts_at, uuids_at, shard, gen, columns;
+//   a ColumnInfo: u32 key's place and length, width, values, filled, codes_at, ends_at, bytes_len, numbers_at
+imut PART_INFO = 44
+imut COLUMN_INFO = 36
+
+// ---------- reading ----------
+fn packed_len(rows: Number, width: Number): Number => floor((rows * width + 7) / 8)
+
+// Reads packed codes back.
+fn unpack_codes(from: Bytes, width: Number, &h: Bytes, to: Number, n: Number) {
+  if width == 0 { for i in 0..n { h.pack("u16", 1, to + i * 2) } }
+  else if width == 16 { for i in 0..n { h.pack("u16", from.unpack("u16", i * 2), to + i * 2) } }
+  else if width == 8 { for i in 0..n { h.pack("u16", from[i], to + i * 2) } }
+  else if width == 4 { for i in 0..n { h.pack("u16", (from[i >> 1] >> ((i & 1) * 4)) & 15, to + i * 2) } }
+  else if width == 2 { for i in 0..n { h.pack("u16", (from[i >> 2] >> ((i & 3) * 2)) & 3, to + i * 2) } }
+  else { for i in 0..n { h.pack("u16", (from[i >> 3] >> (i & 7)) & 1, to + i * 2) } }
+}
+
+// Reads the directory of a part file into the catalog.
+fn open_part(path: str, &catalog: Bytes, shard: Number, gen: Number) {
+  imut f = fs.open(path)
+  imut size = f.size()
+  if size < 28 { error("a damaged part file: {path}") }
+  f.seek(size - 20)
+  imut tail = f.read(20)
+  imut at = num(tail.unpack("u64", 0))
+  if tail.slice(12).decode() != MAGIC or at >= size - 20 { error("a damaged part file: {path}") }
+  f.seek(at)
+  imut dir = f.read(size - 20 - at)
+  if dir.crc32c() != tail.unpack("u32", 8) { error("a damaged part file: {path}") }
+  parse_directory(dir, &catalog, shard, gen)
+}
+fn parse_directory(dir: Bytes, &catalog: Bytes, shard: Number, gen: Number) {
+  imut i = catalog.unpack("u32", 0)
+  imut at = len(catalog)
+  imut n = dir.unpack("u32", 37)
+  catalog.pack("u32", i + 1, 0)
+  catalog.pack("u32", at, 4 + i * 4)
+  catalog.pack("u32", dir.unpack("u32", 0), at)
+  catalog.pack("u32", dir[20], at + 4)
+  catalog.pack("f64", i64_at(dir, 4), at + 8)
+  catalog.pack("f64", i64_at(dir, 12), at + 16)
+  catalog.pack("u32", dir.unpack("u32", 21), at + 24)
+  catalog.pack("u32", dir.unpack("u32", 29), at + 28)
+  catalog.pack("u32", shard, at + 32)
+  catalog.pack("u32", gen, at + 36)
+  catalog.pack("u32", n, at + 40)
+  imut cols = at + PART_INFO
+  mut names = cols + n * COLUMN_INFO
+  mut p = 41
+  for c in 0..n {
+    imut size = dir.unpack("u32", p)
+    imut q = p + 4 + size
+    imut to = cols + c * COLUMN_INFO
+    catalog.pack("u32", names, to)
+    catalog.pack("u32", size, to + 4)
+    catalog.pack("u32", dir[q], to + 8)
+    catalog.pack("u32", dir.unpack("u32", q + 1), to + 12)
+    catalog.pack("u32", dir.unpack("u32", q + 5), to + 16)
+    catalog.pack("u32", dir.unpack("u32", q + 9), to + 20)
+    catalog.pack("u32", dir.unpack("u32", q + 17), to + 24)
+    catalog.pack("u32", dir.unpack("u32", q + 33), to + 28)
+    catalog.pack("u32", dir.unpack("u32", q + 41), to + 32)
+    for k in 0..size { catalog.pack("u8", dir[p + 4 + k], names + k) }
+    names += size
+    p = q + 49
+  }
+}
+fn i64_at(b: Bytes, at: Number): Number => b.unpack("i32", at + 4) * 4294967296 + b.unpack("u32", at)
+
+// PartInfo.find: the number of a column + 1, or 0.
+fn part_find(catalog: Bytes, part: Number, key: Bytes): Number {
+  for c in 0..catalog.unpack("u32", part + 40) { if column_is(catalog, part, c, key) { return c + 1 } }
+  return 0
+}
+fn column_is(catalog: Bytes, part: Number, c: Number, key: Bytes): Bool {
+  imut info = part + PART_INFO + c * COLUMN_INFO
+  imut at = catalog.unpack("u32", info)
+  return catalog.slice(at, at + catalog.unpack("u32", info + 4)) == key
+}
+
+// PartInfo.plan: u32 where the part is in the catalog, and its columns (0: the part has none) for keys (u32 length, text).
+// `hints` has the place of each column in the part before.
+fn part_plan(catalog: Bytes, part: Number, keys: Bytes, &hints: Bytes, &plans: Bytes) {
+  plans.pack("u32", part)
+  mut p = 0
+  mut i = 0
+  while p < len(keys) {
+    imut end = p + 4 + keys.unpack("u32", p)
+    imut hint = hints.unpack("u32", i * 4)
+    mut at = 0
+    if hint < catalog.unpack("u32", part + 40) and column_is(catalog, part, hint, keys.slice(p + 4, end)) { at = hint + 1 }
+    else {
+      at = part_find(catalog, part, keys.slice(p + 4, end))
+      if at > 0 { hints.pack("u32", at - 1, i * 4) }
+    }
+    if at > 0 { plans.pack("u32", part + PART_INFO + (at - 1) * COLUMN_INFO) } else { plans.pack("u32", 0) }
+    p = end
+    i += 1
+  }
+}
+
+// ---------- a part ----------
+// A Part is the struct at ROOT of a heap: u32 rows, ts_width, f64 min_ts, max_ts, and the Vecs ts, uuids, cols.
+// A PartColumn has four Vecs: codes (u16), ends (u32), bytes, numbers (u32).
+imut PART = 256
+imut PART_TS = 280
+imut PART_UUIDS = 292
+imut PART_COLS = 304
+imut PART_SIZE = 64
+imut PART_COLUMN = 48
+
+fn part_new(&h: Bytes, rows: Number, min_ts: Number, max_ts: Number, ts_width: Number, cols: Number) {
+  heap_new(&h, PART_SIZE)
+  h.pack("u32", rows, PART)
+  h.pack("u32", ts_width, PART + 4)
+  h.pack("f64", min_ts, PART + 8)
+  h.pack("f64", max_ts, PART + 16)
+  vec_filled(&h, PART_COLS, cols * PART_COLUMN, 0)
+}
+fn part_rows(h: Bytes): Number => h.unpack("u32", PART)
+fn part_col(h: Bytes, c: Number): Number => h.unpack("u32", PART_COLS) + c * PART_COLUMN
+fn part_values(h: Bytes, c: Number): Number => vec_len(h, part_col(h, c) + 12) >> 2
+fn has_codes(h: Bytes, c: Number): Bool => vec_len(h, part_col(h, c)) > 0
+// PartColumn.entry: where the tag and text of the value with this code begin and end.
+fn col_from(h: Bytes, c: Number, code: Number): Number {
+  imut col = part_col(h, c)
+  if code <= 1 { return h.unpack("u32", col + 24) }
+  return h.unpack("u32", col + 24) + h.unpack("u32", h.unpack("u32", col + 12) + (code - 2) * 4)
+}
+fn col_to(h: Bytes, c: Number, code: Number): Number {
+  imut col = part_col(h, c)
+  return h.unpack("u32", col + 24) + h.unpack("u32", h.unpack("u32", col + 12) + (code - 1) * 4)
+}
+fn col_number(h: Bytes, c: Number, code: Number): Number => h.unpack("u32", h.unpack("u32", part_col(h, c) + 36) + (code - 1) * 4)
+
+// Part.time: when the event of a row happened.
+fn part_time(h: Bytes, row: Number): Number {
+  if h.unpack("u32", PART + 4) == 4 { return h.unpack("f64", PART + 8) + h.unpack("u32", h.unpack("u32", PART_TS) + row * 4) }
+  return i64_at(h, h.unpack("u32", PART_TS) + row * 8)
+}
+// Part.row_at: the first row at or after a time.
+fn row_at(h: Bytes, time: Number): Number {
+  imut rows = part_rows(h)
+  if rows == 0 or time <= h.unpack("f64", PART + 8) { return 0 }
+  if time > h.unpack("f64", PART + 16) { return rows }
+  mut lo = 0
+  mut hi = rows
+  while lo < hi {
+    imut mid = (lo + hi) >> 1
+    if part_time(h, mid) < time { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+// PartPlan.load: reads what the plan names, and nothing else. `plan`: where it is in `plans`.
+// What part_load needs of the file, one range after the other. (Lube's machine code can't read files: this is the
+// part of Part.load and Column.load that does.)
+fn read_part(path: str, catalog: Bytes, plans: Bytes, plan: Number, n: Number, times: Bool, uuids: Bool, &raw: Bytes) {
+  imut f = fs.open(path)
+  imut info = plans.unpack("u32", plan)
+  imut rows = catalog.unpack("u32", info)
+  raw.clear()
+  if times { read_range(f, catalog.unpack("u32", info + 24), rows * catalog.unpack("u32", info + 4), &raw) }
+  if uuids { read_range(f, catalog.unpack("u32", info + 28), rows * 16, &raw) }
+  for c in 0..n {
+    imut at = plans.unpack("u32", plan + 4 + c * 4)
+    if at == 0 or catalog.unpack("u32", at + 12) == 0 { continue }
+    read_range(f, catalog.unpack("u32", at + 20), packed_len(rows, catalog.unpack("u32", at + 8)), &raw)
+    // The value table is one stretch of the file: ends, numbers, text.
+    read_range(f, catalog.unpack("u32", at + 24), table_len(catalog, at), &raw)
+  }
+  f.close()
+}
+fn read_range(f, at: Number, size: Number, &raw: Bytes) {
+  if fs.read_into(&raw, f, size, at) < size { error("a part file that ends too soon") }
+}
+fn numbers_len(catalog: Bytes, info: Number): Number {
+  if catalog.unpack("u32", info + 32) > 0 { return catalog.unpack("u32", info + 12) * 4 }
+  return 0
+}
+fn table_len(catalog: Bytes, info: Number): Number => catalog.unpack("u32", info + 12) * 4 + numbers_len(catalog, info) + catalog.unpack("u32", info + 28)
+
+// Part.load
+fn part_load(&h: Bytes, raw: Bytes, catalog: Bytes, plans: Bytes, plan: Number, n: Number, times: Bool, uuids: Bool) {
+  imut info = plans.unpack("u32", plan)
+  imut rows = catalog.unpack("u32", info)
+  imut width = catalog.unpack("u32", info + 4)
+  mut from = 0
+  part_new(&h, rows, catalog.unpack("f64", info + 8), catalog.unpack("f64", info + 16), width, n)
+  if times { push_bytes(&h, PART_TS, raw.slice(from, from + rows * width)); from += rows * width }
+  if uuids { push_bytes(&h, PART_UUIDS, raw.slice(from, from + rows * 16)); from += rows * 16 }
+  for c in 0..n {
+    imut at = plans.unpack("u32", plan + 4 + c * 4)
+    if at == 0 or catalog.unpack("u32", at + 12) == 0 { continue }
+    imut packed = packed_len(rows, catalog.unpack("u32", at + 8))
+    imut size = packed + table_len(catalog, at)
+    set_column(&h, c, raw.slice(from, from + size), catalog, at, rows, packed)
+    from += size
+  }
+}
+// Column.load
+fn set_column(&h: Bytes, c: Number, raw: Bytes, catalog: Bytes, info: Number, rows: Number, packed: Number) {
+  imut col = part_col(h, c)
+  imut ends = packed + catalog.unpack("u32", info + 12) * 4
+  imut text = ends + numbers_len(catalog, info)
+  vec_room(&h, col, rows * 2)
+  h.pack("u32", rows * 2, col + 4)
+  unpack_codes(raw, catalog.unpack("u32", info + 8), &h, h.unpack("u32", col), rows)
+  push_bytes(&h, col + 12, raw.slice(packed, ends))
+  push_bytes(&h, col + 36, raw.slice(ends, text))
+  push_bytes(&h, col + 24, raw.slice(text))
+}

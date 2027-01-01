@@ -1,0 +1,167 @@
+// trouble.blood: errors that people ran into. Those with the same cause get the same number, so they show up as one.
+// Its strings are Vecs in the heap of the table:
+import "hot"
+
+imut KIND = 528
+imut MESSAGE = 540
+imut SUM = 552                         // what goes into the hash
+imut WRITTEN = 564
+imut FUNC = 576
+imut FILE = 588
+imut LAST = 600                        // Blame: the Vecs text and at
+imut OWN = 624
+imut REAL = 648
+
+// Adds what the first exception of an event says: its type, its message, where it happened, and the number of the issue
+// it belongs to.
+fn put_trouble(&h: Bytes, &x: Bytes, j: Bytes, list: Number) {
+  for v in 0..12 { vec_cut(&h, TEXTS + v * 12, 0) }
+  imut first = first_elem(j, list)
+  mut place = LAST
+  if first > 0 {
+    str_to(&h, &x, j, field(h, j, first, 50), KIND)
+    str_to(&h, &x, j, field(h, j, first, 51), MESSAGE)
+    imut stack = field(h, j, first, 52)
+    if stack > 0 { imut frames = field(h, j, stack, 53); if frames > 0 { place = place_of(&h, &x, j, frames) } }
+  }
+  if vec_len(h, KIND) == 0 and vec_len(h, MESSAGE) == 0 { push_error(&h) }
+  put_issue(&h, &x, place)
+  if vec_len(h, place + 12) > 0 { put_vec(&h, &x, 39, place + 12) }
+}
+fn push_error(&h: Bytes) { push_u8(&h, KIND, 69); push_u8(&h, KIND, 114); push_u8(&h, KIND, 114); push_u8(&h, KIND, 111); push_u8(&h, KIND, 114) }
+// The same for an event of an older SDK.
+fn old_trouble(&h: Bytes, &x: Bytes) {
+  for v in 0..12 { vec_cut(&h, TEXTS + v * 12, 0) }
+  text_at(h, 40, &x)
+  push_bytes(&h, KIND, x.slice(0))
+  if vec_len(h, KIND) == 0 { push_error(&h) }
+  text_at(h, 41, &x)
+  push_bytes(&h, MESSAGE, x.slice(0))
+  put_issue(&h, &x, LAST)
+}
+fn field(h: Bytes, j: Bytes, at: Number, name: Number): Number { imut w = word_at(h, name); return opt_field(j, at, h.slice(w + 1, w + 1 + h[w])) }
+// Cursor.opt_str: the string at `at`, if there is one, becomes what is in Vec v.
+fn str_to(&h: Bytes, &x: Bytes, j: Bytes, at: Number, v: Number) {
+  vec_cut(&h, v, 0)
+  if at <= 0 or j[at] != 34 { return }
+  imut end = read_str(j, at, &x)
+  if end < 0 { push_bytes(&h, v, x.slice(0)) } else { push_bytes(&h, v, j.slice(at + 1, end - 1)) }
+}
+fn push_vec(&h: Bytes, &x: Bytes, to: Number, from: Number) {
+  x.clear()
+  x.push(h.slice(vec_at(h, from), vec_at(h, from) + vec_len(h, from)))
+  push_bytes(&h, to, x.slice(0))
+}
+fn put_vec(&h: Bytes, &x: Bytes, name: Number, v: Number) {
+  imut w = word_at(h, name)
+  x.clear()
+  x.push(h.slice(w + 1, w + 1 + h[w]))
+  imut c = hot_column(&h, COL_EVENT, x.slice(0))
+  x.clear()
+  x.push(h.slice(vec_at(h, v), vec_at(h, v) + vec_len(h, v)))
+  hot_put(&h, c, 115, x.slice(0))
+}
+// Gives the newest event the number of its issue, and what that issue is about.
+fn put_issue(&h: Bytes, &x: Bytes, place: Number) {
+  push_vec(&h, &x, SUM, KIND)
+  if vec_len(h, place) == 0 { push_steady(&h, SUM, MESSAGE) }
+  put_sum(&h, &x, 9)
+  if vec_len(h, KIND) > 0 { put_vec(&h, &x, 36, KIND) }
+  if vec_len(h, MESSAGE) > 0 { put_vec(&h, &x, 37, MESSAGE) }
+  if vec_len(h, place) > 0 { put_vec(&h, &x, 38, place) }
+}
+fn put_sum(&h: Bytes, &x: Bytes, seed: Number) {
+  imut sum = h.slice(vec_at(h, SUM), vec_at(h, SUM) + vec_len(h, SUM)).wyhash(seed)
+  vec_cut(&h, SUM, 0)
+  for i in 0..16 { push_u8(&h, SUM, hex_digit(num((sum >> (60 - i * 4)) & 15))) }
+  put_vec(&h, &x, 35, SUM)
+}
+// An app can say itself which errors belong together, and PostHog's exports have that in them.
+fn name_issue(&h: Bytes, &x: Bytes) {
+  if len(x) == 0 { return }
+  vec_cut(&h, SUM, 0)
+  push_bytes(&h, SUM, x.slice(0))
+  put_sum(&h, &x, 10)
+}
+fn push_number(&h: Bytes, v: Number, n: Number) { if n >= 10 { push_number(&h, v, floor(n / 10)) }; push_u8(&h, v, 48 + n % 10) }
+// place_text, for the function in FUNC and the file in FILE.
+fn place_text(&h: Bytes, &x: Bytes, to: Number, line: Number) {
+  imut n = vec_len(h, FUNC)
+  imut f = vec_at(h, FUNC)
+  // "?" or "<anonymous>"
+  imut nameless = n == 0 or (n == 1 and h[f] == 63) or (n == 11 and h[f] == 60 and h[f + 1] == 97 and h[f + 2] == 110 and h[f + 9] == 115 and h[f + 10] == 62)
+  vec_cut(&h, to, 0)
+  if vec_len(h, FILE) == 0 { push_vec(&h, &x, to, FUNC); return }
+  if not nameless { push_vec(&h, &x, to, FUNC); push_u8(&h, to, 32); push_u8(&h, to, 40) }
+  push_vec(&h, &x, to, FILE)
+  push_u8(&h, to, 58)
+  push_number(&h, to, line)
+  if not nameless { push_u8(&h, to, 41) }
+}
+fn whole_at(j: Bytes, at: Number): Number { if at <= 0 or not is_digit(j[at]) { return 0 }; return j.slice(at, number_end(j, at)).number(0) }
+// Where it happened: the innermost frame of the app's own code, or of any code. Every frame of the app counts for the
+// issue, but not its line, because lines move with every release. If source maps gave the developer's own names, only
+// those count. (step_from is the first half of the loop.)
+fn place_of(&h: Bytes, &x: Bytes, j: Bytes, frames: Number): Number {
+  mut f = first_elem(j, frames)
+  push_vec(&h, &x, WRITTEN, SUM)
+  while f > 0 {
+    imut resolved = field(h, j, f, 54)
+    vec_cut(&h, FILE, 0)
+    if resolved > 0 and j[resolved] == 116 { str_to(&h, &x, j, field(h, j, f, 55), FILE) }
+    imut real = vec_len(h, FILE) > 0
+    mut line = 0
+    mut name = 0
+    if real {
+      name = field(h, j, f, 56)
+      line = whole_at(j, field(h, j, f, 59))
+      // What comes after a question mark in the name of a source is made up by the build tool.
+      for i in 0..vec_len(h, FILE) { if h[vec_at(h, FILE) + i] == 63 { vec_cut(&h, FILE, i); break } }
+    } else {
+      name = field(h, j, f, 57)
+      str_to(&h, &x, j, field(h, j, f, 58), FILE)
+      line = whole_at(j, field(h, j, f, 60))
+    }
+    str_to(&h, &x, j, name, FUNC)
+    if name <= 0 { push_u8(&h, FUNC, 63) }
+    imut in_app = field(h, j, f, 61)
+    place_text(&h, &x, LAST, line)
+    vec_cut(&h, LAST + 12, 0)
+    imut chunk = field(h, j, f, 62)
+    if not real and chunk > 0 {
+      str_to(&h, &x, j, chunk, LAST + 12)
+      if vec_len(h, LAST + 12) <= 200 {
+        push_u8(&h, LAST + 12, 58)
+        push_number(&h, LAST + 12, line)
+        push_u8(&h, LAST + 12, 58)
+        push_number(&h, LAST + 12, whole_at(j, field(h, j, f, 63)))
+      } else { vec_cut(&h, LAST + 12, 0) }
+    }
+    if in_app > 0 and j[in_app] == 116 {
+      if real {
+        push_vec(&h, &x, WRITTEN, FUNC)
+        push_steady(&h, WRITTEN, FILE)
+        blame(&h, &x, REAL)
+      }
+      push_vec(&h, &x, SUM, FUNC)
+      push_steady(&h, SUM, FILE)
+      blame(&h, &x, OWN)
+    }
+    f = next_elem(j, f)
+  }
+  if vec_len(h, REAL) > 0 { vec_cut(&h, SUM, 0); push_vec(&h, &x, SUM, WRITTEN); return REAL }
+  if vec_len(h, OWN) > 0 { return OWN }
+  push_vec(&h, &x, SUM, LAST)
+  return LAST
+}
+fn blame(&h: Bytes, &x: Bytes, to: Number) { for k in 0..2 { vec_cut(&h, to + k * 12, 0); push_vec(&h, &x, to + k * 12, LAST + k * 12) } }
+// Adds text without its numbers, so that "Order 41 not found" and "Order 42 not found" are the same.
+fn push_steady(&h: Bytes, to: Number, from: Number) {
+  mut was = false
+  for i in 0..vec_len(h, from) {
+    imut b = h[vec_at(h, from) + i]
+    imut digit = is_digit(b)
+    if not digit { push_u8(&h, to, b) } else if not was { push_u8(&h, to, 35) }
+    was = digit
+  }
+}

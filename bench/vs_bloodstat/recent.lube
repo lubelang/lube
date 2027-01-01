@@ -1,0 +1,140 @@
+// store.blood: Recent, the newest events, by a number for each. An app that got no answer sends its events again, with
+// the same ids, and then they shouldn't count twice. It is a struct behind the Book of
+// people.lube in the same heap, all of it machine code.
+import "people"
+
+// Set<u64>: a Vec of places (0: free) and how many it has.
+imut NEW = 384
+imut NEW_COUNT = 396
+imut OLD = 400
+imut ALL = 412                         // An import has to know every event, and not only the newest: these are the others, in order.
+imut WHOLE = 424
+imut RECENT = 200000
+
+fn set_has(r: Bytes, v: Number, b: Bytes, i: Number): Bool {          // (the number at i in b)
+  if r.unpack("u32", v + 4) == 0 { return false }
+  imut x = b.unpack("u64", i)
+  imut mask = (r.unpack("u32", v + 4) >> 3) - 1
+  imut slots = r.unpack("u32", v)
+  mut at = num(x & mask)
+  while r.unpack("u64", slots + at * 8) != 0 {
+    if r.unpack("u64", slots + at * 8) == x { return true }
+    at = (at + 1) & mask
+  }
+  return false
+}
+fn set_put(&r: Bytes, v: Number, b: Bytes, i: Number) {
+  imut x = b.unpack("u64", i)
+  imut mask = (r.unpack("u32", v + 4) >> 3) - 1
+  imut slots = r.unpack("u32", v)
+  mut at = num(x & mask)
+  while r.unpack("u64", slots + at * 8) != 0 { at = (at + 1) & mask }
+  r.pack("u64", x, slots + at * 8)
+}
+fn set_insert(&r: Bytes, v: Number, b: Bytes, i: Number) {
+  imut count = r.unpack("u32", v + 12)
+  imut size = r.unpack("u32", v + 4)
+  if count * 16 >= size {
+    mut old = Bytes()
+    if size > 0 { old.push(r.slice(r.unpack("u32", v), r.unpack("u32", v) + size)) }
+    vec_drop(&r, v)
+    vec_filled(&r, v, max(size * 2, 1024), 0)
+    for k in 0..size >> 3 { if old.unpack("u64", k * 8) != 0 { set_put(&r, v, old, k * 8) } }
+  }
+  set_put(&r, v, b, i)
+  r.pack("u32", count + 1, v + 12)
+}
+// binary_search in `all`. (It halves what is left whatever it finds, so there is nothing for the CPU to guess.)
+fn all_has(r: Bytes, b: Bytes, i: Number): Bool {
+  imut x = b.unpack("u64", i)
+  imut at = r.unpack("u32", ALL)
+  mut n = r.unpack("u32", ALL + 4) >> 3
+  if n == 0 { return false }
+  mut lo = 0
+  while n > 1 {
+    imut half = n >> 1
+    if r.unpack("u64", at + (lo + half) * 8) <= x { lo += half }
+    n -= half
+  }
+  return r.unpack("u64", at + lo * 8) == x
+}
+// Recent.again: whether this event (the number at `at` in b) came by before. It is remembered from now on.
+fn again(&r: Bytes, b: Bytes, at: Number): Bool {
+  if set_has(r, NEW, b, at) or set_has(r, OLD, b, at) or all_has(r, b, at) { return true }
+  imut count = r.unpack("u32", NEW_COUNT)
+  if r.unpack("u32", WHOLE) > 0 {
+    // The longer the list, the less often it is made again.
+    if count >= max(RECENT, r.unpack("u32", ALL + 4) >> 5) {
+      mut more = Bytes(count * 8)
+      mut n = 0
+      for i in 0..r.unpack("u32", NEW + 4) >> 3 {
+        imut y = r.unpack("u64", r.unpack("u32", NEW) + i * 8)
+        if y != 0 { more.pack("u64", y, n * 8); n += 1 }
+      }
+      vec_drop(&r, NEW)
+      r.pack("u32", 0, NEW_COUNT)
+      learn(&r, &more)
+    }
+  } else if count >= RECENT {
+    vec_drop(&r, OLD)
+    for i in 0..3 { r.pack("u32", r.unpack("u32", NEW + i * 4), OLD + i * 4) }
+    vec_clear(&r, NEW)
+    r.pack("u32", 0, NEW_COUNT)
+  }
+  set_insert(&r, NEW, b, at)
+  return false
+}
+// Recent.learn: puts more events in the list, which stays in order.
+fn learn(&r: Bytes, &more: Bytes) {
+  sort_u64s(&more)
+  mut i = r.unpack("u32", ALL + 4) >> 3
+  mut j = len(more) >> 3
+  vec_fill(&r, ALL, (i + j) * 8, 0)
+  imut all = r.unpack("u32", ALL)
+  mut to = i + j
+  while j > 0 {
+    to -= 1
+    if i > 0 and r.unpack("u64", all + (i - 1) * 8) > more.unpack("u64", (j - 1) * 8) {
+      i -= 1
+      r.pack("u64", r.unpack("u64", all + i * 8), all + to * 8)
+    } else {
+      j -= 1
+      r.pack("u64", more.unpack("u64", j * 8), all + to * 8)
+    }
+  }
+}
+// Vec<u64>.sort, which is part of Blood: a byte at once.
+fn sort_u64s(&b: Bytes) {
+  imut n = len(b) >> 3
+  mut other = Bytes(n * 8)
+  for byte in 0..8 {
+    mut counts = Bytes(257 * 4)
+    for i in 0..n { imut d = b[i * 8 + byte] * 4 + 4; counts.pack("u32", counts.unpack("u32", d) + 1, d) }
+    for i in 1..257 { counts.pack("u32", counts.unpack("u32", i * 4) + counts.unpack("u32", i * 4 - 4), i * 4) }
+    for i in 0..n {
+      imut d = b[i * 8 + byte] * 4
+      imut to = counts.unpack("u32", d)
+      counts.pack("u32", to + 1, d)
+      other.pack("u64", b.unpack("u64", i * 8), to * 8)
+    }
+    for i in 0..n { b.pack("u64", other.unpack("u64", i * 8), i * 8) }
+  }
+}
+
+// What a table asks about a request: u32 new people, new sessions, events, 0, and the u64 of each. The answer: the u32 numbers
+// of the people and the sessions, and which events were here already. (In Blood the table asks People and Recent itself,
+// under a lock. Lube's isolates share no values, so one of them has both, and a request asks everything at once.)
+fn who_is(&k: Bytes, q: Bytes): Bytes {
+  imut people = q.unpack("u32", 0)
+  imut sessions = q.unpack("u32", 4)
+  imut events = q.unpack("u32", 8)
+  mut out = Bytes()
+  for i in 0..people { out.pack("u32", ids_number(&k, BOOK, q, 16 + i * 8)) }
+  for i in people..people + sessions { out.pack("u32", ids_number(&k, SESSIONS, q, 16 + i * 8)) }
+  for i in 0..events { if again(&k, q, 16 + (people + sessions + i) * 8) { out.pack("u32", i) } }
+  return out
+}
+// People.join, for what an event said: u64 the hash of an id, u32 person, u32 force
+fn join_people(&k: Bytes, q: Bytes) {
+  for i in 0..len(q) >> 4 { book_join(&k, ids_number(&k, BOOK, q, i * 16), q.unpack("u32", i * 16 + 8), q.unpack("u32", i * 16 + 12) > 0) }
+}

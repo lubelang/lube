@@ -1,0 +1,140 @@
+// Blood's Vec<T>, for Lube's machine code: every table of a struct lives in one Bytes, the heap `h`, and a
+// struct is a place in it. A Vec is 12 bytes there: where its items are, how many bytes they take, and how
+// many fit (a power of two). One that grows leaves its old place to the next Vec of that size.
+//
+// The first 256 bytes: [0] where the heap ends, [4 * k] the first free place of 2^k bytes.
+
+fn heap_new(&h: Bytes, size: Number) {          // size: of the struct at ROOT. All of it is 0
+  h.clear()
+  h.pack("u32", 0, 252 + size)
+  h.pack("u32", 256 + ((size + 15) & -16), 0)
+}
+imut ROOT = 256
+
+// A place for 2^k bytes.
+fn heap_take(&h: Bytes, k: Number): Number {
+  imut free = h.unpack("u32", k * 4)
+  if free != 0 {
+    h.pack("u32", h.unpack("u32", free), k * 4)
+    return free
+  }
+  imut at = h.unpack("u32", 0)
+  mut end = at + (1 << k)
+  if k > 11 { end += 1088 }      // (big ones not a power of 2 apart: they would share the same few places in the CPU's cache)
+  h.pack("u32", end, 0)
+  if end > len(h) { h.pack("u8", 0, end - 1) }
+  return at
+}
+
+// Room for `need` bytes in Vec v.
+fn vec_room(&h: Bytes, v: Number, need: Number) {
+  imut cap = h.unpack("u32", v + 8)
+  if need <= cap { return }
+  mut k = 4
+  if need > 16 { k = 64 - clz64(need - 1) }
+  imut to = heap_take(&h, k)
+  imut from = h.unpack("u32", v)
+  imut n = h.unpack("u32", v + 4)
+  heap_copy(&h, to, from, n)
+  if cap > 0 {
+    mut j = 4
+    while 1 << j < cap { j += 1 }
+    h.pack("u32", h.unpack("u32", j * 4), from)
+    h.pack("u32", from, j * 4)
+  }
+  h.pack("u32", to, v)
+  h.pack("u32", 1 << k, v + 8)
+}
+fn clz64(x: Number): Number { mut n = 64; mut y = x; while y > 0 { y = y >> 1; n -= 1 }; return n }
+fn heap_copy(&h: Bytes, to: Number, from: Number, n: Number) {
+  imut words = n >> 3
+  for i in 0..words { h.pack("u64", h.unpack("u64", from + i * 8), to + i * 8) }
+  for i in words * 8..n { h[to + i] = h[from + i] }
+}
+
+fn vec_len(h: Bytes, v: Number): Number => h.unpack("u32", v + 4)
+fn vec_at(h: Bytes, v: Number): Number => h.unpack("u32", v)
+fn vec_cut(&h: Bytes, v: Number, n: Number) { if n < h.unpack("u32", v + 4) { h.pack("u32", n, v + 4) } }
+
+fn push_u8(&h: Bytes, v: Number, x: Number) {
+  imut n = h.unpack("u32", v + 4)
+  if n + 1 > h.unpack("u32", v + 8) { vec_room(&h, v, n + 1) }
+  h[h.unpack("u32", v) + n] = x
+  h.pack("u32", n + 1, v + 4)
+}
+fn push_u16(&h: Bytes, v: Number, x: Number) {
+  imut n = h.unpack("u32", v + 4)
+  if n + 2 > h.unpack("u32", v + 8) { vec_room(&h, v, n + 2) }
+  h.pack("u16", x, h.unpack("u32", v) + n)
+  h.pack("u32", n + 2, v + 4)
+}
+fn push_u32(&h: Bytes, v: Number, x: Number) {
+  imut n = h.unpack("u32", v + 4)
+  if n + 4 > h.unpack("u32", v + 8) { vec_room(&h, v, n + 4) }
+  h.pack("u32", x, h.unpack("u32", v) + n)
+  h.pack("u32", n + 4, v + 4)
+}
+fn push_f64(&h: Bytes, v: Number, x: Number) {
+  imut n = h.unpack("u32", v + 4)
+  if n + 8 > h.unpack("u32", v + 8) { vec_room(&h, v, n + 8) }
+  h.pack("f64", x, h.unpack("u32", v) + n)
+  h.pack("u32", n + 8, v + 4)
+}
+fn push_bytes(&h: Bytes, v: Number, text: Bytes) {
+  imut n = h.unpack("u32", v + 4)
+  imut size = len(text)
+  if n + size > h.unpack("u32", v + 8) { vec_room(&h, v, n + size) }
+  imut at = h.unpack("u32", v) + n
+  put_bytes(&h, at, text)
+  h.pack("u32", n + size, v + 4)
+}
+fn put_bytes(&h: Bytes, at: Number, text: Bytes) {
+  imut size = len(text)
+  imut words = size >> 3
+  for i in 0..words { h.pack("u64", text.unpack("u64", i * 8), at + i * 8) }
+  for i in words * 8..size { h[at + i] = text[i] }
+}
+// Grows a Vec to n bytes that are all x (0 or 255).
+fn vec_fill(&h: Bytes, v: Number, n: Number, x: Number) {
+  imut was = h.unpack("u32", v + 4)
+  if n <= was { return }
+  vec_room(&h, v, n)
+  imut at = h.unpack("u32", v)
+  for i in was..n { h[at + i] = x }
+  h.pack("u32", n, v + 4)
+}
+
+// Gives back the 2^k bytes at `at`.
+fn heap_give(&h: Bytes, at: Number, k: Number) {
+  h.pack("u32", h.unpack("u32", k * 4), at)
+  h.pack("u32", at, k * 4)
+}
+// The smallest k for which 2^k is at least n (and at least 16).
+fn heap_size(n: Number): Number { mut k = 4; while 1 << k < n { k += 1 }; return k }
+// Lets go of a Vec's place.
+fn vec_drop(&h: Bytes, v: Number) {
+  imut cap = h.unpack("u32", v + 8)
+  if cap > 0 { heap_give(&h, h.unpack("u32", v), heap_size(cap)) }
+  vec_clear(&h, v)
+}
+fn vec_clear(&h: Bytes, v: Number) { h.pack("u32", 0, v); h.pack("u32", 0, v + 4); h.pack("u32", 0, v + 8) }
+// Another Vec with the same items.
+fn vec_clone(&h: Bytes, to: Number, from: Number) {
+  imut n = h.unpack("u32", from + 4)
+  vec_clear(&h, to)
+  if n == 0 { return }
+  vec_room(&h, to, n)
+  heap_copy(&h, h.unpack("u32", to), h.unpack("u32", from), n)
+  h.pack("u32", n, to + 4)
+}
+// This Vec becomes n bytes, all x.
+fn vec_filled(&h: Bytes, v: Number, n: Number, x: Number) { vec_clear(&h, v); vec_fill(&h, v, n, x) }
+fn mix64(id: Number, mask: Number): Number {        // std.hash.mix64(id) & mask
+  mut x = uint64(id)
+  x = x ^ (x >> 33)
+  x = wrapping_mul(x, uint64("18397679294719823053"))
+  x = x ^ (x >> 33)
+  x = wrapping_mul(x, uint64("14181476777654086739"))
+  x = x ^ (x >> 33)
+  return num(x & mask)
+}

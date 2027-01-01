@@ -1,0 +1,169 @@
+// Bytes in loops (--build --native): what is checked before a loop, what a call that gives up puts back, and whole
+// numbers that stay whole between functions.
+fn seal(b: Bytes): str => "{len(b)}:{b.crc32c()}"
+fn tries(name: str, f) { try { print(name, f()) } catch e { print(name, "failed:", e) } }
+
+// Positions that only depend on the loop's variable, with every operation that is followed.
+fn fill16(&h: Bytes, at: Number, n: Number, v: Number) { for i in 0..n { h.pack("u16", v, at + i * 2) } }
+fn rows(&h: Bytes, at: Number, a: Number, b: Number) { for r in a..b { h.pack("u16", r, at + (r - a) * 2) } }
+fn codes(from: Bytes, &h: Bytes, to: Number, n: Number) { for i in 0..n { h.pack("u16", (from[i >> 1] >> ((i & 1) * 4)) & 15, to + i * 2) } }
+fn plain(&h: Bytes, n: Number, v: Number) { for i in 0..n { h[i] = v } }
+fn self_plus(&h: Bytes, n: Number) { for i in 0..n { h[i] += 1 } }
+fn up(&h: Bytes, n: Number) { for i in 0..n { h[i] = i } }
+fn sums(b: Bytes, from: Number, n: Number): Number { mut s = 0; for i in 0..n { s += b.unpack("u32", from + i * 4) + b[i] }; return s }
+fn times(b: Bytes, k: Number, n: Number): Number { mut s = 0; for i in 0..n { s += b[i * k] }; return s }
+fn last_first(b: Bytes, n: Number): Number { mut s = 0; for i, x in 0..n { s = s * 3 % 1000003 + b[-1 - x] + i }; return s }
+fn moved(&h: Bytes, n: Number, step: Number) { mut at = 0; for i in 0..n { h.pack("u16", i, at); at += step } }   // (not followed)
+fn own(n: Number): Bytes { mut b = Bytes(n); for i in 0..n { b[i] = i & 255 }; for i in 0..n { b.pack("u8", 255 - b[i], i) }; return b }
+fn grid(&h: Bytes, w: Number, n: Number): Number {
+  mut s = 0
+  for y in 0..n { for x in 0..w { h[y * w + x] = (x ^ y) & 255; s += h[y * w] }; h[y] = 1 }
+  return s
+}
+mut h = Bytes(100)
+fill16(&h, 0, 50, 513); print(seal(h))
+fill16(&h, 90, 50, 7); print(seal(h))                       // (grows)
+tries("too big", fn() => fill16(&h, 0, 5, 70000))
+tries("before", fn() => fill16(&h, -4, 5, 7))
+print(seal(h))
+rows(&h, 10, 3, 60); codes(Bytes("0123456789"), &h, 20, 20); plain(&h, 30, 9); self_plus(&h, 40); up(&h, 190); print(seal(h))
+tries("up", fn() => up(&h, 300))
+tries("plain", fn() => plain(&h, 30, 256))
+tries("plain -", fn() => plain(&h, 30, -1))
+tries("no such", fn() => self_plus(&h, 1000))
+tries("codes", fn() => codes(Bytes("0123"), &h, 20, 20))
+print(seal(h), sums(h, 4, 20), times(h, 3, 30), times(h, -3, 30), times(h, 0, 30), last_first(h, 90))
+tries("sums", fn() => sums(h, 4, 100))
+tries("times", fn() => times(h, 30, 30))
+moved(&h, 20, 6); print(seal(h), seal(own(1000)), grid(&h, 12, 15), seal(h))
+tries("moved", fn() => moved(&h, 20, -6))
+tries("grid", fn() => grid(&h, 300, 40))
+print(seal(h))
+
+// Changes all over the place: kept whole before a loop that goes round often enough, block by block in others.
+fn count(&s: Bytes, groups: Bytes, n: Number): Number {
+  for i in 0..n { imut at = groups[i] * 8; s.pack("u64", wrapping_add(s.unpack("u64", at), 1), at) }
+  return n
+}
+fn one(&s: Bytes, groups: Bytes) { for i in 0..3 { count(&s, groups.slice(i * 5), 4) } }
+imut groups = own(256)
+for size in [0, 7, 2047, 2048, 9000, 200000] {
+  mut s = Bytes(size)
+  try { print("count {size}", count(&s, groups, 256)) } catch e { print("count {size}", "failed:", e) }; print(seal(s))
+  try { print("few", count(&s, groups, 3)) } catch e { print("few", "failed:", e) }; print(seal(s))
+  try { print("one", one(&s, groups)) } catch e { print("one", "failed:", e) }; print(seal(s))
+}
+
+// Cleared: others take the place of lent ones, until the call ends well.
+fn again(&h: Bytes, n: Number, bad: Number): Number {
+  h.pack("u32", 77, 4)
+  h.clear()
+  for i in 0..n { h.pack("u32", i, i * 4) }
+  if n > 5 { h.clear(); h.push(1); h.push(2) }
+  return h[bad]
+}
+fn cleared(&h: Bytes, n: Number): Number {                  // (in a loop: positions can't be known before it)
+  mut s = 0
+  for i in 0..n { if i % 4 == 3 { h.clear(); h.push(9); h.push(8) }; s += h[i & 1]; h[1] = i & 255 }
+  return s
+}
+fn by_call(&h: Bytes, n: Number): Number { mut s = 0; for i in 0..n { s += h[0]; if i == 2 { again(&h, 3, 0) }; s += h[i] }; return s }
+fn mine(n: Number): Number { mut b = Bytes(n); b.clear(); b.push(n); for i in 0..n { b.pack("u8", 3, i) }; b.clear(); return len(b) }
+fn anew(n: Number): Number { mut s = 0; mut b = Bytes(n); for i in 0..n { s += b[i]; if i == 3 { b = Bytes(n + 1) }; b[i] = 1 }; return s + len(b) }
+for size in [0, 3, 64, 600, 300000] {
+  for n in [0, 3, 9, 100000] {
+    mut c = Bytes(size)
+    imut copy = c
+    try { print("again {size} {n}", again(&c, n, 1)) } catch e { print("again {size} {n}", "failed:", e) }; print(seal(c), copy == Bytes(size))
+    try { print("again", again(&c, n, 99999999)) } catch e { print("again", "failed:", e) }; print(seal(c))
+    try { print("cleared", cleared(&c, n & 63)) } catch e { print("cleared", "failed:", e) }; print(seal(c))
+    try { print("by call", by_call(&c, 6)) } catch e { print("by call", "failed:", e) }; print(seal(c))
+  }
+}
+mut big = Bytes(20000000)
+print(again(&big, 9, 0), seal(big), mine(40), anew(9))
+
+// A whole number that a function with a fraction (or a time) for a parameter gives stays one.
+fn place(b: Bytes, t: Number): Number {
+  mut lo = 0
+  mut hi = len(b)
+  while lo < hi { imut mid = (lo + hi) >> 1; if at_half(b, mid) < t { lo = mid + 1 } else { hi = mid } }
+  return lo
+}
+fn at_half(b: Bytes, i: Number): Number => b[i] / 2
+fn after(b: Bytes, t: Number): Number { mut n = 0; for i in place(b, t)..len(b) { n += b[i] }; return n }
+fn sign(x: Number): Number { if x < 0 { return -1 }; if x > 0 { return 1 }; return 0 }
+fn signs(x: Number, y: Number): Number => sign(x) * 4 + sign(y / 3)
+fn back(n: Number, x: Number): Number { if n <= 0 { return 0 }; return back(n - 1, x / 2) + 1 }
+mut sorted = Bytes()
+for i in 0..200 { sorted.push(i) }
+print(place(sorted, 20.25), after(sorted, 90.5), after(sorted, 1000), signs(-0.5, 2), signs(0, 7), back(9, 1.5), at_half(sorted, 3))
+
+// Functions of Bytes alone, for the VM and for machine code; the rest of what Bytes can do there.
+fn head(b: Bytes): Number => b.unpack("u32", 0)
+fn heads(b: Bytes, n: Number): Number { mut s = 0; for i in 0..n { s += head(b) }; return s }
+fn digits(b: Bytes, i: Number): Number => b.slice(i).number(-1)
+fn ones(b: Bytes): Number => num(popcount(b.unpack("u64", 0)))
+fn mix(x: Number, mask: Number): Number {
+  mut h = uint64(x)
+  h = wrapping_mul(h ^ (h >> 33), uint64("18397679294719823053"))
+  h = wrapping_mul(h ^ (h >> 33), uint64("14181476777654086739"))
+  return num((h ^ (h >> 33)) & mask)
+}
+fn hash(b: Bytes, a: Number, n: Number, seed: Bytes, tag: Number): Number {
+  imut s = wrapping_add(seed.unpack("u64", 0), tag)
+  return num(b.slice(a, a + n).wyhash(s) >> 32)
+}
+fn both(b: Bytes, &out: Bytes): Bool {
+  imut x = b.wyhash()
+  out.pack("u64", x); out.pack("u64", 7, 0); out.pack("u32", b.crc32c())
+  return out.unpack("u64", 8) == x and x != 7
+}
+fn of_self(b: Bytes, n: Number): Bool => n == n and b[0] >= b[0] and not (n < n)
+imut words = Bytes("the quick brown fox jumps over the lazy dog, 0123456789 times")
+print(head(words), heads(words, 3), ones(words), mix(0, 1023), mix(123456, 1023), of_self(words, 3))
+for t in ["12", "-3.25", " 7 ", "1e3", "abc", "", "123456789012345678901234567890", "0.1234567890123456789", "nan", "0x1f", "1" * 70] { print(t, digits(Bytes("x" + t), 1)) }
+for k in ["", "a", "abcdefg", "abcdefgh", "abcdefghijklmnop", "01a04f01-c458-7961-8053-185b830d65b3"] { print(Bytes(k).wyhash(), Bytes(k).wyhash(uint64("1584969226270266003"))) }
+for n in 0..50 { assert(hash(words, 1, n, words, 115) == num(words.slice(1, 1 + n).wyhash(wrapping_add(words.unpack("u64", 0), 115)) >> 32), "hash {n}") }
+mut o = Bytes(8)
+print(both(words, &o), o, Bytes("123456789").crc32c() == 0xe3069283)
+tries("mix", fn() => mix(-1, 7))
+tries("mix", fn() => mix(1.5, 7))
+tries("wyhash", fn() => Bytes("a").wyhash("x"))
+tries("number", fn() => Bytes("1").number("x"))
+tries("head", fn() => head(Bytes(3)))
+
+// What stays on the VM: each of these fns has one thing in it that native code doesn't do.
+fn signed(b: Bytes): Bool => b.unpack("i64", 0) == int64(-2)
+fn put_signed(&b: Bytes) { b.pack("i64", -2, 0) }
+fn put_truth(&b: Bytes, x: Number) { b.pack("f64", x > 1) }
+fn put_truth64(&b: Bytes, x: Number) { b.pack("u64", x > 1) }
+fn doubled(&b: Bytes) { b.push(b) }
+fn halved(&b: Bytes) { b[0] /= 2 }
+fn two_kinds(n: Number): Number { mut x = n; x = Bytes(3); return len(x) }
+mut v = Bytes(8)
+put_signed(&v); v[0] = 254; print(signed(v), v)
+tries("truth", fn() => put_truth(&v, 2))
+tries("truth64", fn() => put_truth64(&v, 2))
+doubled(&v); halved(&v); print(v, v.wyhash(5), v.wyhash(uint64(5)) == v.wyhash(5))
+tries("two kinds", fn() => two_kinds(1))
+
+// A loop whose Bytes other fns change, called in every kind of place.
+fn near(x: Number): Bool => x * 0.5 > 2.25
+fn nears(n: Number): Number { mut s = 0; for i in 0..n { if near(i) { s += i }; if near(i * 0.75) { s += 100 } }; return s }
+fn bump(&h: Bytes): Number { h[0] = (h[0] + 1) & 7; return h[0] }
+fn less(&h: Bytes): Number { h.clear(); h.push(1); return 0 }
+fn places(&h: Bytes, n: Number): Number {
+  mut s = 0
+  for i in 0..n { h[i] = 3; s += -bump(&h) }
+  for i in 0..n { h[i] = 4; s += h[bump(&h)] }
+  for i in 0..n { h[i] = 5; imut k = bump(&h); s += k }
+  for i in 0..n { h[i] = 6; mut j = 0; while j < 2 { j += 1; s += bump(&h) } }
+  for i in 0..n { h[i] = 7; imut two = [bump(&h), 2]; s += two[0] * two[1] }
+  return s
+}
+fn gone(&h: Bytes, n: Number): Number { mut s = 0; for i in 0..n { h[i] = 3; s += -less(&h) }; return s }
+mut w = Bytes(20)
+print(nears(10), places(&w, 20), w)
+tries("gone", fn() => gone(&w, 20))
+print(w, gone(&w, 1), w)

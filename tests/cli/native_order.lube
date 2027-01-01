@@ -1,0 +1,78 @@
+// Machine code (--build --native) does things in the order the VM does them, and loses no write on the way.
+// Each of these changes the Bytes it is reading, or writing to: most stay on the VM.
+fn set0(&h: Bytes): Number { h[0] = h[0] + 1; return 1 }
+fn cut(&h: Bytes): Number { h.clear(); h.push(7); return 1 }
+fn r1(&h: Bytes): Number { return h[set0(&h) - 1] }
+fn r2(&h: Bytes): Number { return h.unpack("u8", set0(&h) - 1) }
+fn r3(&h: Bytes): Number { return len(h.slice(0, cut(&h) + 2)) }
+fn r4(&h: Bytes): Number { return h[0] + set0(&h) * 100 + h[0] }
+fn r5(&h: Bytes): Number { h[0] = set0(&h) + 20; return h[0] }
+fn r6(&h: Bytes): Number { h[set0(&h) - 1] += 50; return h[0] }
+fn r7(&h: Bytes): Number { h[0] += set0(&h); return h[0] }
+fn r8(&h: Bytes): Number { h.pack("u8", set0(&h), set0(&h)); return h[0] * 1000 + len(h) }
+fn r9(&h: Bytes): Number { h.push(cut(&h)); return h[0] * 1000 + len(h) }
+fn r10(&h: Bytes): Number { h.pack("u8", 5, cut(&h) + 3); return h[0] * 1000 + len(h) }
+fn r11(&h: Bytes): Number { h.pack("u8", cut(&h) + 3); return h[0] * 1000 + len(h) }
+fn r12(&h: Bytes, b: Bytes): Number { h.push(b.slice(0, cut(&h) + 1)); return h[0] * 1000 + len(h) }
+fn r13(&h: Bytes): Number { h[2] = cut(&h); return len(h) }
+fn r14(&h: Bytes): Number { h[2] += cut(&h); return len(h) }
+fn r15(&h: Bytes): Bool { return h.slice(0, set0(&h)) == h.slice(0, 1) }
+fn r16(&h: Bytes): Number { h[len(h) - 1] += cut(&h); return len(h) }
+fn r17(&h: Bytes): Number { return ctz(h.wyhash(set0(&h))) }
+fn r18(&h: Bytes, b: Bytes): Number { h.push(h[0] + cut(&h)); return h[0] * 1000 + len(h) + h[-1] }
+fn r19(&h: Bytes): Bool { return h.slice(0, 1) == h.slice(0, set0(&h)) }
+fn r20(&h: Bytes): Number { return h.number(set0(&h)) }
+imut f1 = [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r13, r14, r15, r16, r17, r19, r20]
+for i in 0..len(f1) { mut w = Bytes([49, 50, 51, 52, 53]); try { print(i, f1[i](&w), w) } catch e { print(i, e, w) } }
+for f in [r12, r18] { mut w = Bytes([49, 50, 51, 52, 53]); try { print(f(&w, Bytes("xyz")), w) } catch e { print(e, w) } }
+fn keep(h: Bytes, x: Number): Number { return h[0] * 1000 + len(h) + x }
+fn give(&h: Bytes, x: Number): Number { h[0] = h[0] + x; return len(h) }
+fn a1(&h: Bytes): Number { return keep(h, cut(&h)) }
+fn a2(&h: Bytes): Number { return keep(h.slice(1), cut(&h)) }
+fn a3(&h: Bytes): Number { return give(&h, cut(&h)) }
+fn a4(&h: Bytes): Bool { return h.slice(0, 2) == h.slice(0, cut(&h) + 1) }
+fn a5(&h: Bytes): Bool { return h == h.slice(0, cut(&h)) }
+fn a6(&h: Bytes): Number { h[0] = 9 + h[cut(&h) - 1]; return len(h) }
+fn a7(&h: Bytes): Number { return h.slice(0, 2).number(cut(&h)) }
+for f in [a1, a2, a3, a4, a5, a6, a7] { mut w = Bytes([49, 50, 51, 52, 53]); try { print(f(&w), w) } catch e { print(e, w) } }
+
+// Several turns of a loop write to one place: the last one counts. (Some C compilers lose it: see loop_hint in native.c.)
+fn l1(n: Number): Number { mut xs = [0] * n; for i in 0..n { xs[i >> 1] = i }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l2(n: Number): Number { mut xs = [0] * n; for i in 0..n { xs[i - i % 4] = i }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l3(n: Number): Number { mut xs = [0] * n; for i in 0..n { xs[i & -4] = i }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l4(n: Number): Number { mut xs = [0] * n; for i in 0..n { imut k = i >> 2; imut j = k + 1; xs[j] = i }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l5(n: Number): Number { mut xs = [0] * n; mut i = 0; while i < n { xs[i >> 1] = i; i += 1 }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l6(n: Number): Number { mut xs = [0.5] * n; for i in 0..n { mut k = i; k >>= 1; xs[k] = i * 0.5 }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l7(n: Number): Number { mut xs = [0] * n; for i in 0..1000 { xs[i >> 1] = i }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l8(n: Number): Number { mut xs = [0] * n; for i in 0..n { xs[floor(i / 2)] = i }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l9(n: Number): Number { mut xs = [0] * n; for i, j in 3..n { xs[i >> 1] = j }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn l10(n: Number): Number { mut xs = [0] * n; mut i = 0; while i < 1000 { imut w = i >> 2; xs[w] = i; i += 1 }; mut s = 0; for q in 0..n { s = (s * 31 + xs[q]) % 1000003 }; return s }
+fn put2(&h: Bytes, i: Number) { h[i >> 1] = i & 255 }
+fn b1(n: Number): Number { mut h = Bytes(n); for i in 0..n { put2(&h, i) }; return h.crc32c() }
+fn b2(n: Number): Number { mut h = Bytes(n); for i in 0..n { h[i >> 3] = i & 255 }; return h.crc32c() }
+fn b3(n: Number): Number { mut h = Bytes(n * 2); for i in 0..n { h.pack("u16", i, (i >> 1) * 2) }; return h.crc32c() }
+fn b4(n: Number): Number { mut h = Bytes(n * 4); mut at = 0; for i in 0..n { at = i >> 1; h.pack("u32", i, at * 4) }; return h.crc32c() }
+for n in [1000, 1003] { print(n, l1(n), l2(n), l3(n), l4(n), l5(n), l6(n), l7(n), l8(n), l9(n), l10(n)) }
+for n in [20, 130, 1000] { print(n, b1(n), b2(n), b3(n), b4(n)) }
+
+// These only read: machine code.
+fn chain(b: Bytes): Number { return b.unpack("u32", b.unpack("u32", b[0])) + b[b[4]] }
+fn linked(&h: Bytes): Number { h[h[1]] = h[h[0]] + h.slice(h[0], h[4]).crc32c() % 7; h.pack("u16", h[3], h.unpack("u8", 2)); return h[0] }
+fn same_ends(h: Bytes): Bool => h.slice(0, h[0]) == h.slice(h.unpack("u8", 4), h[4] + h[0]) and keep(h, h[1]) > 0
+mut links = Bytes([4, 0, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0])
+print(chain(links), linked(&links), links, same_ends(links))
+
+// Places that other statements in the loop work out.
+fn turns(n: Number): Number {
+  mut h = Bytes(n * 8)
+  mut at = 0
+  for i in 0..n { if i % 3 == 0 { at += 1 } else { at = at + 2 }; h[at] = i & 255 }
+  at = 0
+  for i in 0..n { mut j = 0; while j < 2 { j += 1; at += 1 }; h[at] = (h[at] + i) & 255 }
+  at = 0
+  for i in 0..n { h[at + n] = (h[at + n] + i) & 255; for j in 0..2 { at += j } }
+  for i in 0..n { h[-i - 1] = (i * 7) & 255 }
+  for i in 0..n { unsafe { at = i >> 1 }; h.pack("u16", i, at * 2) }
+  return h.crc32c()
+}
+print(turns(10), turns(1000), turns(20000))

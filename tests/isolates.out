@@ -49,6 +49,9 @@ through the relay
 deadlock: every isolate is waiting (for a channel that nothing will send to or close, or for a join)
 true
 deadlock: every isolate is waiting (for a channel that nothing will send to or close, or for a join)
+left alone: true
+left alone, full: true
+join: true
 30
 400
 uses_broken() failed in its isolate: undefined variable 'PETS'

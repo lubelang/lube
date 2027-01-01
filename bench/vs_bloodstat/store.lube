@@ -1,0 +1,62 @@
+// store.blood, the half that reads: where the events are. (The half that adds them is load.lube. A question is asked
+// when all tables are closed, so there are no events in memory: see README.)
+import "engine"
+import "people"
+
+class Store {
+  mut dir = ""
+  mut seed = Bytes
+  mut catalog = Bytes                              // the PartInfos
+  mut paths = {}                                   // the file of each, by where it is in the catalog
+  mut book = Bytes                                 // People
+  mut oldest = 0
+  mut first = 0
+}
+// open_tables, to look at only.
+fn open_tables(dir: str): Store {
+  mut s = Store()
+  s.dir = dir
+  s.seed = fs.read_bytes(dir + "/seed")
+  s.catalog = Bytes(4 + 4 * 4096)
+  for name in fs.list_dir(dir + "/parts") {
+    imut stem = name.replace(".part", "").split("-")
+    if not name.ends_with(".part") or len(stem) != 2 { continue }
+    s.paths[len(s.catalog)] = "{dir}/parts/{name}"
+    open_part("{dir}/parts/{name}", &s.catalog, num(stem[0]), num(stem[1]))
+  }
+  if any(fs.list_dir(dir + "/logs"), fn(f) => f.ends_with(".log")) { error("there are events in logs: load.lube closes its tables") }
+  s.book = read_book(dir)
+  s.first = first_time(s.catalog)
+  return s
+}
+fn first_time(catalog: Bytes): Number {
+  mut first = 9e18
+  for i in 0..catalog.unpack("u32", 0) { first = min(first, catalog.unpack("f64", catalog.unpack("u32", 4 + i * 4) + 8)) }
+  if first == 9e18 { return 0 }
+  return first
+}
+// Tables.look: the PartPlans (4 + 4 bytes a key) of the parts between two times, oldest first.
+fn look(catalog: Bytes, keys: Bytes, n: Number, from: Number, to: Number): Bytes {
+  mut hints = Bytes(n * 4 + 4)
+  mut plans = Bytes()
+  for i in 0..catalog.unpack("u32", 0) {
+    imut part = catalog.unpack("u32", 4 + i * 4)
+    if catalog.unpack("f64", part + 16) < from or catalog.unpack("f64", part + 8) >= to { continue }
+    part_plan(catalog, part, keys, &hints, &plans)
+  }
+  sort_plans(&plans, catalog, 4 + n * 4)
+  return plans
+}
+fn sort_plans(&plans: Bytes, catalog: Bytes, size: Number) {
+  for i in 1..floor(len(plans) / size) {
+    mut j = i
+    while j > 0 and catalog.unpack("f64", plans.unpack("u32", j * size) + 8) < catalog.unpack("f64", plans.unpack("u32", (j - 1) * size) + 8) {
+      for b in 0..size >> 2 {
+        imut x = plans.unpack("u32", j * size + b * 4)
+        plans.pack("u32", plans.unpack("u32", (j - 1) * size + b * 4), j * size + b * 4)
+        plans.pack("u32", x, (j - 1) * size + b * 4)
+      }
+      j -= 1
+    }
+  }
+}

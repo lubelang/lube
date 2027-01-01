@@ -1,0 +1,219 @@
+// store.blood: Shard, a table in memory and its log on disk.
+import "ingest"
+import "encode"
+import "recent"
+import fs
+import sys
+
+imut LOG_BYTES = 128000000
+imut LOG_HEAD = 28
+
+// number_of: the number of an event: its id, its name and who did it, as PostHog does it.
+fn number_of(h: Bytes, r: Number, &out: Bytes) {
+  imut at = vec_at(h, UUIDS) + r * 16
+  mut n = h.slice(at, at + 16).wyhash(h.unpack("u64", SEED))
+  for c in 0..2 {
+    imut code = code_at(h, c, r)
+    if code > 0 { n = h.slice(dict_from(h, column_at(h, c), code), dict_to(h, column_at(h, c), code)).wyhash(n) }
+  }
+  out.pack("u64", n)
+}
+// The question for who_is about the events since the mark.
+fn ask_who(h: Bytes): Bytes {
+  imut from = h.unpack("u32", MARK_ROWS)
+  mut out = Bytes(16)
+  out.pack("u32", vec_len(h, NEW_PEOPLE) >> 3, 0)
+  out.pack("u32", vec_len(h, NEW_SESSIONS) >> 3, 4)
+  out.pack("u32", hot_rows(h) - from, 8)
+  out.push(h.slice(vec_at(h, NEW_PEOPLE), vec_at(h, NEW_PEOPLE) + vec_len(h, NEW_PEOPLE)))
+  out.push(h.slice(vec_at(h, NEW_SESSIONS), vec_at(h, NEW_SESSIONS) + vec_len(h, NEW_SESSIONS)))
+  for r in from..hot_rows(h) { number_of(h, r, &out) }
+  return out
+}
+// Puts the numbers from the answer in their columns. What is left of it: the events that were here already.
+fn take_numbers(&h: Bytes, a: Bytes): Number {
+  imut people = vec_len(h, NEW_PEOPLE) >> 1
+  imut sessions = vec_len(h, NEW_SESSIONS) >> 1
+  push_bytes(&h, column_at(h, COL_PERSON) + 60, a.slice(0, people))
+  push_bytes(&h, column_at(h, COL_SESSION) + 60, a.slice(people, people + sessions))
+  return people + sessions
+}
+// The joins, with the number of each person.
+fn joins_of(h: Bytes): Bytes {
+  mut out = Bytes()
+  imut at = vec_at(h, JOINS)
+  for i in 0..vec_len(h, JOINS) >> 4 {
+    out.pack("u64", h.unpack("u64", at + i * 16))
+    out.pack("u32", h.unpack("u32", vec_at(h, column_at(h, COL_PERSON) + 60) + (h.unpack("u32", at + i * 16 + 8) - 1) * 4))
+    out.pack("u32", h.unpack("u32", at + i * 16 + 12))
+  }
+  return out
+}
+// One request in the log: how long it is, a checksum, when it came, when the SDK sent it (never, in an import), which of
+// its events were here already, and the body as it came. The highest bit says that it is from a file.
+fn log_record(&out: Bytes, body: Bytes, now: Number, twice: Bytes) {
+  out.clear()
+  out.pack("u32", len(twice) + len(body), 0)
+  out.pack("u32", 0, 4)
+  put_i64(&out, now, 8)
+  out.pack("u32", 2147483648, 20)
+  out.pack("u32", 2147483648 + (len(twice) >> 2), 24)
+  out.push(twice)
+  out.push(body)
+  out.pack("u32", out.slice(8).crc32c(), 4)
+}
+// body_json, for a body that isn't zipped: with 64 zeros behind it.
+fn body_json(data: Bytes, from: Number, to: Number, &out: Bytes) {
+  out.clear()
+  out.push(data.slice(from, to))
+  end_json(&out, to - from)
+}
+fn end_json(&out: Bytes, n: Number) { for i in 0..8 { out.pack("u64", 0, n + i * 8) } }
+fn two(n: Number): str { if n < 10 { return "0" + str(n) }; return str(n) }
+fn part_path(dir: str, shard: Number, gen: Number): str => "{dir}/parts/{two(shard)}-{gen}.part"
+fn log_path(dir: str, shard: Number, gen: Number): str => "{dir}/logs/{two(shard)}-{gen}.log"
+// Adds bytes to the end of a file. If that fails, the file is as it was.
+fn append(path: str, bytes: Bytes) {
+  imut f = fs.open(path, "a")
+  imut was = f.size()
+  try { f.write(bytes); f.close() } catch e {
+    imut fd = sys.open_fd(path, sys.O_RDWR)
+    fd.truncate(was)
+    fd.close()
+    error(str(e))
+  }
+}
+// The same, and waits until they are on the disk.
+fn append_synced(path: str, bytes: Bytes) { append(path, bytes); sync_file(path) }
+fn sync_file(path: str) { imut fd = sys.open_fd(path, sys.O_RDWR); fd.sync(); fd.close() }
+
+class Shard {
+  mut dir = ""
+  mut i = 0
+  mut gen = 1
+  mut logged = 0
+  mut seed = Bytes
+  mut words = Bytes
+  mut h = Bytes                        // Hot
+  mut json = Bytes                     // The last request, with 64 zeros behind it
+  mut record = Bytes                   // what goes into the log for it
+  mut log = {}
+  mut log_gen = -1
+  constructor(dir, i, gen, seed) {
+    this.dir = dir; this.i = i; this.gen = gen; this.seed = seed
+    this.words = hot_words()
+    this.new_table()
+  }
+  fn new_table() { hot_new(&this.h, this.seed, salt_of(this.seed, this.i, this.gen), this.words) }
+  // Shard.add, for the line data[from..to] of a Bytes, or of a SharedBuf with 64 bytes more. Gives [events added, events that were here already], or a number below 0.
+  fn add(&people, data, from, to, now) {
+    mut a = this.take(&people, data, from, to, now)
+    // It may only have been too much for what was left of this table.
+    if a == TOO_MANY and hot_rows(this.h) > 0 { this.close(&people); a = this.take(&people, data, from, to, now) }
+    if hot_rows(this.h) > 0 and (is_full(this.h) or this.logged >= LOG_BYTES) { this.close(&people) }
+    return a
+  }
+  fn copy(data, from, to) {
+    if type(data) == "Bytes" { body_json(data, from, to, &this.json) } else { this.json = data.read_bytes(from, to - from + 64); end_json(&this.json, to - from) }
+  }
+  // Adds a request to the table and to the log, or to neither.
+  fn take(&people, data, from, to, now) {
+    imut size = to - from
+    this.copy(data, from, to)
+    mut x = Bytes()                                                    // Envelope.scratch
+    mut y = Bytes(16)                                                  // an id
+    mut n = hot_read(&this.h, &x, &y, this.json, size, now)
+    imut spelled = n == SPELL
+    while n == SPELL {
+      imut at = this.h.unpack("u32", TO_SPELL)
+      imut end = number_end(this.json, at)
+      mut text = str(num(this.json.slice(at, end).decode()))
+      if text == "inf" or text == "-inf" { text = "" }
+      this.json = this.json.slice(0, at) + Bytes([1]) + Bytes(text) + Bytes([1]) + this.json.slice(end)
+      n = hot_read(&this.h, &x, &y, this.json, len(this.json) - 64, now)
+    }
+    if spelled { this.copy(data, from, to) }
+    if n == NO_ID or n == NOT_PORTED { error("not ported: events without an id, heatmaps, and calls to AI models") }
+    if n < 0 { return n }
+    if n == 0 { return [0, 0] }
+    imut a = people.who(ask_who(this.h))
+    imut twice = a.slice(take_numbers(&this.h, a))
+    if len(twice) == n * 4 { hot_undo(&this.h); return [0, n] }
+    leave_out(&this.h, twice)
+    log_record(&this.record, this.json.slice(0, size), now, twice)
+    if this.log_gen != this.gen or not has(this.log, "f") {
+      if has(this.log, "f") { this.log["f"].close() }
+      this.log["f"] = fs.open(log_path(this.dir, this.i, this.gen), "a")
+      this.log_gen = this.gen
+    }
+    this.log["f"].write(this.record)
+    imut joins = joins_of(this.h)
+    if len(joins) > 0 { people.join_all(joins) }
+    this.logged += len(this.record)
+    return [n - len(twice) / 4, len(twice) / 4]
+  }
+  // Writes the table as a part file and starts an empty one.
+  fn close(&people) {
+    people.save()                                                      // The part has the numbers of its people, so those have to be on disk first.
+    imut path = part_path(this.dir, this.i, this.gen)
+    imut temp = path + ".tmp"
+    fs.write_bytes(temp, encode_part(this.h))
+    sync_file(temp)
+    fs.rename_file(temp, path)
+    mut catalog = Bytes(8)
+    open_part(path, &catalog, this.i, this.gen)
+    if has(this.log, "f") { this.log["f"].close(); this.log = {} }
+    fs.remove_file(log_path(this.dir, this.i, this.gen))
+    this.gen += 1
+    this.new_table()
+    this.logged = 0
+  }
+}
+fn salt_of(seed: Bytes, shard: Number, gen: Number): Bytes {
+  mut out = Bytes(8)
+  out.pack("u64", whole_mix64(seed.unpack("u64", 0) ^ (uint64(shard) << 56) ^ uint64(gen)), 0)
+  return out
+}
+fn whole_mix64(id: uint64): uint64 {
+  mut x = id ^ (id >> 33)
+  x = wrapping_mul(x, uint64("18397679294719823053"))
+  x = x ^ (x >> 33)
+  x = wrapping_mul(x, uint64("14181476777654086739"))
+  return x ^ (x >> 33)
+}
+
+// Who a table asks when it is in the same isolate as People and Recent.
+class Here {
+  mut dir = ""
+  mut book = Bytes
+  constructor(dir) { this.dir = dir; this.book = read_book(dir); this.book.pack("u32", 1, WHOLE) }
+  fn who(q) { return who_is(&this.book, q) }
+  fn join_all(q) { join_people(&this.book, q) }
+  // Book.save: writes what is new to disk, so that part files can count on it.
+  fn save() {
+    for f in [["people.ids", BOOK, 348], ["sessions.ids", SESSIONS, 352]] {
+      imut at = vec_at(this.book, f[1])
+      imut was = this.book.unpack("u32", f[2]) * 8
+      imut now = vec_len(this.book, f[1])
+      if now > was { append_synced(this.dir + "/" + f[0], this.book.slice(at + was, at + now)) }
+      this.book.pack("u32", now / 8, f[2])
+    }
+    mut pairs = Bytes()
+    imut at = vec_at(this.book, UNSAVED)
+    for i in 0..vec_len(this.book, UNSAVED) >> 3 { pairs.pack("u32", this.book.unpack("u32", at + i * 8 + 4)); pairs.pack("u32", this.book.unpack("u32", at + i * 8)) }
+    if len(pairs) > 0 { append_synced(this.dir + "/people.merges", pairs) }
+    save_done(&this.book)
+  }
+}
+fn save_done(&k: Bytes) { vec_cut(&k, UNSAVED, 0) }
+// The same, from another isolate.
+class There {
+  mut out = Channel
+  mut back = Channel
+  mut me = 0
+  constructor(me, out, back) { this.me = me; this.out = out; this.back = back }
+  fn who(q) { this.out.send([WHO, this.me, q]); return this.back.receive() }
+  fn join_all(q) { this.out.send([JOIN, this.me, q]) }
+  fn save() { this.out.send([SAVE, this.me, 0]); this.back.receive() }
+}
+imut WHO = 1; imut JOIN = 2; imut SAVE = 3; imut DONE = 4; imut FAILED = 5; imut CLOSED = 6

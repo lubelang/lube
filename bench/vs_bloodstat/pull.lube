@@ -1,0 +1,203 @@
+// std.json.Pull, the part of Blood's standard library that reads JSON in one pass, for Lube's machine code. A JSON text `j`
+// has 64 zeros behind it, so that looking for the end of a string never runs past it. Each function gives the place
+// behind what it read, or 0 if that isn't JSON.
+import "dict"
+
+fn skip_ws(j: Bytes, at: Number): Number {
+  mut p = at
+  while j[p] == 32 or j[p] == 10 or j[p] == 13 or j[p] == 9 { p += 1 }
+  return p
+}
+// pull_str_stop: the first byte that isn't plain text: a quote, a backslash, a control character or a byte over 127.
+// It looks at 32 bytes at once, as Blood does.
+fn str_stop(j: Bytes, from: Number): Number {
+  mut i = from
+  while true {
+    imut m = stop_bits(j, i) + (stop_bits(j, i + 8) << 8) + (stop_bits(j, i + 16) << 16) + (stop_bits(j, i + 24) << 24)
+    if m != 0 { return i + num(ctz(uint64(m))) }
+    i += 32
+  }
+  return 0
+}
+// pull_stop_mask, for 8 bytes: a bit for each of them that ends a plain run. (One behind the first may be wrong.)
+fn stop_bits(j: Bytes, i: Number): Number {
+  imut x = j.unpack("u64", i)
+  imut quote = x ^ uint64("2459565876494606882")
+  imut slash = x ^ uint64("6655295901103053916")
+  imut low = bor(wrapping_sub(x, uint64("2314885530818453536")), x)
+  imut m = bor(low, bor(wrapping_sub(quote, uint64("72340172838076673")), wrapping_sub(slash, uint64("72340172838076673")))) & uint64("9259542123273814144")
+  return num(wrapping_mul(m >> 7, uint64("72624976668147840")) >> 56)
+}
+// The string that starts with the quote at `at`. If it has escapes, the text is in x, and the answer is negative.
+fn read_str(j: Bytes, at: Number, &x: Bytes): Number {
+  imut stop = str_stop(j, at + 1)
+  if j[stop] == 34 { return stop + 1 }
+  return decode_tail(j, at, stop, &x)
+}
+// pull_decode_tail
+fn decode_tail(j: Bytes, at: Number, stop: Number, &x: Bytes): Number {
+  mut run = at + 1
+  mut i = stop
+  mut escaped = false
+  while true {
+    while j[i] >= 128 {
+      imut n = utf8_len(j, i)
+      if n == 0 { return 0 }
+      i += n
+      if j[i] < 128 { i = str_stop(j, i) }
+    }
+    if j[i] == 34 {
+      if not escaped { return i + 1 }
+      x.push(j.slice(run, i))
+      return -(i + 1)
+    }
+    if j[i] != 92 { return 0 }
+    if not escaped { x.clear(); escaped = true }
+    x.push(j.slice(run, i))
+    while j[i] == 92 {
+      i = decode_escape(j, i, &x)
+      if i == 0 { return 0 }
+    }
+    run = i
+    i = str_stop(j, i)
+  }
+  return 0
+}
+// How long the letter at i is, or 0 if it isn't UTF-8.
+fn utf8_len(j: Bytes, i: Number): Number {
+  imut a = j[i]
+  imut b = j[i + 1]
+  if a < 194 or a > 244 or b >> 6 != 2 { return 0 }
+  if a < 224 { return 2 }
+  imut c = j[i + 2]
+  if c >> 6 != 2 { return 0 }
+  if a < 240 { if (a == 224 and b < 160) or (a == 237 and b > 159) { return 0 }; return 3 }
+  if j[i + 3] >> 6 != 2 or (a == 240 and b < 144) or (a == 244 and b > 143) { return 0 }
+  return 4
+}
+fn hex_any(c: Number): Number { if c >= 65 and c <= 70 { return c - 55 }; return hex_value(c) }
+// The code unit of the escape \uXXXX whose digits start at i, or -1.
+fn hex4(j: Bytes, i: Number): Number {
+  mut v = 0
+  for k in 0..4 { imut d = hex_any(j[i + k]); if d > 15 { return -1 }; v = v * 16 + d }
+  return v
+}
+// decode_escape_with: a half of a pair that stands alone becomes U+FFFD.
+fn decode_escape(j: Bytes, i: Number, &x: Bytes): Number {
+  imut c = j[i + 1]
+  if c == 34 or c == 92 or c == 47 { x.push(c) }
+  else if c == 110 { x.push(10) }
+  else if c == 116 { x.push(9) }
+  else if c == 114 { x.push(13) }
+  else if c == 98 { x.push(8) }
+  else if c == 102 { x.push(12) }
+  else if c == 117 {
+    imut a = hex4(j, i + 2)
+    if a < 0 { return 0 }
+    if a < 55296 or a > 57343 { push_scalar(&x, a); return i + 6 }
+    if a < 56320 and j[i + 6] == 92 and j[i + 7] == 117 {
+      imut b = hex4(j, i + 8)
+      if b < 0 { return 0 }
+      if b >= 56320 and b <= 57343 { push_scalar(&x, 65536 + (a - 55296) * 1024 + b - 56320); return i + 12 }
+    }
+    push_scalar(&x, 65533)
+    return i + 6
+  }
+  else { return 0 }
+  return i + 2
+}
+fn push_scalar(&x: Bytes, c: Number) {
+  if c < 128 { x.push(c) }
+  else if c < 2048 { x.push(192 + (c >> 6)); x.push(128 + (c & 63)) }
+  else if c < 65536 { x.push(224 + (c >> 12)); x.push(128 + ((c >> 6) & 63)); x.push(128 + (c & 63)) }
+  else { x.push(240 + (c >> 18)); x.push(128 + ((c >> 12) & 63)); x.push(128 + ((c >> 6) & 63)); x.push(128 + (c & 63)) }
+}
+// pull_str_end: the same without the text.
+fn str_end(j: Bytes, at: Number): Number {
+  mut i = str_stop(j, at + 1)
+  while j[i] != 34 {
+    if j[i] >= 128 { imut n = utf8_len(j, i); if n == 0 { return 0 }; i += n }
+    else if j[i] == 92 {
+      imut c = j[i + 1]
+      if c == 117 { if hex4(j, i + 2) < 0 { return 0 }; i += 6 }
+      else if c == 34 or c == 92 or c == 47 or c == 110 or c == 116 or c == 114 or c == 98 or c == 102 { i += 2 }
+      else { return 0 }
+    }
+    else { return 0 }
+    if j[i] != 34 { i = str_stop(j, i) }
+  }
+  return i + 1
+}
+fn is_digit(c: Number): Bool => c >= 48 and c <= 57
+// scan_number_end
+fn number_end(j: Bytes, at: Number): Number {
+  mut p = at
+  if j[p] == 45 { p += 1 }
+  if not is_digit(j[p]) { return 0 }
+  if j[p] == 48 { p += 1 } else { while is_digit(j[p]) { p += 1 } }
+  if j[p] == 46 { p += 1; if not is_digit(j[p]) { return 0 }; while is_digit(j[p]) { p += 1 } }
+  if j[p] == 101 or j[p] == 69 {
+    p += 1
+    if j[p] == 43 or j[p] == 45 { p += 1 }
+    if not is_digit(j[p]) { return 0 }
+    while is_digit(j[p]) { p += 1 }
+  }
+  return p
+}
+// Pull.skip_value, and how far Pull.read_raw reads. A number with a 1 in front of it is one that the loader spelled out.
+fn skip_value(j: Bytes, at: Number, depth: Number): Number {
+  imut c = j[at]
+  if c == 34 { return str_end(j, at) }
+  if c == 45 or is_digit(c) { return number_end(j, at) }
+  if c == 1 { mut p = at + 1; while j[p] != 1 { p += 1 }; return p + 1 }
+  if c == 116 { if j.unpack("u32", at) == 1702195828 { return at + 4 }; return 0 }
+  if c == 102 { if j.unpack("u32", at + 1) == 1702063201 { return at + 5 }; return 0 }
+  if c == 110 { if j.unpack("u32", at) == 1819047278 { return at + 4 }; return 0 }
+  if (c != 123 and c != 91) or depth >= 128 { return 0 }
+  mut p = skip_ws(j, at + 1)
+  if j[p] == c + 2 { return p + 1 }
+  while true {
+    if c == 123 {
+      if j[p] != 34 { return 0 }
+      p = str_end(j, p)
+      if p == 0 { return 0 }
+      p = skip_ws(j, p)
+      if j[p] != 58 { return 0 }
+      p = skip_ws(j, p + 1)
+    }
+    p = skip_value(j, p, depth + 1)
+    if p == 0 { return 0 }
+    p = skip_ws(j, p)
+    if j[p] == c + 2 { return p + 1 }
+    if j[p] != 44 { return 0 }
+    p = skip_ws(j, p + 1)
+  }
+  return 0
+}
+
+// std.json.Cursor, over a value that was read before: the place of a field's value, or 0 if there is none, or null.
+fn opt_field(j: Bytes, at: Number, key: Bytes): Number {
+  if j[at] != 123 { return 0 }
+  mut p = skip_ws(j, at + 1)
+  while j[p] == 34 {
+    imut end = str_end(j, p)
+    imut v = skip_ws(j, skip_ws(j, end) + 1)
+    if j.slice(p + 1, end - 1) == key { if j[v] == 110 { return 0 }; return v }
+    p = skip_ws(j, skip_value(j, v, 0))
+    if j[p] != 44 { return 0 }
+    p = skip_ws(j, p + 1)
+  }
+  return 0
+}
+// Cursor.next_elem: where the first item of a list is, and the one after the item at `at`. 0: none.
+fn first_elem(j: Bytes, list: Number): Number {
+  if j[list] != 91 { return 0 }
+  imut p = skip_ws(j, list + 1)
+  if j[p] == 93 { return 0 }
+  return p
+}
+fn next_elem(j: Bytes, at: Number): Number {
+  imut p = skip_ws(j, skip_value(j, at, 0))
+  if j[p] != 44 { return 0 }
+  return skip_ws(j, p + 1)
+}

@@ -13,6 +13,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/mman.h>
+#endif
 
 size_t lube_max_items = LUBE_DEFAULT_MAX_ITEMS;
 size_t lube_max_bytes = LUBE_DEFAULT_MAX_BYTES;
@@ -33,6 +36,10 @@ typedef struct {
     void *slabs;                   /* the memory they come from (4 KB first slab per class, 32 KB after) */
     size_t live;                   /* objects currently alive in this thread */
     size_t vms;                    /* interpreters currently open in this thread */
+#ifdef __APPLE__
+#define KEPT 2
+    void *kept[KEPT];              /* large blocks of Bytes that were let go, newest first (see big_alloc) */
+#endif
     unsigned char cold[POOL_CLASSES + 1];  /* first 4 slabs per size class stay <= 960 B (TINY) */
 #if POOL_CLASSES > 0
     ObjList empty_list;            /* per-thread COW-shared empty [] (anchor rc=1, not counted in live) */
@@ -105,6 +112,169 @@ void *lube_block_realloc(void *p, size_t old, size_t size) {
     return n;
 }
 
+/* ---- what Bytes hold: a block, or (large ones, on macOS) pages of their own ----
+ * macOS's malloc keeps large freed blocks resident for later, without much of a limit: a program
+ * that reads a big file in pieces would seem to hold most of it. These pages go back to the system,
+ * but for the last few that were let go: mapping pages anew for each one costs more than a loop that
+ * makes Bytes should pay. */
+#ifdef __APPLE__
+#define BIG_BYTES ((size_t)256 << 10)
+#define HOT_KEEP  ((size_t)512 << 10)
+#define KEPT_MOST ((size_t)2 << 20)
+#define GROW_ROOM ((size_t)256 << 20)
+typedef struct { size_t room, most, dirty, reusable_len; } BigBlock;  /* 32B before the bytes: fit and high-water marks */
+
+/* (room more than size: Bytes that are growing. They start small, so how much of a kept block was used says nothing
+ * about how well it fits: any with that much room will do. A new one would have to be mapped page by page again.) */
+static void *big_alloc(MemPool *mp, size_t size, size_t room, int zero) {
+    for (int i = 0; i < KEPT; i++) {
+        BigBlock *b = (BigBlock *)mp->kept[i];
+        if (b && b->room >= size && (b->most / 2 <= size || (room > size && b->room >= room))) {
+            for (; i > 0; i--) mp->kept[i] = mp->kept[i - 1];
+            mp->kept[0] = NULL;
+#ifdef MADV_FREE_REUSE
+            if (b->reusable_len) {
+                madvise((char *)b + 16384, b->reusable_len, MADV_FREE_REUSE);
+                b->reusable_len = 0;
+            }
+#endif
+            b->dirty = b->most;
+            if (zero && b->dirty) {
+                memset(b + 1, 0, size < b->dirty ? size : b->dirty);
+                if (size >= b->dirty) b->dirty = 0;
+            }
+            if (size > b->most) b->most = size;
+            return b + 1;
+        }
+    }
+    size_t all = (room + sizeof(BigBlock) + 16383) & ~(size_t)16383;
+    BigBlock *b = (BigBlock *)lube_pages(all);
+    b->room = all - sizeof(BigBlock);
+    b->most = size;
+    b->dirty = 0;
+    b->reusable_len = 0;
+    return b + 1;
+}
+
+static void big_reclaim_pages(BigBlock *b) {
+#ifdef MADV_FREE_REUSABLE
+    if (b && !b->reusable_len && b->most > HOT_KEEP) {
+        size_t span = b->most + sizeof(BigBlock);
+        size_t aligned_end = (span + 16383) & ~(size_t)16383;
+        size_t full = b->room + sizeof(BigBlock);
+        if (aligned_end > full) aligned_end = full;
+        if (aligned_end > 16384) {
+            b->reusable_len = aligned_end - 16384;
+            madvise((char *)b + 16384, b->reusable_len, MADV_FREE_REUSABLE);
+        }
+    }
+#else
+    (void)b;
+#endif
+}
+
+static void big_unmap(void *block) {
+    if (block) lube_pages_free(block, ((BigBlock *)block)->room + sizeof(BigBlock));
+}
+
+static void big_free(MemPool *mp, void *p) {
+    BigBlock *b = (BigBlock *)p - 1;
+    b->dirty = b->most;
+    if (b->most <= KEPT_MOST) {  /* in place of the one kept longest */
+        if (mp->kept[0]) big_reclaim_pages((BigBlock *)mp->kept[0]);
+        void *old = mp->kept[KEPT - 1];
+        for (int i = KEPT - 1; i > 0; i--) mp->kept[i] = mp->kept[i - 1];
+        mp->kept[0] = b;
+        b = (BigBlock *)old;
+    }
+    big_unmap(b);
+}
+#endif
+
+void *lube_bytes_alloc(size_t size) {
+#ifdef __APPLE__
+    if (size >= BIG_BYTES) return big_alloc(&mem_pool, size, size, 0);
+#endif
+    return lube_block_alloc(size);
+}
+
+void *lube_bytes_zalloc(size_t size) {
+#ifdef __APPLE__
+    if (size >= BIG_BYTES) return big_alloc(&mem_pool, size, size, 1);
+#endif
+    if (size >= 32768) {
+        void *p = calloc(1, size);
+        if (!p) lube_out_of_memory();
+        return p;
+    }
+    void *p = lube_block_alloc(size);
+    if (size) memset(p, 0, size);
+    return p;
+}
+
+void lube_bytes_zero_gap(void *p, size_t cap, size_t from, size_t to) {
+    if (from >= to) return;
+#ifdef __APPLE__
+    if (cap >= BIG_BYTES) {
+        BigBlock *b = (BigBlock *)p - 1;
+        size_t end = to < b->dirty ? to : b->dirty;
+        if (from < end) memset((unsigned char *)p + from, 0, end - from);
+        return;
+    }
+#endif
+    (void)cap;
+    memset((unsigned char *)p + from, 0, to - from);
+}
+
+void lube_bytes_mark_dirty(void *p, size_t cap) {
+#ifdef __APPLE__
+    if (p && cap >= BIG_BYTES) {
+        BigBlock *b = (BigBlock *)p - 1;
+        if (cap > b->dirty) b->dirty = cap;
+        if (b->most > b->dirty) b->dirty = b->most;
+    }
+#else
+    (void)p;
+    (void)cap;
+#endif
+}
+
+static inline void bytes_free_to(MemPool *mp, void *p, size_t size) {
+#ifdef __APPLE__
+    if (size >= BIG_BYTES) {
+        big_free(mp, p);
+        return;
+    }
+#endif
+    block_free_to(mp, p, size);
+}
+
+void lube_bytes_free(void *p, size_t size) {
+    bytes_free_to(&mem_pool, p, size);
+}
+
+/* (`size` is never less than `old`.) */
+void *lube_bytes_realloc(void *p, size_t old, size_t size) {
+#ifdef __APPLE__
+    if (size >= BIG_BYTES) {
+        BigBlock *b = old >= BIG_BYTES ? (BigBlock *)p - 1 : NULL;
+        if (b && b->room >= size) {
+            if (size > b->most) b->most = size;
+            return p;
+        }
+        void *q = big_alloc(&mem_pool, size, size < GROW_ROOM ? GROW_ROOM : size, 0);
+        BigBlock *qb = (BigBlock *)q - 1;
+        if (old) {
+            memcpy(q, p, old);
+            if (old > qb->dirty) qb->dirty = old;
+        }
+        bytes_free_to(&mem_pool, p, old);
+        return q;
+    }
+#endif
+    return lube_block_realloc(p, old, size);
+}
+
 /* Frees this thread's slabs (when its interpreter ends: none of its
  * objects is left, and none went to another thread: isolates send copies). */
 void lube_pool_drain(void) {
@@ -113,6 +283,12 @@ void lube_pool_drain(void) {
     mp->empty_list.obj.rc = 0;
 #endif
     memset(mp->cold, 0, sizeof mp->cold);
+#ifdef __APPLE__
+    for (int i = 0; i < KEPT; i++) {
+        big_unmap(mp->kept[i]);
+        mp->kept[i] = NULL;
+    }
+#endif
     for (int c = 1; c <= POOL_CLASSES; c++) mp->pool[c] = NULL;
     while (mp->slabs) {
         void *next = *(void **)mp->slabs;
@@ -309,7 +485,7 @@ void obj_destroy(Obj *first) {
             }
         } else if (o->type == OBJ_BYTES) {
             ObjBytes *b = (ObjBytes *)o;
-            block_free_to(mp, b->data, b->cap);
+            bytes_free_to(mp, b->data, b->cap);
         } else if (o->type == OBJ_FOREIGN) {  /* a plugin's: it lets go of what it holds (a file closes) */
             lube_foreign_free((ObjForeign *)o);
         } else if (o->type == OBJ_CHANNEL) {  /* shared between isolates: counted apart */

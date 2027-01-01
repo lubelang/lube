@@ -1,0 +1,143 @@
+// funcs.blood: what the functions of the SQL do with single values. (Those that the ten questions reach; the others are
+// known to the parser, and encode() says that they aren't ported.)
+import "value"
+
+imut OPS = {And: 1, Or: 2, Not: 3, Eq: 4, Ne: 5, Lt: 6, Le: 7, Gt: 8, Ge: 9, In: 10, NotIn: 11, IsNull: 12, IsNotNull: 13, If: 14,
+  Coalesce: 15, ToNum: 16, ToInt: 17, ToDate: 18, ToTime: 19, StartOf: 20, UnixMilli: 21, Now: 22}
+imut UNITS = {"second": 1, "minute": 2, "5 minutes": 3, "10 minutes": 4, "15 minutes": 5, "hour": 6, "day": 7, "week": 8,
+  "week from sunday": 9, "month": 10, "quarter": 11, "year": 12}
+
+// The value of call e (in the plan p) of the n values at a.
+fn call(&h: Bytes, p: Bytes, e: Number, a: Number, n: Number, to: Number) {
+  imut f = p.unpack("u32", e + 4)
+  if f == 4 { if h[a] == NULL and h[a + 16] == NULL { set_bool(&h, to, true) } else { compare(&h, p, a, a + 16, 2, to) } }
+  else if f == 20 {
+    imut t = as_time(h, p, a)
+    if t == NONE { set_cell(&h, to, NULL, 0) } else { start_of(&h, zone_local(p, t), p.unpack("f64", e + 16), to) }
+  }
+  else if f == 16 { imut x = value_num(h, a); if x == NONE { set_cell(&h, to, NULL, 0) } else { set_cell(&h, to, NUM, x) } }
+  else if f == 1 { for i in 0..n { if not value_truth(h, a + i * 16) { set_bool(&h, to, false); return } }; set_bool(&h, to, true) }
+  else if f == 2 { for i in 0..n { if value_truth(h, a + i * 16) { set_bool(&h, to, true); return } }; set_bool(&h, to, false) }
+  else if f == 3 { if h[a] == NULL { set_cell(&h, to, NULL, 0) } else { set_bool(&h, to, not value_truth(h, a)) } }
+  // As in PostHog, nothing is different from everything but nothing, and never more or less.
+  else if f == 5 {
+    imut one = h[a] == NULL
+    imut two = h[a + 16] == NULL
+    if one != two { set_bool(&h, to, true) } else { compare(&h, p, a, a + 16, 5, to) }
+  }
+  else if f == 6 { compare(&h, p, a, a + 16, 1, to) }
+  else if f == 7 { compare(&h, p, a, a + 16, 3, to) }
+  else if f == 8 { compare(&h, p, a, a + 16, 4, to) }
+  else if f == 9 { compare(&h, p, a, a + 16, 6, to) }
+  else if f == 10 or f == 11 {
+    if h[a] == NULL { set_bool(&h, to, f == 11); return }
+    for i in 1..n {
+      compare(&h, p, a, a + i * 16, 2, to)
+      if value_truth(h, to) { set_bool(&h, to, f == 10); return }
+    }
+    set_bool(&h, to, f == 11)
+  }
+  else if f == 12 { set_bool(&h, to, h[a] == NULL) }
+  else if f == 13 { set_bool(&h, to, h[a] != NULL) }
+  else if f == 14 { if value_truth(h, a) { clone_cell(&h, to, a + 16) } else { clone_cell(&h, to, a + 32) } }
+  else if f == 15 {
+    for i in 0..n { if h[a + i * 16] != NULL { clone_cell(&h, to, a + i * 16); return } }
+    set_cell(&h, to, NULL, 0)
+  }
+  else if f == 17 {
+    imut x = value_num(h, a)
+    if x == NONE { set_cell(&h, to, NULL, 0) } else if x < 0 { set_cell(&h, to, NUM, ceil(x)) } else { set_cell(&h, to, NUM, floor(x)) }
+  }
+  else if f == 22 { set_cell(&h, to, TIME, zone_local(p, p.unpack("f64", 96))) }
+  else {                                           // 18, 19 and 21: a time
+    imut t = as_time(h, p, a)
+    if t == NONE { set_cell(&h, to, NULL, 0) }
+    else if f == 18 { set_cell(&h, to, DAY, floor_div(zone_local(p, t), DAY_MS) * DAY_MS) }
+    else if f == 19 { set_cell(&h, to, TIME, zone_local(p, t)) }
+    else { set_cell(&h, to, NUM, t) }
+  }
+}
+
+// `ok`: the sum of 1 (less), 2 (equal) and 4 (greater) that count as true.
+fn compare(&h: Bytes, p: Bytes, a: Number, b: Number, ok: Number, to: Number) {
+  imut s = h[a]
+  imut t = h[b]
+  if s == NULL or t == NULL { set_bool(&h, to, false); return }
+  // Text next to a time is a time: timestamp > '2026-12-01'.
+  if (s == TIME or s == DAY) and t == TEXT {
+    imut wall = wall_time(h, p, b)
+    if wall == NONE { set_bool(&h, to, false); return }
+    imut v = heap_take(&h, 4)
+    set_cell(&h, v, TIME, wall)
+    compare(&h, p, a, v, ok, to)
+    heap_give(&h, v, 4)
+    return
+  }
+  if s == TEXT and (t == TIME or t == DAY) {
+    imut wall = wall_time(h, p, a)
+    if wall == NONE { set_bool(&h, to, false); return }
+    imut v = heap_take(&h, 4)
+    set_cell(&h, v, TIME, wall)
+    compare(&h, p, v, b, ok, to)
+    heap_give(&h, v, 4)
+    return
+  }
+  if value_same(h, a, b) { set_bool(&h, to, ok & 2 != 0); return }
+  // A number next to text that isn't one is only ever different.
+  imut n = s == NUM
+  imut m = t == NUM
+  if n != m and (value_num(h, a) == NONE or value_num(h, b) == NONE) { set_bool(&h, to, ok & 5 == 5); return }
+  set_bool(&h, to, (ok >> (value_order(h, a, b) + 1)) & 1 == 1)
+}
+
+// A value as a moment, in UTC. Times in questions are in local time, so that `today` means today.
+fn as_time(h: Bytes, p: Bytes, v: Number): Number {
+  imut tag = h[v]
+  if tag == TIME or tag == DAY { return zone_utc(p, cell_num(h, v)) }
+  if tag == NUM {
+    mut x = cell_num(h, v)
+    if x < 100000000000 { x = x * 1000 }
+    if x < 0 { return ceil(max(x, -FAR)) }
+    return floor(min(x, FAR))
+  }
+  if tag == TEXT {
+    imut t = read_date(h, cell_at(h, v), cell_at(h, v) + cell_len(h, v))
+    if t == NONE { return NONE }
+    imut ms = floor(t / 2)
+    if ms * 2 != t { return ms }                    // with a zone in it, a time is exact
+    return zone_utc(p, ms)
+  }
+  return NONE
+}
+// What the clock says at the moment that some text is about.
+fn wall_time(h: Bytes, p: Bytes, v: Number): Number {
+  imut t = read_date(h, cell_at(h, v), cell_at(h, v) + cell_len(h, v))
+  if t == NONE { return NONE }
+  imut ms = floor(t / 2)
+  if ms * 2 != t { return zone_local(p, ms) }
+  return ms
+}
+
+fn floor_to(x: Number, step: Number): Number => floor_div(x, step) * step
+// The start of the minute, hour, day … that a local time is in.
+fn start_of(&h: Bytes, local: Number, unit: Number, to: Number) {
+  imut c = heap_take(&h, 6)
+  civil_of(&h, c, local)
+  imut year = h.unpack("f64", c)
+  imut month = h.unpack("f64", c + 8)
+  imut weekday = h.unpack("f64", c + 48)
+  heap_give(&h, c, 6)
+  if unit == 1 { set_cell(&h, to, TIME, floor_to(local, 1000)) }
+  else if unit == 2 { set_cell(&h, to, TIME, floor_to(local, 60000)) }
+  else if unit == 3 { set_cell(&h, to, TIME, floor_to(local, 300000)) }
+  else if unit == 4 { set_cell(&h, to, TIME, floor_to(local, 600000)) }
+  else if unit == 5 { set_cell(&h, to, TIME, floor_to(local, 900000)) }
+  else if unit == 6 { set_cell(&h, to, TIME, floor_to(local, 3600000)) }
+  else if unit == 7 { set_cell(&h, to, DAY, floor_to(local, DAY_MS)) }
+  else if unit == 8 { set_cell(&h, to, DAY, floor_to(local, DAY_MS) - (weekday - 1) * DAY_MS) }
+  else if unit == 9 { set_cell(&h, to, DAY, floor_to(local, DAY_MS) - weekday % 7 * DAY_MS) }
+  else if unit == 10 { set_cell(&h, to, DAY, days_from_civil(year, month, 1) * DAY_MS) }
+  else if unit == 11 { set_cell(&h, to, DAY, days_from_civil(year, floor((month - 1) / 3) * 3 + 1, 1) * DAY_MS) }
+  else if unit == 12 { set_cell(&h, to, DAY, days_from_civil(year, 1, 1) * DAY_MS) }
+  else { set_cell(&h, to, NULL, 0) }
+}

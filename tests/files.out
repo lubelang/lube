@@ -9,6 +9,9 @@ Bytes(00) 20
  tw
 ["0-first", "a", "scores.sav"]
 [10, 2.5, -7] 30
+65535 65536 true
+65536 65537 true
+200001 200002 true
 one
 two
 

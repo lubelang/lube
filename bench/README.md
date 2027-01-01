@@ -67,3 +67,12 @@ python3 bench/large_app/run.py --runs 5
 ```
 
 See `large_app/REPORT.md` and `large_app/results.json` for the complete claim-by-claim empirical refutation and hardware counter tables.
+
+`vs_bloodstat/` is the two busiest paths of Bloodstat, an analytics server
+written in Blood, ported to Lube twice: function by function, and tuned.
+They import a million events and answer ten questions about them. The runner
+checks that all write the same files and give the same answers:
+
+```sh
+python3 bench/vs_bloodstat/run.py --bloodstat ./bloodstat --lube ./lube --events ev.jsonl --tmp DIR
+```

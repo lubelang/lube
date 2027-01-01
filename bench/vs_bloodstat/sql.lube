@@ -1,0 +1,530 @@
+// sql.blood: the SQL people ask questions in. It is a part of HogQL, which is a part of ClickHouse SQL.
+import "funcs"
+
+class Expr {
+  mut kind = 0                                     // LIT, CALL, ... as in engine.lube; and those below
+  mut f = ""                                       // the function's name in OPS, or the aggregate's number as text
+  mut i = 0                                        // which field, group, total or column
+  mut text = ""                                    // a name; a literal's text
+  mut tag = 48                                     // what a literal is
+  mut x = 0                                        // its number; an aggregate's parameter
+  mut args = List
+  mut only = List
+}
+imut PROP = 7
+imut PERSON_PROP = 8
+imut NAME = 9
+imut STAR = 10
+imut F_EVENT = 0
+imut F_DISTINCT = 2
+imut F_SESSION = 4
+fn lit_null(): Expr => Expr()
+fn lit_num(x: Number): Expr { mut e = Expr(); e.tag = NUM; e.x = x; return e }
+fn lit_bool(x: Bool): Expr { mut e = Expr(); e.tag = BOOL; if x { e.x = 1 }; return e }
+fn lit_text(s: str): Expr { mut e = Expr(); e.tag = TEXT; e.text = s; return e }
+fn a_call(f: str, args: List): Expr { mut e = Expr(); e.kind = 1; e.f = f; e.args = args; return e }
+fn a_field(i: Number): Expr { mut e = Expr(); e.kind = 4; e.i = i; return e }
+fn a_name(kind: Number, s: str): Expr { mut e = Expr(); e.kind = kind; e.text = s; return e }
+fn is_call(e: Expr, f: str): Bool => e.kind == 1 and e.f == f
+fn is_text(e: Expr): Bool => e.kind == 0 and e.tag == TEXT
+fn is_num(e: Expr): Bool => e.kind == 0 and e.tag == NUM
+
+class Query {
+  mut items = List                                 // each: expression, name
+  mut from = "events"                              // "events", "sub", "table" or "nothing"
+  mut inner = List                                 // (the question inside)
+  mut filter = List                                // (none, or one)
+  mut groups = List
+  mut having = List
+  mut order = List                                 // each: expression, whether the largest comes first
+  mut limit = -1
+  mut offset = 0
+  mut distinct = false
+}
+
+// A token is [kind, text or number, from, to].
+imut WORD = 0
+imut QUOTED = 1
+imut STRING = 2
+imut DIGITS = 3
+imut SYM = 4
+imut END = 5
+fn is_word_start(c: Number): Bool => (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95 or c == 36 or c >= 128
+// Where the word that begins at i ends, or the number.
+fn word_end(b: Bytes, i: Number): Number { mut j = i; while j < len(b) and (is_word_start(b[j]) or (b[j] >= 48 and b[j] <= 57)) { j += 1 }; return j }
+fn digits_end(b: Bytes, i: Number): Number {
+  mut j = i
+  while j < len(b) and ((b[j] >= 48 and b[j] <= 57) or b[j] == 46 or b[j] == 95) { j += 1 }
+  if j < len(b) and (b[j] == 101 or b[j] == 69) {
+    j += 1
+    if j < len(b) and (b[j] == 45 or b[j] == 43) { j += 1 }
+    while j < len(b) and b[j] >= 48 and b[j] <= 57 { j += 1 }
+  }
+  return j
+}
+fn skip_space(b: Bytes, i: Number): Number { mut j = i; while j < len(b) and (b[j] == 32 or b[j] == 10 or b[j] == 9 or b[j] == 13 or b[j] == 59) { j += 1 }; return j }
+fn is_digit(c: Number): Bool => c >= 48 and c <= 57
+imut TWO = {"<=": 1, ">=": 1, "!=": 1, "<>": 1, "==": 1, "||": 1, "::": 1}
+fn lex(s: str): List {
+  imut b = Bytes(s)
+  imut n = len(b)
+  mut out = []
+  mut i = skip_space(b, 0)
+  while i < n {
+    imut c = b[i]
+    imut at = i
+    if c == 45 and i + 1 < n and b[i + 1] == 45 { while i < n and b[i] != 10 { i += 1 } }
+    else if is_word_start(c) { i = word_end(b, i); out.push([WORD, s.slice(at, i), at, i]) }
+    else if is_digit(c) or (c == 46 and i + 1 < n and is_digit(b[i + 1])) {
+      i = digits_end(b, i)
+      out.push([DIGITS, num(s.slice(at, i).replace("_", "")), at, i])
+    }
+    else if c == 39 or c == 34 or c == 96 {
+      mut text = Bytes()
+      i += 1
+      while true {
+        if i >= n { error("A quote is opened here and never closed.") }
+        if b[i] == 92 and i + 1 < n {
+          // LIKE needs to see that this isn't any letter: 'a\_b'.
+          imut x = b[i + 1]
+          if x == 95 or x == 37 { text.push(92) }
+          if x == 110 { text.push(10) } else if x == 116 { text.push(9) } else { text.push(x) }
+          i += 2
+        }
+        else if b[i] == c {
+          if i + 1 < n and b[i + 1] == c { text.push(c); i += 2 } else { i += 1; break }
+        }
+        else { imut from = i; while i < n and b[i] != c and b[i] != 92 { i += 1 }; text.push(b.slice(from, i)) }
+      }
+      if c == 39 { out.push([STRING, text.decode(), at, i]) } else { out.push([QUOTED, text.decode(), at, i]) }
+    }
+    else {
+      i += 1
+      if i < n and has(TWO, s.slice(at, i + 1)) { i += 1 }
+      imut sym = s.slice(at, i)
+      if i - at == 1 and not "()[],.*+-/%=<>".contains(sym) { error("This sign has no meaning here: {sym}") }
+      out.push([SYM, sym, at, i])
+    }
+    i = skip_space(b, i)
+  }
+  out.push([END, "", n, n])
+  return out
+}
+
+imut CLAUSES = {FROM: 1, WHERE: 1, PREWHERE: 1, GROUP: 1, HAVING: 1, ORDER: 1, LIMIT: 1, OFFSET: 1, AS: 1, ASC: 1, DESC: 1, AND: 1, OR: 1, NOT: 1,
+  IN: 1, IS: 1, LIKE: 1, ILIKE: 1, BETWEEN: 1, THEN: 1, ELSE: 1, END: 1, WHEN: 1, NULLS: 1, UNION: 1, JOIN: 1, LEFT: 1, INNER: 1}
+fn is_clause(w: str): Bool => has(CLAUSES, upper(w))
+imut WORD_OPS = {OR: ["Or", 1], AND: ["And", 2], IS: ["IsNull", 4], IN: ["In", 4], LIKE: ["Like", 4], ILIKE: ["ILike", 4], BETWEEN: ["Ge", 4],
+  NOT: ["Not", 4], DIV: ["IntDiv", 6]}
+imut SYM_OPS = {"=": ["Eq", 4], "==": ["Eq", 4], "!=": ["Ne", 4], "<>": ["Ne", 4], "<": ["Lt", 4], "<=": ["Le", 4], ">": ["Gt", 4], ">=": ["Ge", 4],
+  "||": ["Concat", 5], "+": ["Add", 5], "-": ["Sub", 5], "*": ["Mul", 6], "/": ["Div", 6], "%": ["Mod", 6]}
+// Aggregates: their number (Count, Uniq, Sum, Avg, Min, Max, Any, ArgMax, ArgMin, Quantile, List, UniqList, Steps, StepTimes) and parameter.
+imut AGGREGATES = {count: [0, 0], uniq: [1, 0], uniqexact: [1, 0], uniqhll12: [1, 0], uniqcombined: [1, 0], sum: [2, 0], avg: [3, 0], min: [4, 0],
+  max: [5, 0], any: [6, 0], any_value: [6, 0], anylast: [7, 0], argmax: [7, 0], argmin: [8, 0], median: [9, 0.5], quantile: [9, 0.5],
+  quantileexact: [9, 0.5], p50: [9, 0.5], p75: [9, 0.75], p90: [9, 0.9], p95: [9, 0.95], p99: [9, 0.99], grouparray: [10, 0], array_agg: [10, 0],
+  groupuniqarray: [11, 0], windowfunnel: [12, 0], windowfunneltimes: [13, 0]}
+imut STARTS = {tostartofminute: "minute", tostartoffiveminutes: "5 minutes", tostartoffiveminute: "5 minutes", tostartoftenminutes: "10 minutes",
+  tostartoffifteenminutes: "15 minutes", tostartofhour: "hour", tostartofday: "day", tostartofweek: "week", tomonday: "week", tostartofmonth: "month",
+  tostartofquarter: "quarter", tostartofyear: "year"}
+// Functions by their names in small letters, with the fewest and most values they take.
+imut FUNCTIONS = {"and": ["And", 2, 99], "or": ["Or", 2, 99], "not": ["Not", 1, 1], equals: ["Eq", 2, 2], notequals: ["Ne", 2, 2], less: ["Lt", 2, 2],
+  greater: ["Gt", 2, 2], plus: ["Add", 2, 2], minus: ["Sub", 2, 2], multiply: ["Mul", 2, 2], divide: ["Div", 2, 2], modulo: ["Mod", 2, 2],
+  mod: ["Mod", 2, 2], intdiv: ["IntDiv", 2, 2], like: ["Like", 2, 2], ilike: ["ILike", 2, 2], match: ["Match", 2, 2], isnull: ["IsNull", 1, 1],
+  isnotnull: ["IsNotNull", 1, 1], "if": ["If", 3, 3], multiif: ["MultiIf", 3, 99], coalesce: ["Coalesce", 1, 99], ifnull: ["Coalesce", 1, 99],
+  nullif: ["NullIf", 2, 2], empty: ["Empty", 1, 1], notempty: ["NotEmpty", 1, 1], tostring: ["ToText", 1, 1], tofloat: ["ToNum", 1, 2],
+  tofloat64: ["ToNum", 1, 2], tofloat32: ["ToNum", 1, 2], todecimal: ["ToNum", 1, 2], tofloatorzero: ["ToNum", 1, 2], tofloatornull: ["ToNum", 1, 2],
+  toint: ["ToInt", 1, 1], toint64: ["ToInt", 1, 1], toint32: ["ToInt", 1, 1], touint64: ["ToInt", 1, 1], touint32: ["ToInt", 1, 1],
+  tointorzero: ["ToInt", 1, 1], todate: ["ToDate", 1, 2], date: ["ToDate", 1, 2], todatetime: ["ToTime", 1, 3], todatetime64: ["ToTime", 1, 3],
+  parsedatetimebesteffort: ["ToTime", 1, 3], datetrunc: ["StartOf", 2, 2], date_trunc: ["StartOf", 2, 2], tohour: ["HourOf", 1, 1],
+  tominute: ["MinuteOf", 1, 1], todayofweek: ["WeekdayOf", 1, 2], todayofmonth: ["DayOf", 1, 1], tomonth: ["MonthOf", 1, 1], toyear: ["YearOf", 1, 1],
+  datediff: ["DateDiff", 3, 3], date_diff: ["DateDiff", 3, 3], tounixtimestamp: ["Unix", 1, 1], tounixtimestamp64milli: ["UnixMilli", 1, 1],
+  now: ["Now", 0, 1], today: ["Today", 0, 0], yesterday: ["Yesterday", 0, 0], lower: ["Lower", 1, 1], upper: ["Upper", 1, 1], length: ["Length", 1, 1],
+  concat: ["Concat", 1, 99], substring: ["Substring", 2, 3], substr: ["Substring", 2, 3], replace: ["Replace", 3, 3], replaceall: ["Replace", 3, 3],
+  replaceone: ["ReplaceOne", 3, 3], trim: ["Trim", 1, 1], startswith: ["StartsWith", 2, 2], endswith: ["EndsWith", 2, 2], position: ["Position", 2, 2],
+  domain: ["Domain", 1, 1], domainwithoutwww: ["BareDomain", 1, 1], path: ["Path", 1, 1], cutquerystring: ["CutQuery", 1, 1],
+  cutquerystringandfragment: ["CutAll", 1, 1], splitbychar: ["Split", 2, 2], splitbystring: ["Split", 2, 2], round: ["Round", 1, 2],
+  floor: ["Floor", 1, 1], ceil: ["Ceil", 1, 1], ceiling: ["Ceil", 1, 1], abs: ["Abs", 1, 1], sqrt: ["Sqrt", 1, 1], log: ["Log", 1, 1],
+  ln: ["Log", 1, 1], least: ["Least", 1, 99], greatest: ["Greatest", 1, 99], pow: ["Pow", 2, 2], power: ["Pow", 2, 2],
+  jsonextractstring: ["Json", 1, 9], jsonextractraw: ["Json", 1, 9], jsonextractfloat: ["Json", 1, 9], jsonextractint: ["Json", 1, 9],
+  jsonextractbool: ["Json", 1, 9], jsonextract: ["Json", 1, 9]}
+
+class Parser {
+  mut text = ""
+  mut toks = List
+  mut i = 0
+  mut tables = {}                                  // names for the table that people put before a column
+  mut depth = 0
+  constructor(text) { this.text = text; this.toks = lex(text) }
+  fn wrong(why) {
+    imut t = this.toks[this.i]
+    mut found = "the end"
+    if t[0] != END { found = "`" + this.text.slice(t[2], t[3]) + "`" }
+    error("{why}, but found {found}.")
+  }
+  fn word_at(i, w) { if i >= len(this.toks) { return false }; imut t = this.toks[i]; return t[0] == WORD and upper(t[1]) == w }
+  fn is_word(w) => this.word_at(this.i, w)
+  fn is_sym(s) { imut t = this.toks[this.i]; return t[0] == SYM and t[1] == s }
+  fn take_word(w) { imut yes = this.word_at(this.i, w); if yes { this.i += 1 }; return yes }
+  fn take_sym(s) { imut yes = this.is_sym(s); if yes { this.i += 1 }; return yes }
+  fn need_word(w) { if not this.take_word(w) { this.wrong("I expected {w}") } }
+  fn need_sym(s) { if not this.take_sym(s) { this.wrong("I expected `{s}`") } }
+  fn plain_word() { imut t = this.toks[this.i]; return t[0] == WORD and not is_clause(t[1]) }
+
+  fn query() {
+    this.depth += 1
+    if this.depth > 8 { this.wrong("There are too many questions inside each other") }
+    mut q = Query()
+    this.need_word("SELECT")
+    q.distinct = this.take_word("DISTINCT")
+    // The names of tables come after the columns that use them.
+    imut start = this.i
+    this.find_tables()
+    this.i = start
+    while true {
+      imut at = this.toks[this.i][2]
+      imut e = this.expr(0)
+      imut end = this.toks[this.i - 1][3]
+      mut name = ""
+      if this.take_word("AS") or this.plain_word() { name = this.name() } else { name = title_of(e, this.text.slice(at, end)) }
+      q.items.push([e, name])
+      if not this.take_sym(",") { break }
+    }
+    if this.take_word("FROM") {
+      if this.take_sym("(") { q.from = "sub"; q.inner = [this.query()]; this.need_sym(")") }
+      else { q.from = lower(this.name()) }
+      if this.take_word("AS") or this.plain_word() { this.name() }
+    } else { q.from = "nothing" }
+    if this.take_word("WHERE") or this.take_word("PREWHERE") { q.filter = [this.expr(0)] }
+    if this.take_word("GROUP") {
+      this.need_word("BY")
+      while true { q.groups.push(this.expr(0)); if not this.take_sym(",") { break } }
+    }
+    if this.take_word("HAVING") { q.having = [this.expr(0)] }
+    if this.take_word("ORDER") {
+      this.need_word("BY")
+      while true {
+        imut e = this.expr(0)
+        imut down = this.take_word("DESC")
+        if not down { this.take_word("ASC") }
+        if this.take_word("NULLS") and not this.take_word("LAST") { this.need_word("FIRST") }
+        q.order.push([e, down])
+        if not this.take_sym(",") { break }
+      }
+    }
+    if this.take_word("LIMIT") {
+      q.limit = this.count()
+      if this.take_sym(",") { q.offset = q.limit; q.limit = this.count() }
+    }
+    if this.take_word("OFFSET") { q.offset = this.count() }
+    this.depth -= 1
+    return q
+  }
+  // Notes the short names of tables, as in `FROM events e`.
+  fn find_tables() {
+    mut deep = 0
+    this.tables["events"] = 1
+    while this.toks[this.i][0] != END {
+      if this.is_sym("(") { deep += 1 }
+      if this.is_sym(")") { if deep == 0 { return }; deep -= 1 }
+      if deep == 0 and this.is_word("FROM") {
+        this.i += 1
+        if this.is_sym("(") {
+          mut open = 0
+          while true {
+            if this.is_sym("(") { open += 1 }
+            if this.is_sym(")") { open -= 1 }
+            if open == 0 or this.toks[this.i][0] == END { break }
+            this.i += 1
+          }
+        }
+        if this.toks[this.i][0] == END { return }
+        this.i += 1
+        this.take_word("AS")
+        if this.plain_word() { this.tables[this.toks[this.i][1]] = 1 }
+        return
+      }
+      this.i += 1
+    }
+  }
+  fn name() {
+    imut t = this.toks[this.i]
+    if t[0] > STRING { this.wrong("I expected a name") }
+    this.i += 1
+    return t[1]
+  }
+  fn count() {
+    imut t = this.toks[this.i]
+    if t[0] != DIGITS { this.wrong("I expected a number") }
+    this.i += 1
+    return max(floor(t[1]), 0)
+  }
+  // Reads an expression. `least` is how tightly an operator has to bind to belong to it.
+  fn expr(least) {
+    this.depth += 1
+    if this.depth > 60 { this.wrong("This is too deep") }
+    mut left = this.start()
+    while true {
+      imut t = this.toks[this.i]
+      mut op = []
+      if t[0] == WORD { op = get(WORD_OPS, upper(t[1]), []) } else if t[0] == SYM { op = get(SYM_OPS, t[1], []) }
+      if len(op) == 0 or op[1] <= least { break }
+      if t[0] == WORD and op[1] == 4 { left = this.worded(left); continue }
+      this.i += 1
+      left = a_call(op[0], [left, this.expr(op[1])])
+    }
+    this.depth -= 1
+    return left
+  }
+  // IS NULL, [NOT] IN, [NOT] LIKE, [NOT] BETWEEN.
+  fn worded(left) {
+    if this.take_word("IS") {
+      imut no = this.take_word("NOT")
+      this.need_word("NULL")
+      if no { return a_call("IsNotNull", [left]) }
+      return a_call("IsNull", [left])
+    }
+    imut no = this.take_word("NOT")
+    if this.take_word("IN") {
+      if this.is_word("COHORT") or (this.is_sym("(") and this.word_at(this.i + 1, "SELECT")) { error("not ported: IN (SELECT ...) and IN COHORT") }
+      mut args = [left]
+      if this.take_sym("(") { while true { args.push(this.expr(0)); if not this.take_sym(",") { break } }; this.need_sym(")") }
+      else if this.take_sym("[") { while true { args.push(this.expr(0)); if not this.take_sym(",") { break } }; this.need_sym("]") }
+      else { args.push(this.expr(4)) }
+      if no { return a_call("NotIn", args) }
+      return a_call("In", args)
+    }
+    if this.take_word("LIKE") { if no { return a_call("NotLike", [left, this.expr(4)]) }; return a_call("Like", [left, this.expr(4)]) }
+    if this.take_word("ILIKE") { if no { return a_call("NotILike", [left, this.expr(4)]) }; return a_call("ILike", [left, this.expr(4)]) }
+    if this.take_word("BETWEEN") {
+      imut low = this.expr(4)
+      this.need_word("AND")
+      imut both = a_call("And", [a_call("Ge", [left, low]), a_call("Le", [left, this.expr(4)])])
+      if no { return a_call("Not", [both]) }
+      return both
+    }
+    this.wrong("I expected IN, LIKE or BETWEEN")
+    return left
+  }
+  fn start() {
+    mut e = this.simple()
+    while true {
+      if this.take_sym("::") { e = cast(e, this.name()) }
+      else if this.is_sym("[") or this.is_sym(".") {
+        // A value inside JSON, as in properties.address.city.
+        if not (e.kind == PROP or e.kind == PERSON_PROP or e.kind == NAME or is_call(e, "Json")) { break }
+        imut dot = this.take_sym(".")
+        if not dot { this.need_sym("[") }
+        imut t = this.toks[this.i]
+        if t[0] == DIGITS { this.i += 1; e = a_call("Json", [e, lit_num(t[1])]) } else { e = a_call("Json", [e, lit_text(this.name())]) }
+        if not dot { this.need_sym("]") }
+      }
+      else { break }
+    }
+    return e
+  }
+  fn simple() {
+    if this.take_sym("(") {
+      if this.is_word("SELECT") { this.wrong("I can't use another question as a value yet") }
+      imut e = this.expr(0)
+      this.need_sym(")")
+      return e
+    }
+    if this.take_sym("-") { return a_call("Neg", [this.expr(6)]) }
+    if this.take_sym("+") { return this.expr(6) }
+    if this.take_sym("*") { return a_name(STAR, "") }
+    imut t = this.toks[this.i]
+    if t[0] == DIGITS { this.i += 1; return lit_num(t[1]) }
+    if t[0] == STRING { this.i += 1; return lit_text(t[1]) }
+    if t[0] == QUOTED { this.i += 1; return this.column(t[1]) }
+    if t[0] != WORD { this.wrong("I expected a value") }
+    imut word = t[1]
+    imut next = this.toks[this.i + 1]
+    imut next_is_call = next[0] == SYM and next[1] == "("
+    imut up = upper(word)
+    if is_clause(word) and up != "NOT" { this.wrong("I expected a value") }
+    this.i += 1
+    if up == "NOT" { return a_call("Not", [this.expr(3)]) }
+    if up == "NULL" { return lit_null() }
+    if up == "TRUE" { return lit_bool(true) }
+    if up == "FALSE" { return lit_bool(false) }
+    if up == "INTERVAL" { return this.interval() }
+    if up == "CASE" { return this.case_when() }
+    if up == "TODAY" and not next_is_call { return a_call("Today", []) }
+    if next_is_call { return this.call(word) }
+    return this.column(word)
+  }
+  // INTERVAL 7 DAY, or INTERVAL '7 days'.
+  fn interval() {
+    imut t = this.toks[this.i]
+    if t[0] == STRING {
+      imut parts = t[1].trim().split(" ")
+      if len(parts) != 2 { this.wrong("I expected something like '7 days'") }
+      this.i += 1
+      return a_call("Span", [lit_num(num(parts[0])), lit_text(parts[1])])
+    }
+    imut n = this.expr(6)
+    return a_call("Span", [n, lit_text(this.name())])
+  }
+  fn case_when() {
+    mut what = []
+    if not this.is_word("WHEN") { what = [this.expr(0)] }
+    mut args = []
+    while this.take_word("WHEN") {
+      imut when = this.expr(0)
+      if len(what) > 0 { args.push(a_call("Eq", [what[0], when])) } else { args.push(when) }
+      this.need_word("THEN")
+      args.push(this.expr(0))
+    }
+    if this.take_word("ELSE") { args.push(this.expr(0)) } else { args.push(lit_null()) }
+    this.need_word("END")
+    return a_call("MultiIf", args)
+  }
+  // A column by its name.
+  fn column(called) {
+    mut name = called
+    // Leave out the name of the table.
+    if this.is_sym(".") and has(this.tables, name) and name != "person" and name != "properties" {
+      this.i += 1
+      if this.take_sym("*") { return a_name(STAR, "") }
+      name = this.name()
+    }
+    imut low = lower(name)
+    if low == "event" { return a_field(F_EVENT) }
+    if low == "timestamp" { return a_field(1) }
+    if low == "distinct_id" { return a_field(F_DISTINCT) }
+    if low == "person_id" { return a_field(3) }
+    if low == "uuid" { return a_field(5) }
+    if low == "$session_id" or low == "session_id" { return a_field(F_SESSION) }
+    if low == "elements_chain" { return a_name(PROP, "$elements_chain") }
+    if low == "properties" {
+      if this.is_sym(".") or this.is_sym("[") { return property(this.key()) }
+      return a_name(PROP, "*")
+    }
+    if low == "person" {
+      if this.take_sym(".") {
+        if this.take_word("ID") { return a_field(3) }
+        this.need_word("PROPERTIES")
+        return a_name(PERSON_PROP, this.key())
+      }
+      return a_field(3)
+    }
+    if name.starts_with("$") { return property(name) }
+    return a_name(NAME, name)
+  }
+  // .key or ['key'].
+  fn key() {
+    if this.take_sym(".") { return this.name() }
+    this.need_sym("[")
+    imut key = this.name()
+    this.need_sym("]")
+    return key
+  }
+  // A function and what is between its parentheses.
+  fn call(name) {
+    imut low = lower(name)
+    this.need_sym("(")
+    // extract(hour FROM timestamp)
+    if low == "extract" and this.word_at(this.i + 1, "FROM") {
+      imut unit = lower(this.name())
+      this.i += 1
+      imut e = this.expr(0)
+      this.need_sym(")")
+      imut f = get({hour: "HourOf", minute: "MinuteOf", day: "DayOf", month: "MonthOf", year: "YearOf", dow: "WeekdayOf"}, unit, "")
+      if f == "" { error("I can't take the {unit} of a time.") }
+      return a_call(f, [e])
+    }
+    if low == "cast" {
+      imut e = this.expr(0)
+      if not this.take_word("AS") { this.need_sym(",") }
+      imut kind = this.name()
+      this.need_sym(")")
+      return cast(e, kind)
+    }
+    imut distinct = this.take_word("DISTINCT")
+    mut args = []
+    if not this.is_sym(")") { while true { args.push(this.expr(0)); if not this.take_sym(",") { break } } }
+    this.need_sym(")")
+    imut has_if = low.ends_with("if") and low != "if" and low != "multiif" and low != "nullif"
+    mut base = low
+    if has_if { base = low.slice(0, len(low) - 2) }
+    if has(AGGREGATES, base) {
+      mut f = AGGREGATES[base][0]
+      mut param = AGGREGATES[base][1]
+      if f >= 12 { error("not ported: {name}") }
+      // quantile(0.9)(x)
+      if f == 9 and this.is_sym("(") {
+        if len(args) != 1 or not is_num(args[0]) { error("quantile needs a number between 0 and 1, as in quantile(0.9)(x).") }
+        param = args[0].x
+        this.i += 1
+        args = [this.expr(0)]
+        if has_if { this.need_sym(","); args.push(this.expr(0)) }
+        this.need_sym(")")
+      }
+      mut only = []
+      if has_if {
+        if len(args) == 0 { error("{name} needs a condition.") }
+        only = [args[-1]]
+        args = args.slice(0, len(args) - 1)
+      }
+      if low.starts_with("anylast") and len(args) == 1 { args.push(a_field(1)) }
+      if f == 0 and distinct { f = 1 }
+      if f == 0 and len(args) == 1 and args[0].kind == STAR { args = [] }
+      mut need = 1
+      if f == 0 { need = len(args) } else if f == 7 or f == 8 { need = 2 } else if f == 1 { need = max(len(args), 1) }
+      if len(args) != need { error("{name} needs {need} values.") }
+      mut e = a_name(2, "")
+      e.i = f
+      e.x = param
+      e.args = args
+      e.only = only
+      return e
+    }
+    if has(STARTS, low) {
+      if len(args) == 0 { error("{name} needs a time.") }
+      // Weeks start on Sunday, as in PostHog, unless a second value says Monday.
+      imut monday = len(args) > 1 and is_num(args[1]) and args[1].x % 2 == 1
+      if low == "tostartofweek" and not monday { return a_call("StartOf", [args[0], lit_text("week from sunday")]) }
+      return a_call("StartOf", [args[0], lit_text(STARTS[low])])
+    }
+    if not has(FUNCTIONS, low) { error("I don't know the function {name}.") }
+    imut f = FUNCTIONS[low]
+    if len(args) < f[1] or len(args) > f[2] { error("{name} needs {f[1]} to {f[2]} values.") }
+    if low == "datetrunc" or low == "date_trunc" { args = args.reverse() }
+    if low == "tofloatorzero" or low == "tointorzero" { return a_call("Coalesce", [a_call(f[0], args), lit_num(0)]) }
+    // The moment itself, and not what the clock says. That matters in the night when the clock goes back.
+    if len(args) == 1 and args[0].kind == 4 and args[0].i == 1 {
+      if f[0] == "UnixMilli" { return a_field(6) }
+      if f[0] == "Unix" { return a_call("IntDiv", [a_field(6), lit_num(1000)]) }
+    }
+    return a_call(f[0], args)
+  }
+}
+// What a column is called if nobody named it.
+fn title_of(e: Expr, text: str): str {
+  if e.kind == PROP or e.kind == PERSON_PROP { return e.text }
+  if e.kind == 4 and e.i == 1 { return "timestamp" }
+  return text.trim()
+}
+fn property(key: str): Expr {
+  if key == "$session_id" { return a_field(F_SESSION) }
+  if key == "distinct_id" { return a_field(F_DISTINCT) }
+  if key.starts_with(".") { return a_name(PROP, "." + key) }
+  return a_name(PROP, key)
+}
+fn cast(e: Expr, kind: str): Expr {
+  imut k = lower(kind)
+  if k.starts_with("int") or k.starts_with("uint") or k == "bigint" { return a_call("ToInt", [e]) }
+  if k.starts_with("float") or k == "double" or k.starts_with("decimal") or k == "numeric" { return a_call("ToNum", [e]) }
+  if k == "date" { return a_call("ToDate", [e]) }
+  if k.starts_with("datetime") or k == "timestamp" { return a_call("ToTime", [e]) }
+  if k == "string" or k == "text" or k == "varchar" { return a_call("ToText", [e]) }
+  error("I don't know the type {kind}")
+  return e
+}
+// Reads one question.
+fn parse_sql(text: str): Query {
+  mut p = Parser(text)
+  imut q = p.query()
+  if p.toks[p.i][0] != END { p.wrong("I expected the question to end here") }
+  return q
+}

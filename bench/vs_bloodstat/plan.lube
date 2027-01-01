@@ -1,0 +1,289 @@
+// engine.blood, the half that plans: what stays the same while a question is answered. At the end the plan is written as
+// the Bytes that engine.lube reads (encode: Blood's expressions are enums that machine code can walk; Lube's are objects).
+import "store"
+import "sql"
+
+imut FIELD_NAMES = ["event", "timestamp", "distinct_id", "person_id", "$session_id", "uuid", "timestamp"]
+class Plan {
+  mut keys = str[]
+  mut from = -9e18
+  mut to = 9e18
+  mut filters = List
+  mut groups = List
+  mut totals = List
+  mut items = List
+  mut having = List
+  mut order = List
+  mut want = 0
+  mut offset = 0
+  mut times = false
+  mut uuids = false
+  mut person = 4294967295
+  mut session = 4294967295
+  mut world = Bytes                                // zone and now
+  mut canon = Bytes
+  mut people = 0
+  mut now = 0
+  fn key(k) {
+    imut i = this.keys.find_index(fn(x) => x == k)
+    if i >= 0 { return i }
+    this.keys.push(k)
+    return len(this.keys) - 1
+  }
+  // Takes `timestamp >= …` out of the conditions, because parts are sorted by time.
+  fn narrow(e) {
+    if e.kind != 1 or len(e.args) != 2 { return false }
+    mut op = e.f
+    mut other = e.args[1]
+    if not is_time(e.args[0]) {
+      if not is_time(e.args[1]) { return false }
+      other = e.args[0]
+      op = get({Lt: "Gt", Le: "Ge", Gt: "Lt", Ge: "Le"}, op, op)
+    }
+    if not is_constant(other) { return false }
+    imut t = constant_time(this.world, this.now, other)
+    if t == NONE { return false }
+    if op == "Ge" { this.from = max(this.from, t) }
+    else if op == "Gt" { this.from = max(this.from, t + 1) }
+    else if op == "Lt" { this.to = min(this.to, t) }
+    else if op == "Le" { this.to = min(this.to, t + 1) }
+    else { return false }
+    return true
+  }
+  // Gives every column that is used a place in `keys`.
+  fn bind(e) {
+    imut k = e.kind
+    if k == PROP {
+      if e.text == "*" { error("I can only show all properties for single events, without GROUP BY.") }
+      return a_column(this.key(e.text))
+    }
+    if k == 4 {
+      if e.i == F_EVENT { return a_column(this.key(".event")) }
+      if e.i == F_DISTINCT { return a_column(this.key(".distinct_id")) }
+      if e.i == 3 { this.person = this.key(".distinct_id"); return e }
+      if e.i == F_SESSION { this.session = this.key("$session_id"); return a_column(this.session) }
+      if e.i == 5 { this.uuids = true; return e }
+      this.times = true
+      return e
+    }
+    if k == PERSON_PROP { error("not ported: person.properties") }
+    if k == NAME { error("I don't know the column {e.text}. A property is written as properties.{e.text}.") }
+    if k == STAR { error("I can only use * on its own, as in SELECT * or count(*).") }
+    if k != 1 and k != 2 { return e }
+    mut out = e
+    out.args = []
+    for x in e.args { out.args.push(this.bind(x)) }
+    out.only = []
+    for x in e.only { out.only.push(this.bind(x)) }
+    return out
+  }
+  // Fetches what the plan needs to know about people.
+  fn prepare(&book) {
+    if this.person == 4294967295 and this.session == 4294967295 and not this.keys.contains(".distinct_id") { return }
+    imut people = book_people(book)
+    this.people = max(people, book_sessions(book))
+    imut merged = book_merged(&book)
+    if len(merged) > 0 and this.person != 4294967295 { this.canon = canon_of(people, merged) }
+  }
+}
+fn is_time(e: Expr): Bool => e.kind == 4 and e.i == 1
+fn a_column(i: Number): Expr { mut e = Expr(); e.kind = 3; e.i = i; return e }
+fn canon_of(people: Number, merged: Bytes): Bytes {
+  mut out = Bytes(people * 4)
+  for i in 0..people { out.pack("u32", i, i * 4) }
+  for i in 0..len(merged) >> 3 { if merged.unpack("u32", i * 8) < people { out.pack("u32", merged.unpack("u32", i * 8 + 4), merged.unpack("u32", i * 8) * 4) } }
+  return out
+}
+
+// Zone.of: the rules of the computer's own time zone for some stretch of time. Lube has no function for those, so its own
+// time zone is always UTC: run this with TZ=UTC.
+fn offset_at(ms: Number): Number => 0
+fn zone_of(from: Number, to: Number): Bytes {
+  mut steps = Bytes()
+  steps.pack("f64", -9e18)
+  steps.pack("f64", offset_at(from))
+  // Clocks change at most once in any two weeks.
+  imut step = 14 * DAY_MS
+  mut at = from
+  while at < to {
+    imut next = min(at + step, to)
+    imut was = steps.unpack("f64", len(steps) - 8)
+    imut is_now = offset_at(next)
+    if was != is_now {
+      mut lo = at
+      mut hi = next
+      while hi - lo > 1000 {
+        imut mid = lo + floor((hi - lo) / 2)
+        if offset_at(mid) == was { lo = mid } else { hi = mid }
+      }
+      steps.pack("f64", floor(hi / 1000) * 1000)
+      steps.pack("f64", is_now)
+    }
+    at = next
+  }
+  return steps
+}
+
+// Puts what an alias or a number stands for in its place.
+fn spell_out(e: Expr, items: List, depth: Number): Expr {
+  if e.kind == NAME {
+    if depth < 8 { for it in items { if it[1] == e.text and not (it[0].kind == NAME and it[0].text == e.text) { return spell_out(it[0], items, depth + 1) } } }
+    return e
+  }
+  if e.kind != 1 and e.kind != 2 { return e }
+  mut out = e
+  out.args = []
+  for x in e.args { out.args.push(spell_out(x, items, depth)) }
+  out.only = []
+  for x in e.only { out.only.push(spell_out(x, items, depth)) }
+  return out
+}
+// GROUP BY 1 and ORDER BY 2 mean the first and second column.
+fn by_number(e: Expr, items: List): Expr {
+  if is_num(e) {
+    if e.x < 1 or e.x > len(items) { error("There is no column {e.x} to sort or group by. There are {len(items)}.") }
+    return items[floor(e.x) - 1][0]
+  }
+  return e
+}
+fn has_total(e: Expr): Bool {
+  if e.kind == 2 { return true }
+  if e.kind == 1 { for x in e.args { if has_total(x) { return true } } }
+  return false
+}
+// Whether two expressions are the same.
+fn same_expr(a: Expr, b: Expr): Bool {
+  if a.kind != b.kind or a.f != b.f or a.i != b.i or a.text != b.text or a.tag != b.tag or a.x != b.x { return false }
+  return same_list(a.args, b.args) and same_list(a.only, b.only)
+}
+fn same_list(a: List, b: List): Bool {
+  if len(a) != len(b) { return false }
+  for i, x in a { if not same_expr(x, b[i]) { return false } }
+  return true
+}
+// Splits an expression in what the rows are grouped by and what is counted, and what is done with those.
+fn split_totals(e: Expr, groups: List, &totals: List): Expr {
+  for i, g in groups { if same_expr(e, g) { return a_place(5, i) } }
+  if e.kind == 2 {
+    for i, t in totals { if same_expr(e, t) { return a_place(6, i) } }
+    totals.push(e)
+    return a_place(6, len(totals) - 1)
+  }
+  if e.kind == 1 {
+    mut out = []
+    for x in e.args { out.push(split_totals(x, groups, &totals)) }
+    return a_call(e.f, out)
+  }
+  if e.kind != 0 { error("{name_of(e)} has to be in GROUP BY, or inside a function such as count() or max().") }
+  return e
+}
+fn a_place(kind: Number, i: Number): Expr { mut e = Expr(); e.kind = kind; e.i = i; return e }
+fn name_of(e: Expr): str {
+  if e.kind == NAME { return e.text }
+  if e.kind == PROP { return "properties." + e.text }
+  if e.kind == 4 { return FIELD_NAMES[e.i] }
+  return "This"
+}
+// Splits `a AND b AND c`.
+fn conditions(e: Expr, &out: List) { if is_call(e, "And") { for x in e.args { conditions(x, &out) } } else { out.push(e) } }
+fn is_constant(e: Expr): Bool {
+  if e.kind == 0 { return true }
+  if e.kind != 1 { return false }
+  for x in e.args { if not is_constant(x) { return false } }
+  return true
+}
+// Text that is compared with a time has to be one. Without this check, a mistake would just find nothing.
+imut COMPARES = {Eq: 1, Ne: 1, Lt: 1, Le: 1, Gt: 1, Ge: 1, In: 1, NotIn: 1}
+fn check_times(e: Expr) {
+  if e.kind != 1 { return }
+  if has(COMPARES, e.f) and any(e.args, fn(x) => is_time(x) or is_call(x, "ToDate") or is_call(x, "ToTime") or is_call(x, "StartOf")) {
+    for x in e.args { if is_text(x) { imut b = Bytes(x.text); if read_date(b, 0, len(b)) == NONE { error("I can't read '{x.text}' as a time. Write it as 2026-12-31 or 2026-12-31 09:30:00.") } } }
+  }
+  for x in e.args { check_times(x) }
+}
+
+// An expression as the Bytes that eval() reads.
+fn encode(&p: Bytes, e: Expr): Number {
+  mut args = []
+  for x in e.args { args.push(encode(&p, x)) }
+  for x in e.only { args.push(encode(&p, x)) }
+  mut text = 0
+  if e.kind == 0 and e.tag == TEXT { text = len(p); p.push(e.text); while len(p) % 8 != 0 { p.push(0) } }
+  imut at = len(p)
+  p.pack("u32", e.kind)
+  if e.kind == 1 {
+    if not has(OPS, e.f) { error("not ported: {e.f}") }
+    p.pack("u32", OPS[e.f])
+  } else { p.pack("u32", e.i) }
+  p.pack("u32", len(e.args))
+  p.pack("u32", len(e.only))
+  if e.kind == 0 {
+    p.pack("u32", e.tag)
+    p.pack("u32", len(e.text))
+    if e.tag == TEXT { p.pack("u32", text); p.pack("u32", 0) } else { p.pack("f64", e.x) }
+  } else {
+    // (The start of what: one of UNITS. Its name is read once, here.)
+    if e.kind == 1 and e.f == "StartOf" and len(e.args) > 1 and is_text(e.args[1]) { p.pack("f64", get(UNITS, lower(e.args[1].text), 0)) } else { p.pack("f64", e.x) }
+    p.pack("f64", 0)
+  }
+  for a in args { p.pack("u32", a) }
+  while len(p) % 8 != 0 { p.push(0) }
+  return at
+}
+fn encode_list(&p: Bytes, head: Number, list: List) {
+  mut places = []
+  for e in list { places.push(encode(&p, e)) }
+  p.pack("u32", len(p), head)
+  p.pack("u32", len(places), head + 4)
+  for a in places { p.pack("u32", a) }
+  while len(p) % 8 != 0 { p.push(0) }
+}
+fn head_of(zone: Bytes, now: Number): Bytes {
+  mut p = Bytes(128)
+  p.pack("f64", now, 96)
+  p.pack("u32", 128, 64)
+  p.pack("u32", len(zone) >> 4, 68)
+  p.push(zone)
+  return p
+}
+fn encode_plan(q: Plan, seed: Bytes): Bytes {
+  mut p = head_of(q.world, q.now)
+  p.pack("f64", q.from, 0)
+  p.pack("f64", q.to, 8)
+  p.pack("u64", seed.unpack("u64", 0), 16)
+  p.pack("u32", q.people, 24)
+  p.pack("u32", q.person, 28)
+  p.pack("u32", q.session, 32)
+  p.pack("u32", len(q.keys), 36)
+  encode_list(&p, 40, q.filters)
+  encode_list(&p, 48, q.groups)
+  encode_list(&p, 56, q.totals)
+  encode_list(&p, 104, q.items)
+  if len(q.having) > 0 { imut at = encode(&p, q.having[0]); p.pack("u32", at, 92) }
+  mut order = []
+  for o in q.order { order.push(encode(&p, o[0])) }
+  p.pack("u32", len(p), 112)
+  p.pack("u32", len(order), 116)
+  for i, o in q.order { p.pack("u32", order[i]); if o[1] { p.pack("u32", 1) } else { p.pack("u32", 0) } }
+  p.pack("u32", len(p), 80)
+  for k in q.keys { if k == ".distinct_id" or k == "$session_id" { p.push(1) } else { p.push(0) } }
+  while len(p) % 8 != 0 { p.push(0) }
+  p.pack("u32", min(q.want, 4000000), 120)
+  p.pack("u32", q.offset, 124)
+  if q.times { p[84] = 1 }
+  if q.uuids { p[88] = 1 }
+  p.pack("u32", len(p), 72)
+  p.pack("u32", len(q.canon) >> 2, 76)
+  p.push(q.canon)
+  return p
+}
+// as_time(simple_value(e)): the moment that an expression without columns means, or NONE.
+fn constant_time(zone: Bytes, now: Number, e: Expr): Number {
+  mut p = head_of(zone, now)
+  imut at = encode(&p, e)
+  mut h = Bytes()
+  heap_new(&h, 16)
+  eval(&h, p, at, 0, 0, 0, ROOT)
+  return as_time(h, p, ROOT)
+}
+fn encode_keys(keys: List): Bytes { mut b = Bytes(); for k in keys { b.pack("u32", len(k)); b.push(k) }; return b }

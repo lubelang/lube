@@ -73,7 +73,8 @@ void *arena_alloc(Arena *a, size_t n) {
     if (n > LUBE_MAX_BYTES) lube_out_of_memory();
     n = ALIGN_UP(n ? n : 1);
     if (!a->head || a->head->used + n > a->head->cap) {
-        size_t def = a->head ? 16384 : 960 - CHUNK_HEADER, cap = n > def ? n : def;
+        size_t block = !a->head ? 960 : !a->head->next ? 4096 : 16384;
+        size_t def = block - CHUNK_HEADER, cap = n > def ? n : def;
         Chunk *c = xmalloc(CHUNK_HEADER + cap);
         c->next = a->head;
         c->used = 0;

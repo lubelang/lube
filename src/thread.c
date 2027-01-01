@@ -87,6 +87,17 @@ void lock_release(LubeLock *l) { LeaveCriticalSection(&l->cs); }
 void lock_wait(LubeLock *l) { SleepConditionVariableCS(&l->cv, &l->cs, INFINITE); }
 void lock_notify(LubeLock *l) { WakeAllConditionVariable(&l->cv); }
 
+struct LubeCond { CONDITION_VARIABLE cv; };
+LubeCond *cond_new(void) {
+    LubeCond *c = xmalloc(sizeof(LubeCond));
+    InitializeConditionVariable(&c->cv);
+    return c;
+}
+void cond_free(LubeCond *c) { free(c); }
+void cond_wait(LubeCond *c, LubeLock *l) { SleepConditionVariableCS(&c->cv, &l->cs, INFINITE); }
+void cond_signal(LubeCond *c) { WakeConditionVariable(&c->cv); }
+void cond_broadcast(LubeCond *c) { WakeAllConditionVariable(&c->cv); }
+
 typedef struct {
     void (*fn)(void *);
     void *arg;
@@ -221,6 +232,21 @@ void lock_acquire(LubeLock *l) { pthread_mutex_lock(&l->mutex); }
 void lock_release(LubeLock *l) { pthread_mutex_unlock(&l->mutex); }
 void lock_wait(LubeLock *l) { pthread_cond_wait(&l->cond, &l->mutex); }
 void lock_notify(LubeLock *l) { pthread_cond_broadcast(&l->cond); }
+
+struct LubeCond { pthread_cond_t cond; };
+LubeCond *cond_new(void) {
+    LubeCond *c = xmalloc(sizeof(LubeCond));
+    pthread_cond_init(&c->cond, NULL);
+    return c;
+}
+void cond_free(LubeCond *c) {
+    if (!c) return;
+    pthread_cond_destroy(&c->cond);
+    free(c);
+}
+void cond_wait(LubeCond *c, LubeLock *l) { pthread_cond_wait(&c->cond, &l->mutex); }
+void cond_signal(LubeCond *c) { pthread_cond_signal(&c->cond); }
+void cond_broadcast(LubeCond *c) { pthread_cond_broadcast(&c->cond); }
 
 typedef struct {
     void (*fn)(void *);

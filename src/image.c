@@ -330,9 +330,63 @@ void lube_image_add(StrBuf *image, const char *path, int mode, FuncDecl *d) {
 static const unsigned char *image_data;
 static size_t image_size;
 
+typedef struct {
+    const unsigned char *key;
+    const unsigned char *end;
+    int ncode;
+    Instr *code;
+} ImgCodeEnt;
+
+static LubeLock *img_code_lock;
+static Arena *img_code_arena;
+static ImgCodeEnt *img_code_tab;
+static size_t img_code_cap, img_code_count;
+static int img_code_atexit;
+
+static void free_img_code_cache(void) {
+    if (img_code_arena) {
+        arena_free(img_code_arena);
+        img_code_arena = NULL;
+    }
+    free(img_code_tab);
+    img_code_tab = NULL;
+    img_code_cap = img_code_count = 0;
+}
+
+static size_t ptr_hash(const void *p) {
+    uint64_t x = (uintptr_t)p;
+    x = ((x >> 3) ^ (x >> 17)) * 11400714819323198485ULL;
+    return (size_t)(x ^ (x >> 32));
+}
+
+static void img_cache_put(const unsigned char *key, const unsigned char *end, int ncode, Instr *code) {
+    if (img_code_count * 2 >= img_code_cap) {
+        size_t ncap = img_code_cap ? img_code_cap * 2 : 256;
+        ImgCodeEnt *nt = calloc(ncap, sizeof(ImgCodeEnt));
+        if (!nt) lube_out_of_memory(); /* LCOV_EXCL_LINE */
+        for (size_t i = 0; i < img_code_cap; i++) {
+            if (!img_code_tab[i].key) continue;
+            size_t slot = ptr_hash(img_code_tab[i].key) & (ncap - 1);
+            while (nt[slot].key) slot = (slot + 1) & (ncap - 1);
+            nt[slot] = img_code_tab[i];
+        }
+        free(img_code_tab);
+        img_code_tab = nt;
+        img_code_cap = ncap;
+    }
+    size_t slot = ptr_hash(key) & (img_code_cap - 1);
+    while (img_code_tab[slot].key) slot = (slot + 1) & (img_code_cap - 1);
+    img_code_tab[slot] = (ImgCodeEnt){key, end, ncode, code};
+    img_code_count++;
+}
+
 void lube_image_set(const unsigned char *data, size_t size) {
+    LubeLock *lk = lube_lock_once(&img_code_lock);
+    lock_acquire(lk);
+    if (image_data != data) free_img_code_cache();
     image_data = data;
     image_size = size;
+    lock_release(lk);
 }
 
 typedef struct {
@@ -407,9 +461,7 @@ static void *r_alloc(Reader *r, size_t n, size_t size) {
     }  /* LCOV_EXCL_STOP */
     size_t total = n * size;
     if (total == 0) total = 1;
-    void *p = arena_alloc(r->arena, total);
-    memset(p, 0, total);
-    return p;
+    return arena_alloc(r->arena, total);
 }
 
 static void r_var(Reader *r, VarRef *v) {
@@ -439,17 +491,48 @@ static void r_code(Reader *r, Code *c) {
         r->bad = 1;
         return;
     }  /* LCOV_EXCL_STOP */
-    c->code = r_alloc(r, (size_t)c->ncode, sizeof(Instr));
-    c->lines = r_alloc(r, (size_t)c->ncode, sizeof(int));
-    if (r->bad) return;  /* LCOV_EXCL_LINE: a damaged image */
-    for (int i = 0; i < c->ncode; i++) c->code[i] = r_word(r);
+    if (image_data && r->p >= image_data && r->p < image_data + image_size) {
+        const unsigned char *key = r->p;
+        LubeLock *lk = lube_lock_once(&img_code_lock);
+        lock_acquire(lk);
+        if (img_code_tab) {
+            size_t slot = ptr_hash(key) & (img_code_cap - 1);
+            while (img_code_tab[slot].key) {
+                if (img_code_tab[slot].key == key && img_code_tab[slot].ncode == c->ncode) {
+                    c->code = img_code_tab[slot].code;
+                    r->p = img_code_tab[slot].end;
+                    lock_release(lk);
+                    goto after_code;
+                }
+                slot = (slot + 1) & (img_code_cap - 1);
+            }
+        }
+        if (!img_code_atexit) {
+            img_code_atexit = 1;
+            atexit(free_img_code_cache);
+        }
+        if (!img_code_arena) img_code_arena = arena_new();
+        c->code = arena_alloc(img_code_arena, sizeof(Instr) * (size_t)c->ncode);
+        for (int i = 0; i < c->ncode && !r->bad; i++) c->code[i] = r_word(r);
+        if (!r->bad) img_cache_put(key, r->p, c->ncode, c->code);
+        lock_release(lk);
+        if (r->bad) return;
+    } else {  /* LCOV_EXCL_START: only the program's own image is read */
+        c->code = r_alloc(r, (size_t)c->ncode, sizeof(Instr));
+        if (r->bad) return;
+        for (int i = 0; i < c->ncode; i++) c->code[i] = r_word(r);
+    }  /* LCOV_EXCL_STOP */
+after_code:
+    c->lines = NULL;
+    c->lines_rle = r->p;
     for (int i = 0; i < c->ncode && !r->bad;) {
-        int line = r_int(r), run = r_int(r);
+        (void)r_int(r);
+        int run = r_int(r);
         if (run <= 0 || run > c->ncode - i) {  /* LCOV_EXCL_START: a damaged image */
             r->bad = 1;
             return;
         }  /* LCOV_EXCL_STOP */
-        while (run--) c->lines[i++] = line;
+        i += run;
     }
 #define COUNT(field, n)                                                            \
     do {                                                                           \
@@ -699,7 +782,11 @@ static FuncDecl *read_entry(Interp *I, const unsigned char *e, size_t len, Sourc
     r.p = e;
     r.end = e + len;
     r.src = src;
-    r.arena = arena_new();
+    if (!I->img_arena) {
+        I->img_arena = arena_new();
+        lube_keep_arena(I, I->img_arena);
+    }
+    r.arena = I->img_arena;
     ObjString *sbuf[64];
     void *obuf[32];
     int kbuf[32];
@@ -746,8 +833,6 @@ static FuncDecl *read_entry(Interp *I, const unsigned char *e, size_t len, Sourc
         }
     }
     FuncDecl *d = !r.bad && r.kinds[0] == IMG_FUNC ? r.objs[0] : NULL;
-    if (d) lube_keep_arena(I, r.arena);  /* (its functions last as long as the program) */
-    else arena_free(r.arena);            /* LCOV_EXCL_LINE: a damaged image */
     if (r.strs != sbuf) free(r.strs);
     if (r.objs != obuf) free(r.objs);
     if (r.kinds != kbuf) free(r.kinds);

@@ -1,0 +1,159 @@
+// main.blood: adds events from files with one JSON value on a line: an event, or a batch as an SDK sends it.
+// usage: load EVENTS.jsonl DIR THREADS
+import "shard"
+import sync
+
+imut READ_AT_ONCE = 8000000
+imut SHARDS = 16
+
+// A table that adds the lines it gets: [from, to] in `data`, until -1, and then -2 to close it.
+fn worker(dir: str, i: Number, gen: Number, seed: Bytes, jobs: Channel, out: Channel, back: Channel) {
+  mut people = There(i, out, back)
+  mut s = Shard(dir, i, gen, seed)
+  for job in jobs {
+    try {
+      if len(job) == 0 { if hot_rows(s.h) > 0 { s.close(&people) }; out.send([CLOSED, i, 0]); return }
+      out.send([DONE, i, s.add(&people, job[0], job[1], job[2], job[3])])
+    } catch e { out.send([FAILED, i, str(e)]) }
+  }
+}
+// find_byte: the next line end in data[from..], or its length. It looks at 512 bytes at once.
+fn line_end(data: Bytes, from: Number): Number {
+  imut n = len(data)
+  mut at = from
+  while at + 512 <= n {
+    mut ends = uint64(0)
+    for i in 0..64 {
+      imut x = data.unpack("u64", at + i * 8) ^ uint64("723401728380766730")
+      ends = bor(ends, wrapping_sub(x, uint64("72340172838076673")) & (x ^ uint64("18446744073709551615")))
+    }
+    if ends & uint64("9259542123273814144") != 0 { break }
+    at += 512
+  }
+  while at < n and data[at] != 10 { at += 1 }
+  return at
+}
+// trim_ascii: where a line begins and ends without the space around it
+fn is_space(c: Number): Bool => c == 32 or (c >= 9 and c <= 13)
+fn trim_start(data: Bytes, from: Number, to: Number): Number { mut a = from; while a < to and is_space(data[a]) { a += 1 }; return a }
+fn trim_end(data: Bytes, from: Number, to: Number): Number { mut b = to; while b > from and is_space(data[b - 1]) { b -= 1 }; return b }
+// Store.remember: every event that is here, so that an import doesn't add one again. (number_of_row)
+fn numbers_of(h: Bytes, seed: Bytes, &all: Bytes) {
+  for r in 0..part_rows(h) {
+    imut at = vec_at(h, PART_UUIDS) + r * 16
+    mut n = h.slice(at, at + 16).wyhash(seed.unpack("u64", 0))
+    for c in 0..2 { if has_codes(h, c) {
+      imut code = h.unpack("u16", vec_at(h, part_col(h, c)) + r * 2)
+      if code > 0 { n = h.slice(col_from(h, c, code), col_to(h, c, code)).wyhash(n) }
+    } }
+    all.pack("u64", n)
+  }
+}
+fn remember(dir: str, catalog: Bytes, paths: List, seed: Bytes, &k: Bytes) {
+  mut keys = Bytes()
+  for k in [".event", ".distinct_id"] { keys.pack("u32", len(k)); keys.push(Bytes(k)) }
+  mut all = Bytes()
+  mut h = Bytes()
+  mut raw = Bytes()
+  for i in 0..len(paths) {
+    mut plans = Bytes()
+    mut hints = Bytes(12)
+    part_plan(catalog, catalog.unpack("u32", 4 + i * 4), keys, &hints, &plans)
+    read_part(paths[i], catalog, plans, 0, 2, false, true, &raw)
+    part_load(&h, raw, catalog, plans, 0, 2, false, true)
+    numbers_of(h, seed, &all)
+  }
+  if len(all) > 0 { learn(&k, &all) }
+}
+
+fn import_file(path: str, dir: str, threads: Number) {
+  // open_tables
+  for d in [dir, dir + "/parts", dir + "/logs"] { if not fs.exists(d) { fs.make_dir(d) } }
+  if not fs.exists(dir + "/seed") { append_synced(dir + "/seed", Bytes(list(0..8) | map(fn(_) => random_int(0, 255)))) }
+  imut seed = fs.read_bytes(dir + "/seed")
+  mut gens = [1] * SHARDS
+  mut catalog = Bytes(4 + 4 * 4096)
+  mut paths = []
+  for name in fs.list_dir(dir + "/parts") {
+    if name.ends_with(".tmp") { fs.remove_file("{dir}/parts/{name}"); continue }
+    imut stem = name.replace(".part", "").split("-") | map(num)
+    open_part("{dir}/parts/{name}", &catalog, stem[0], stem[1])
+    paths.push("{dir}/parts/{name}")
+    gens[stem[0]] = max(gens[stem[0]], stem[1] + 1)
+  }
+  if any(fs.list_dir(dir + "/logs"), fn(f) => f.ends_with(".log")) { error("not ported: reading back the logs of a program that crashed") }
+  mut here = Here(dir)
+  remember(dir, catalog, paths, seed, &here.book)
+  mut count = [0, 0, 0]                            // new events, events that were here already, lines that made no sense
+  mut tables = []
+  mut jobs = channel()
+  mut out = channel()
+  mut backs = []
+  mut own = []
+  if threads == 1 { tables.push(Shard(dir, 0, gens[0], seed)) }
+  else { for i in 0..threads {
+    backs.push(channel())
+    own.push(channel())
+    spawn(worker, dir, i, gens[i], seed, jobs, out, backs[i])
+  } }
+  imut f = fs.open(path)
+  mut data = Bytes()
+  mut shared = sync.SharedBuf(1)
+  mut more = true
+  while more {
+    // Read a good amount first, so that every core has some lines to add.
+    imut seen = len(data)
+    while more and len(data) < seen + READ_AT_ONCE {
+      more = fs.read_into(&data, f, seen + READ_AT_ONCE - len(data)) > 0
+    }
+    // import_lines: adds the events on every whole line, and takes those lines away.
+    imut now = floor(time() * 1000)
+    mut lines = []
+    mut from = 0
+    while true {
+      imut end = line_end(data, max(from, seen))
+      if end == len(data) and (more or from == end) { break }
+      imut a = trim_start(data, from, end)
+      imut b = trim_end(data, a, end)
+      if b > a { lines.push([a, b]) }
+      from = min(end + 1, len(data))
+    }
+    if threads == 1 { for l in lines { tally(&count, tables[0].add(&here, data, l[0], l[1], now)) } }
+    else {
+      if len(shared) < len(data) + 64 { shared = sync.SharedBuf(len(data) * 2) }
+      shared.write_bytes(0, data)
+      for l in lines { jobs.send([shared, l[0], l[1], now]) }
+      mut left = len(lines)
+      while left > 0 {
+        imut m = out.receive()
+        if m[0] == DONE { tally(&count, m[2]); left -= 1 } else { serve(&here, m, backs) }
+      }
+    }
+    imut rest = data.slice(from)                   // data.consume(from)
+    data.clear()
+    data.push(rest)
+  }
+  // Store.flush: closes every table that has events, one after the other.
+  if threads == 1 { if hot_rows(tables[0].h) > 0 { tables[0].close(&here) } }
+  else {
+    for _ in 0..threads {
+      jobs.send([])
+      mut open = true
+      while open {
+        imut m = out.receive()
+        if m[0] == CLOSED { open = false } else { serve(&here, m, backs) }
+      }
+    }
+  }
+  print("{path}: {count[0]} events added, {count[1]} were here already, {count[2]} lines I couldn't read")
+}
+fn tally(&count: List, a) { if type(a) == "List" { count[0] += a[0]; count[1] += a[1] } else { count[2] += 1 } }
+// People and Recent, for the tables in other isolates.
+fn serve(&here, m, backs) {
+  if m[0] == WHO { backs[m[1]].send(here.who(m[2])) }
+  else if m[0] == JOIN { here.join_all(m[2]) }
+  else if m[0] == SAVE { here.save(); backs[m[1]].send(0) }
+  else { error(m[2]) }
+}
+
+import_file(args[0], args[1], num(args[2]))
