@@ -2,13 +2,13 @@
 web: serving at http://127.0.0.1:PORT/
 HTTP/1.1 200 OK App(not started)
 --- version
-lube 0.1.2
+lube 0.1.3
 [exit 0]
 --- short version
-lube 0.1.2
+lube 0.1.3
 [exit 0]
 --- help
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -31,7 +31,7 @@ usage:
   lube -h, --help       show this help
 [exit 0]
 --- short help
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -56,7 +56,7 @@ usage:
 --- unknown option
 lube: unknown option '-x'
 
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -79,7 +79,7 @@ usage:
   lube -h, --help       show this help
 [exit 64]
 --- -e without code
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -136,7 +136,7 @@ tests/syntax_error.lube:2:16: syntax error: expected ')' to close the parameter 
 lube: cannot open file 'tests/does-not-exist.lube'
 [exit 66]
 --- check without a file
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -204,7 +204,7 @@ lube: cannot open file 'TMP/none.lube'
 lube: cannot write 'TMP/no/such/dir/app'
 [exit 73]
 --- build with bad options
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -462,7 +462,7 @@ built TMP/small_native: 1 file, N bytes
 modulo by zero
 [exit 0]
 --- build: --fast needs --native
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -2765,12 +2765,12 @@ lube: an isolate running sq() failed: spawn() cannot run while an isolate is sta
 2 152 301 637
 [exit 0]
 --- isolates from the REPL
-Lube 0.1.2  (type exit() or press Ctrl-D to quit)
+Lube 0.1.3  (type exit() or press Ctrl-D to quit)
 >>> >>> 81
 >>> 
 [exit 0]
 --- REPL overriding 3-arg get after compiling OP_GET_DEFAULT
-Lube 0.1.2  (type exit() or press Ctrl-D to quit)
+Lube 0.1.3  (type exit() or press Ctrl-D to quit)
 >>> >>> >>> 10
 >>> 
 [exit 0]
@@ -2840,7 +2840,7 @@ TMP/pkgs/unresolved/u.lube:3: error: 'break' can only be used inside a loop
     2 | print(Point(1, 2))
 [exit 70]
 --- package imports in the REPL
-Lube 0.1.2  (type exit() or press Ctrl-D to quit)
+Lube 0.1.3  (type exit() or press Ctrl-D to quit)
 >>> >>> Point {x: 1, y: 2}
 >>> 
 [exit 0]
@@ -3113,7 +3113,7 @@ a value 20 20 21 14
 done
 [exit 0]
 --- debugger without a file
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -3178,7 +3178,7 @@ lube: reloaded step.lube
 saw the change: true kept the state: true
 [exit 0]
 --- lube --hot without a file
-Lube 0.1.2 - a small, smooth scripting language
+Lube 0.1.3 - a small, smooth scripting language
 
 usage:
   lube                  start the interactive REPL
@@ -3201,7 +3201,7 @@ usage:
   lube -h, --help       show this help
 [exit 64]
 --- repl
-Lube 0.1.2  (type exit() or press Ctrl-D to quit)
+Lube 0.1.3  (type exit() or press Ctrl-D to quit)
 >>> >>> 21
 >>> ... ... >>> 40
 >>> "text"
@@ -3219,11 +3219,11 @@ Lube 0.1.2  (type exit() or press Ctrl-D to quit)
 >>> >>> >>> >>> 
 [exit 0]
 --- repl empty input
-Lube 0.1.2  (type exit() or press Ctrl-D to quit)
+Lube 0.1.3  (type exit() or press Ctrl-D to quit)
 >>> 
 [exit 0]
 --- repl line without newline
-Lube 0.1.2  (type exit() or press Ctrl-D to quit)
+Lube 0.1.3  (type exit() or press Ctrl-D to quit)
 >>> 2
 >>> 
 [exit 0]

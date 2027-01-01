@@ -45,7 +45,7 @@
 
 #include "lube_plugin.h"  /* LubeValue, LubeFn: what plugins and host programs see of a value */
 
-#define LUBE_VERSION "0.1.2"
+#define LUBE_VERSION "0.1.3"
 
 /* Hard limits, checked before any size arithmetic so that no size can ever
  * overflow, and so one expression cannot claim all of the machine's memory.
