@@ -3,7 +3,7 @@
 # Usage: curl -fsSL https://lubelang.org/install.sh | sh
 set -eu
 
-VERSION="${LUBE_VERSION:-v0.1.3}"
+VERSION="${LUBE_VERSION:-v0.1.4}"
 REPO="https://github.com/lubelang/lube"
 PREFIX="${LUBE_INSTALL_DIR:-$HOME/.lube}"
 

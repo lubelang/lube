@@ -99,6 +99,37 @@ FN(fields) {
     return out_str(vm, &o);
 }
 
+/* entries(object): the same as fields(), with nothing made on the way: keys and values are copied, and read where the
+ * copies are after the walk */
+FN(entries) {
+    (void)argc;
+    LubeValue key, value;
+    size_t n = 0;
+    for (size_t at = 0; lube->object_next(argv[0], &at, &key, &value);) n++;
+    LubeValue *all = (LubeValue *)malloc(2 * sizeof(LubeValue) * (n ? n : 1)), *to = all;
+    Out o = {0};
+    for (size_t at = 0; lube->object_next(argv[0], &at, &key, &value);) *to++ = key, *to++ = value;
+    for (size_t i = 0; i < 2 * n; i++) {
+        size_t len = 1;
+        const char *s = lube->str_at(&all[i], &len);
+        out_add(&o, s ? s : "?", s ? len : 1);
+        out_add(&o, i % 2 ? ";" : "=", 1);
+    }
+    free(all);
+    return out_str(vm, &o);
+}
+
+/* turned(list): {text: its place, ...} for the texts of a List, as a new object whose keys nobody else keeps */
+FN(turned) {
+    (void)argc;
+    size_t n;
+    const LubeValue *items = lube->list_items(argv[0], &n);
+    LubeValue o = lube->new_object(vm);
+    for (size_t i = 0; i < n; i++) lube->object_put(o, items[i], lube->number_value((double)i));
+    lube->object_put(argv[0], lube->nothing(), lube->new_str(vm, "let go of, as it can't be put there", 35));
+    return o;
+}
+
 /* calls(fn, x, times): fn(x)'s text, `times` times over, each result kept until all are had: "r r r" */
 FN(calls) {
     (void)argc;
@@ -188,6 +219,8 @@ LUBE_PLUGIN(texts) {
     api->function(plugin, "args", args, 0, -1);
     api->function(plugin, "items", items, 1, 1);
     api->function(plugin, "fields", fields, 1, 1);
+    api->function(plugin, "entries", entries, 1, 1);
+    api->function(plugin, "turned", turned, 1, 1);
     api->function(plugin, "calls", calls, 3, 3);
     api->function(plugin, "method", method, 2, 2);
     api->function(plugin, "keep", keep, 1, 1);

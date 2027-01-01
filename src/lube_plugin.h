@@ -51,9 +51,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LUBE_PLUGIN_API 5  /* this header's version; later ones only add to LubeAPI (2: operators, ranges,
+#define LUBE_PLUGIN_API 6  /* this header's version; later ones only add to LubeAPI (2: operators, ranges,
                               plugins that use each other; 3: take_error; 4: unsafe, exact ints, shareable;
-                              5: changer, adding to Bytes in place) */
+                              5: changer, adding to Bytes in place;
+                              6: object_next, list_items, str_at, object_put) */
 
 #ifdef _WIN32
 #define LUBE_PLUGIN_EXPORT __declspec(dllexport)
@@ -229,6 +230,19 @@ typedef struct LubeAPI {
      * not Bytes), and then how many of them were written there. */
     unsigned char *(*bytes_room)(LubeValue bytes, size_t more);
     void (*bytes_added)(LubeValue bytes, size_t n);
+
+    /* --- version 6 --- */
+    /* Reading large things with nothing made on the way. The object or List must not change meanwhile.
+     * object_next: an object's (or Map's) entries in order: with *at 0 at first, 1 and the next key and value
+     * (borrowed), or 0 after the last one (and for anything else). */
+    int (*object_next)(LubeValue object, size_t *at, LubeValue *key, LubeValue *value);
+    /* A List's items (borrowed), and how many; NULL and 0 for anything else. */
+    const LubeValue *(*list_items)(LubeValue list, size_t *n);
+    /* As str(), but a short text's pointer is into *v itself: good for as long as *v stays where it is. */
+    const char *(*str_at)(const LubeValue *v, size_t *len);
+    /* object[key] = value, as object_set, with a key made by new_str (borrowed), so that many objects can have the same
+     * one. Takes over the value. */
+    void (*object_put)(LubeValue object, LubeValue key, LubeValue value);
 } LubeAPI;
 
 #ifdef __cplusplus

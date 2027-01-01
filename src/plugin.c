@@ -314,22 +314,31 @@ static LubeValue api_list_get(LubeValue x, size_t i) {
     return L(*item);
 }
 
-/* key, interned: through a cache by its address (plugins' keys are mostly their literals), checked against the
- * text it holds, so that a key in a reused buffer still finds its own. */
-static ObjString *plugin_key(Interp *I, const char *key) {
+/* The str key, the caller's. A short one is in its value. A longer one is interned, and found again through a cache by
+ * its address (plugins' keys are mostly their literals), checked against the text it holds, so that a key in a reused
+ * buffer still finds its own. Interned strings live until the end, and a key may come from outside (a field's name in
+ * a request): so only the first KEYS_KEPT are, and any after them are strs like any other. */
+enum { KEYS_KEPT = 1024 };
+static Value plugin_key(Interp *I, const char *key) {
     size_t len = strlen(key);
+    if (len <= LUBE_SSTR_MAX) return str_value(key, len);
     unsigned at = (unsigned)(((uintptr_t)key >> 3) & 63);
     ObjString *s = I->key_cache[at].s;
-    if (I->key_cache[at].at == key && s->length == len && !memcmp(s->chars, key, len)) return s;
-    s = lube_intern(I, key, len);  /* (interned strings live until the end: the cache may keep it) */
+    if (I->key_cache[at].at == key && s->length == len && !memcmp(s->chars, key, len)) return retain(OBJ_VAL(s));
+    if (I->keys_kept == KEYS_KEPT) return str_value(key, len);
+    I->keys_kept++;
+    s = lube_intern(I, key, len);
     I->key_cache[at].at = key;
     I->key_cache[at].s = s;
-    return s;
+    return retain(OBJ_VAL(s));
 }
 
 static int api_object_get(LubeVM *vm, LubeValue o, const char *key, LubeValue *out) {
-    Value v = V(o), *got;
-    if (!IS_MAP(v) || !(got = map_find(AS_MAP(v), OBJ_VAL(plugin_key((Interp *)vm, key))))) return 0;
+    Value v = V(o), k, *got;
+    if (!IS_MAP(v)) return 0;
+    got = map_find(AS_MAP(v), k = plugin_key((Interp *)vm, key));
+    release(k);
+    if (!got) return 0;
     if (IS_SSTR(*got)) *got = str_heap(*got);  /* (as api_list_get does) */
     *out = L(*got);
     return 1;
@@ -420,7 +429,7 @@ static LubeValue api_new_object(LubeVM *vm) {
 
 static void api_object_set(LubeVM *vm, LubeValue o, const char *key, LubeValue x) {
     Value v = V(o);
-    if (IS_MAP(v) && !AS_MAP(v)->klass) map_set(AS_MAP(v), retain(OBJ_VAL(plugin_key((Interp *)vm, key))), V(x));
+    if (IS_MAP(v) && !AS_MAP(v)->klass) map_set(AS_MAP(v), plugin_key((Interp *)vm, key), V(x));
     else release(V(x));
 }
 
@@ -551,6 +560,39 @@ static LubeValue api_call_method(LubeVM *vm, LubeValue obj, const char *name, in
 
 static int api_failed(LubeValue v) { return IS_ERR(V(v)); }
 
+static int api_object_next(LubeValue o, size_t *at, LubeValue *key, LubeValue *value) {
+    Value v = V(o);
+    if (!IS_MAP(v)) return 0;
+    ObjMap *m = AS_MAP(v);
+    for (size_t i = *at; i < m->used; i++) {
+        if (!map_entry_live(m, i)) continue;
+        *key = L(map_entry_key(m, i));
+        *value = L(map_entry_val(m, i));
+        *at = i + 1;
+        return 1;
+    }
+    return 0;
+}
+
+static const LubeValue *api_list_items(LubeValue x, size_t *n) {
+    Value v = V(x);
+    *n = IS_LIST(v) ? AS_LIST(v)->count : 0;
+    return *n ? (const LubeValue *)(const void *)AS_LIST(v)->items : NULL;
+}
+
+static const char *api_str_at(const LubeValue *x, size_t *len) {
+    const Value *v = (const Value *)(const void *)x;
+    if (!IS_SSTR(*v)) return api_str(*x, len);
+    if (len) *len = SSTR_LEN(*v);
+    return SSTR_CHARS(v);
+}
+
+static void api_object_put(LubeValue o, LubeValue key, LubeValue x) {
+    Value v = V(o), k = V(key);
+    if (IS_MAP(v) && !AS_MAP(v)->klass && (IS_SSTR(k) || IS_HSTR(k))) map_set(AS_MAP(v), retain(k), V(x));
+    else release(V(x));
+}
+
 static LubeValue api_object_keys(LubeVM *vm, LubeValue o) {
     (void)vm;
     ObjList *l = new_list();
@@ -662,6 +704,7 @@ static const LubeAPI API = {
     api_take_error,
     api_in_unsafe, api_int64, api_uint64, api_int_kind, api_sized_int, api_shareable,
     api_changer, api_bytes_room, api_bytes_added,
+    api_object_next, api_list_items, api_str_at, api_object_put,
 };
 
 const LubeAPI *lube_plugin_api(void) { return &API; }

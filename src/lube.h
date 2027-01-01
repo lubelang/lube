@@ -45,7 +45,7 @@
 
 #include "lube_plugin.h"  /* LubeValue, LubeFn: what plugins and host programs see of a value */
 
-#define LUBE_VERSION "0.1.3"
+#define LUBE_VERSION "0.1.4"
 
 /* Hard limits, checked before any size arithmetic so that no size can ever
  * overflow, and so one expression cannot claim all of the machine's memory.
@@ -1471,6 +1471,7 @@ struct Interp {
     const void *api_args;           /* (plugin.c) the arguments of the plugin's function being called: LubeValues, */
     int api_nargs;                  /* ...and how many: lube->str() finds a short str's bytes there */
     struct { const char *at; ObjString *s; } key_cache[64];  /* (plugins' keys, by their address: object_get's) */
+    int keys_kept;                  /* keys interned for plugins (plugin.c: plugin_key) */
 
     Value ret_val;                  /* the result of the frame execute() was entered for (see vm_step) */
     Obj *dead;                      /* (execute's loop) an object whose last owner let go, on its way to be freed */

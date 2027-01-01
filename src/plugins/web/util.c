@@ -12,8 +12,7 @@ typedef struct {
     size_t n, cap;
 } Buf;
 
-static void buf_need(Buf *b, size_t more) {
-    if (b->n + more <= b->cap) return;
+static void buf_grow(Buf *b, size_t more) {
     size_t cap = b->cap ? b->cap : 256;
     while (cap < b->n + more) cap *= 2;
     char *p = (char *)realloc(b->p, cap);
@@ -22,10 +21,33 @@ static void buf_need(Buf *b, size_t more) {
     b->cap = cap;
 }
 
-static void buf_add(Buf *b, const void *p, size_t n) {
-    if (!n) return;
+static inline void buf_need(Buf *b, size_t more) {
+    if (b->n + more > b->cap) buf_grow(b, more);
+}
+
+/* Copies n bytes and gives where they end. (A page is mostly short pieces, a tag's name or a few digits: those are copied
+ * here, without a call.) */
+static inline char *put(char *to, const char *p, size_t n) {
+    if (n > 16) {
+        memcpy(to, p, n);
+    } else if (n >= 8) {  /* its first 8 and its last 8, which may be some of the same */
+        memcpy(to, p, 8);
+        memcpy(to + n - 8, p + n - 8, 8);
+    } else if (n >= 4) {
+        memcpy(to, p, 4);
+        memcpy(to + n - 4, p + n - 4, 4);
+    } else if (n) {
+        to[0] = p[0];
+        to[n / 2] = p[n / 2];
+        to[n - 1] = p[n - 1];
+    }
+    return to + n;
+}
+
+static inline void buf_add(Buf *b, const void *p, size_t n) {
+    if (!n) return;  /* (b->p may be NULL) */
     buf_need(b, n);
-    memcpy(b->p + b->n, p, n);
+    put(b->p + b->n, (const char *)p, n);
     b->n += n;
 }
 
@@ -63,22 +85,40 @@ static void buf_free(Buf *b) {
 
 /* Text, escaped for HTML: in text and in attribute values alike. */
 static void buf_escape(Buf *b, const char *s, size_t n) {
-    size_t start = 0;
-    for (size_t i = 0; i < n; i++) {
-        const char *e = NULL;
-        switch (s[i]) {
-        case '&': e = "&amp;"; break;
-        case '<': e = "&lt;"; break;
-        case '>': e = "&gt;"; break;
-        case '"': e = "&quot;"; break;
-        case '\'': e = "&#39;"; break;
-        default: continue;
+    static const unsigned char which[256] = {['&'] = 1, ['<'] = 2, ['>'] = 3, ['"'] = 4, ['\''] = 5};
+    static const struct { char s[7]; unsigned char n; } as[] = {{"", 0}, {"&amp;", 5}, {"&lt;", 4}, {"&gt;", 4}, {"&quot;", 6}, {"&#39;", 5}};
+    while (n) {
+        size_t part = n < 1024 ? n : 1024;  /* (room for a part as if all of it were quotes: then it just writes) */
+        buf_need(b, part * 6);
+        char *to = b->p + b->n;
+        for (size_t i = 0; i < part;) {
+            size_t start = i;
+            while (i < part && !which[(unsigned char)s[i]]) i++;
+            to = put(to, s + start, i - start);
+            if (i == part) break;
+            int w = which[(unsigned char)s[i++]];
+            to = put(to, as[w].s, as[w].n);
         }
-        buf_add(b, s + start, i - start);
-        buf_str(b, e);
-        start = i + 1;
+        b->n = (size_t)(to - b->p);
+        s += part;
+        n -= part;
     }
-    buf_add(b, s + start, n - start);
+}
+
+/* A Number, as Lube writes it. */
+static void buf_number(Buf *b, double x) {
+    buf_need(b, 64);
+    char *to = b->p + b->n;
+    if (x >= 1 && x < 1e9 && x == (double)(uint32_t)x) {  /* (most are: an id, a count) */
+        char digits[32] = {0};  /* (nine at most, before the 16th byte; always 16 are copied, zeros after the digits) */
+        size_t i = 16;
+        for (uint32_t u = (uint32_t)x; u; u /= 10) digits[--i] = (char)('0' + u % 10);
+        memcpy(to, digits + i, 16);
+        b->n += 16 - i;
+        return;
+    }
+    lube->format_number(x, to, 64);
+    b->n += strlen(to);
 }
 
 /* Text as a JSON string, quotes and all. */

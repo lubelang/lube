@@ -372,7 +372,7 @@ show(get("/assets/made"))
 // ---- views as HTML: escaped, and only what the helpers make ----
 print("-- html")
 print(html(div({class: "a\"b<", id: 5, hidden: true, title: false}, "x < y & \"z\" 'w'", 3, [p("one"), [span("two")]])))
-print(html(raw("<b>as it is</b>")), html("text"), html([1, 2]), div("x"), raw("y"))
+print(html(raw("<b>as it is</b>")), html("text"), html([1, 2]), div("x"), raw("y"), html(p(1.5, " ", -0.001, " ", 1e21, " ", -7)))
 print(html(ul(li("a"), li("b"))), html(br()), html(field({type: "checkbox", checked: true})))
 print(html(el("svg", {viewBox: "0 0 1 1"}, el("circle", {r: 1}))), html(el("My-Tag", "x")))
 for url in ["https://example.com/a?b=1&c=2", "http://x", "mailto:a@b.c", "tel:+1", "/path", "path/x:y", "#top", "?q=1",

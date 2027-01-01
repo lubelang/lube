@@ -1,0 +1,136 @@
+// The six answers, by Kova's own std::http. server PORT
+import std
+import std::env
+import std::fs
+import std::http
+import std::net
+import std::serde
+
+struct User implements serde::Serialize {
+    id: u32 #key("id"),
+    name: String #key("name"),
+    email: String #key("email"),
+    active: bool #key("active"),
+}
+
+struct Row {
+    id: u32,
+    name: String,
+    price: u32,
+}
+
+struct App {
+    users: List<User>,
+    rows: List<Row>,
+    bare: bool,
+}
+
+fn finish(answer: own http::Response, app: App, cache: String) http::Response {
+    var out: http::Response = own answer
+    out.headers->put("Cache-Control", cache)
+    if app.bare {
+        return out
+    }
+    out.headers->put(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    )
+    out.headers->put("X-Content-Type-Options", "nosniff")
+    out.headers->put("Referrer-Policy", "same-origin")
+    out.headers->put("Cross-Origin-Opener-Policy", "same-origin")
+    out.headers->put("Cross-Origin-Resource-Policy", "same-origin")
+    out.headers->put("X-Frame-Options", "DENY")
+    return out
+}
+
+fn text(s: String, app: App) http::Response {
+    return finish(http::Response.bytes(200, "text/plain; charset=utf-8", s), app, "no-store")
+}
+
+fn hello(_: http::Request, app: App, _: std::Io) http::Response!std::IoError {
+    return text("Hello, World!", app)
+}
+
+fn greet(req: http::Request, app: App, _: std::Io) http::Response!std::IoError {
+    let greeting: String = req.query.first("greeting") ?? ""
+    return text("${greeting}, ${req.parameter("name")}!", app)
+}
+
+fn form(req: mut http::Request, app: App, io: std::Io) http::Response!std::IoError {
+    let fields: http::Params = try req->read_form(64 * 1024, io)
+    let price: u32 = u32.parse(fields.first("price") ?? "") ?? 0
+    let count: u32 = u32.parse(fields.first("count") ?? "") ?? 0
+    return text("${fields.first("name") ?? ""}: ${price * count}", app)
+}
+
+fn users(_: http::Request, app: App, _: std::Io) http::Response!std::IoError {
+    return finish(http::Response.json(200, app.users), app, "no-store")
+}
+
+// (as Lube writes them)
+fn escape(out: mut String, s: String) {
+    for c in s.bytes() {
+        match c {
+            '&' => out->append("&amp;")
+            '<' => out->append("&lt;")
+            '>' => out->append("&gt;")
+            '"' => out->append("&quot;")
+            '\'' => out->append("&#39;")
+            _ => out->push(c)
+        }
+    }
+}
+
+fn page(_: http::Request, app: App, _: std::Io) http::Response!std::IoError {
+    var out = "<!doctype html>\n<table><tbody>"
+    for r in app.rows {
+        out->append("<tr><td>${r.id}</td><td>")
+        escape(mut out, r.name)
+        out->append("</td><td>${r.price}</td></tr>")
+    }
+    out->append("</tbody></table>")
+    return finish(http::Response.bytes(200, "text/html; charset=utf-8", out), app, "no-store")
+}
+
+fn css(_: http::Request, app: App, io: std::Io) http::Response!std::IoError {
+    var file = try fs::FileReader.open("public/app.css", io)
+    let body: String = try file->read_all(1024 * 1024, io)
+    return finish(http::Response.bytes(200, "text/css; charset=utf-8", body), app, "no-cache")
+}
+
+fn main(args: []String, io: std::Io) !std::IoError {
+    var users_all = List<User>.new()
+    for i in u32(1)..=20 {
+        users_all->push(
+            User{
+                id: i,
+                name: "User ${i} \"Ace\"",
+                email: "user${i}@example.com",
+                active: i % 3 != 0,
+            },
+        )
+    }
+    var rows = List<Row>.new()
+    for i in u32(1)..=100 {
+        rows->push(Row{ id: i, name: "Item <${i}> & \"co\"", price: i * 3 })
+    }
+    let app = App{ users: own users_all, rows: own rows, bare: env::get("BARE", io) != null }
+    var routes = http::Routes<App>.new()
+    routes->add(http::Method.Get, "/", hello)
+    routes->add(http::Method.Get, "/hello/{name}", greet)
+    routes->add(http::Method.Post, "/form", form)
+    routes->add(http::Method.Get, "/users", users)
+    routes->add(http::Method.Get, "/page", page)
+    routes->add(http::Method.Get, "/static/app.css", css)
+    var listener = try net::Listener.open("127.0.0.1:${args[1]}", io)
+    let shutdown = std::Stop.on([std::Signal.Interrupt, std::Signal.Terminate], io)
+    http::serve(
+        mut listener,
+        routes,
+        app,
+        http::Limits{ .. },
+        shutdown,
+        http::report_faults_to_stderr,
+        io,
+    )
+}

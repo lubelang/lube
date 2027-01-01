@@ -1,0 +1,17 @@
+// The six answers, by Lube's own web server. server.lube PORT
+import web.*
+import json
+
+imut USERS = range(1, 21).map(fn(i) => {id: i, name: "User {i} \"Ace\"", email: "user{i}@example.com", active: i % 3 != 0})
+imut ROWS = range(1, 101).map(fn(i) => {id: i, name: "Item <{i}> & \"co\"", price: i * 3})
+
+fn page_row(r) => tr(td(r.id), td(r.name), td(r.price))
+
+imut app = App({policy: {max_connections: 4096, max_per_ip: 4096}})
+app.get("/", fn(req) => "Hello, World!")
+app.get("/hello/:name", fn(req) => "{req.query.greeting}, {req.params.name}!")
+app.post("/form", fn(req) => "{req.form.name}: {num(req.form.price) * num(req.form.count)}")
+app.get("/users", fn(req) => {type: "application/json", body: json.stringify(USERS)})
+app.get("/page", fn(req) => table(tbody(ROWS.map(page_row))))
+app.static("/static", "public")
+app.serve(num(args[0]))

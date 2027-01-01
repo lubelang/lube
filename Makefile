@@ -14,7 +14,7 @@ UNAME   := $(shell uname -s 2>/dev/null)
 ARCH    := $(shell uname -m 2>/dev/null)
 RT_CFLAGS :=
 EXE     :=
-PLUGINS := fs net audio gfx gfx3d array math cmath random statistics nn learn llm web mem ffi sys sync
+PLUGINS := fs net audio gfx gfx3d array math cmath random statistics nn learn llm web json mem ffi sys sync
 
 # Give the interpreter a 64 MB stack on macOS and Windows so deep recursion
 # works. (On Linux the main thread's stack is set by `ulimit -s`, usually

@@ -1,0 +1,114 @@
+namespace app
+
+// The six answers, by Blood's own http package. server PORT
+@derive(std.Json)
+struct User { id: u64, name: str, email: str, active: bool }
+struct Row { id: u64, name: str, price: u64 }
+
+layer Six: http.App needs { std.sys.Env, std.sys.Fs } {
+    let users: Vec<User> = make_users()
+    let rows: Vec<Row> = make_rows()
+    let bare: bool = is_bare()
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/hello/{name}", 1)?
+        b.add(.Post, "/form", 2)?
+        b.add(.Get, "/users", 3)?
+        b.add(.Get, "/page", 4)?
+        b.add(.Get, "/static/app.css", 5)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            0 => text(bare, "Hello, World!")
+            1 => {
+                let name = ""
+                std.enc.push_percent_decode_lossy(mut name, req.param(0) ?? "")
+                text(bare, "${value(req.query(), "greeting")}, $name!")
+            }
+            2 => {
+                let price = std.num.parse_u64(value(req.body_bytes(), "price")) ?? 0
+                let count = std.num.parse_u64(value(req.body_bytes(), "count")) ?? 0
+                text(bare, "${value(req.body_bytes(), "name")}: ${price * count}")
+            }
+            3 => finish(bare, http.Response.json(200, users), "application/json", "no-store")
+            4 => finish(bare, http.Response.text(200, page(rows)), "text/html; charset=utf-8", "no-store")
+            _ => finish(bare, http.Response.text(200, std.sys.Fs.read_text("public/app.css") ?? ""), "text/css; charset=utf-8", "no-cache")
+        }
+    }
+}
+
+fn is_bare() -> bool needs { std.sys.Env } { std.sys.Env.var("BARE") is .Some(_) }
+
+fn make_users() -> Vec<User> {
+    let out: Vec<User> = []
+    for i in 1..21 { out.push(User { id: i, name: "User $i \"Ace\"", email: "user$i@example.com", active: i % 3 != 0 }) }
+    out
+}
+
+fn make_rows() -> Vec<Row> {
+    let out: Vec<Row> = []
+    for i in 1..101 { out.push(Row { id: i, name: "Item <$i> & \"co\"", price: i * 3 }) }
+    out
+}
+
+/// The value of a field of a query or a urlencoded form.
+fn value(fields: [u8], name: str) -> str {
+    let raw = std.bytes.to_str(fields) ?? ""
+    let pairs = http.parse_query_pairs(raw) ?? []
+    for (k, v) in pairs { if k == name { return v.clone() } }
+    ""
+}
+
+fn finish(bare: bool, move r: http.Response, kind: str, cache: str) -> http.Response {
+    let r = (move r).with_content_type(kind).with_header("Cache-Control", cache)
+    if bare { return r }
+    (move r)
+        .with_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "same-origin")
+        .with_header("Cross-Origin-Opener-Policy", "same-origin")
+        .with_header("Cross-Origin-Resource-Policy", "same-origin")
+        .with_header("X-Frame-Options", "DENY")
+}
+
+fn text(bare: bool, move s: str) -> http.Response { finish(bare, http.Response.text(200, move s), "text/plain; charset=utf-8", "no-store") }
+
+/// s with & < > " ' as Lube writes them.
+fn escape(mut out: std.bytes.Bytes, s: str) {
+    for c in std.bytes.of_str(s) {
+        match c {
+            '&' => out.push_str("&amp;")
+            '<' => out.push_str("&lt;")
+            '>' => out.push_str("&gt;")
+            '"' => out.push_str("&quot;")
+            '\'' => out.push_str("&#39;")
+            _ => out.push_byte(c)
+        }
+    }
+}
+
+fn page(rows: Vec<Row>) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<!doctype html>\n<table><tbody>")
+    for r in rows {
+        out.push_str("<tr><td>")
+        out.push_u64(r.id)
+        out.push_str("</td><td>")
+        escape(mut out, r.name)
+        out.push_str("</td><td>")
+        out.push_u64(r.price)
+        out.push_str("</td></tr>")
+    }
+    out.push_str("</tbody></table>")
+    out.to_str() ?? ""
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, http.RouteConflict } {
+    provide { std.sys.Host, Six } {
+        let port = std.num.parse_u64(std.os.args()[0])?
+        http.serve(port.to_u16())?
+    }
+}
