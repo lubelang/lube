@@ -110,11 +110,11 @@ static void buf_number(Buf *b, double x) {
     buf_need(b, 64);
     char *to = b->p + b->n;
     if (x >= 1 && x < 1e9 && x == (double)(uint32_t)x) {  /* (most are: an id, a count) */
-        char digits[10];
-        int i = 10;
+        char digits[32] = {0};  /* (nine at most, before the 16th byte; always 16 are copied, zeros after the digits) */
+        size_t i = 16;
         for (uint32_t u = (uint32_t)x; u; u /= 10) digits[--i] = (char)('0' + u % 10);
-        put(to, digits + i, (size_t)(10 - i));
-        b->n += (size_t)(10 - i);
+        memcpy(to, digits + i, 16);
+        b->n += 16 - i;
         return;
     }
     lube->format_number(x, to, 64);
