@@ -1288,6 +1288,102 @@ size_t format_whole(char *buf, double n) {
     return (size_t)(end - p);
 }
 
+#ifdef __SIZEOF_INT128__
+/* 10^(16 i - 304): its first 128 bits. (Its first bit stands for 2^floor((16 i - 304) log2 10).) */
+static const uint64_t TENS16[40][2] = {
+    {0x8C71DCD9BA0B4925, 0x9FF0C08B7F1D0B14}, {0x9BECCE62836AC577, 0x4EE367F9430AEC32},
+    {0xAD1C8EAB5EE43B66, 0xDA3243650005EECF}, {0xC0314325637A1939, 0xFA911155FEFB5308},
+    {0xD5605FCDCF32E1D6, 0xFB1E4A9A90880A64}, {0xECE53CEC4A314EBD, 0xA4F8BF5635246428},
+    {0x8380DEA93DA4BC60, 0x4247CB9E59F71E6D}, {0x91FF83775423CC06, 0x7B6306A34627DDCF},
+    {0xA21727DB38CB002F, 0xB8ADA00E5A506A7C}, {0xB3F4E093DB73A093, 0x59ED216765690F56},
+    {0xC7CABA6E7C5382C8, 0xFE64A52EE96B8FC0}, {0xDDD0467C64BCE4A0, 0xAC7CB3F6D05DDBDE},
+    {0xF64335BCF065D37D, 0x4D4617B5FF4A16D5}, {0x88B402F7FD75539B, 0x11DBCB0218EBB414},
+    {0x97C560BA6B0919A5, 0xDCCD879FC967D41A}, {0xA87FEA27A539E9A5, 0x3F2398D747B36224},
+    {0xBB127C53B17EC159, 0x5560C018580D5D52}, {0xCFB11EAD453994BA, 0x67DE18EDA5814AF2},
+    {0xE69594BEC44DE15B, 0x4C2EBE687989A9B3}, {0x8000000000000000, 0x0000000000000000},
+    {0x8E1BC9BF04000000, 0x0000000000000000}, {0x9DC5ADA82B70B59D, 0xF020000000000000},
+    {0xAF298D050E4395D6, 0x9670B12B7F410000}, {0xC2781F49FFCFA6D5, 0x3CBF6B71C76B25FB},
+    {0xD7E77A8F87DAF7FB, 0xDC33745EC97BE906}, {0xEFB3AB16C59B14A2, 0xC5CFE94EF3EA101E},
+    {0x850FADC09923329E, 0x03E2CF6BC604DDB0}, {0x93BA47C980E98CDF, 0xC66F336C36B10137},
+    {0xA402B9C5A8D3A6E7, 0x5F16206C9C6209A6}, {0xB616A12B7FE617AA, 0x577B986B314D6009},
+    {0xCA28A291859BBF93, 0x7D7B8F7503CFDCFE}, {0xE070F78D3927556A, 0x85BBE253F47B1417},
+    {0xF92E0C3537826145, 0xA7709A56CCDF8A82}, {0x8A5296FFE33CC92F, 0x82BD6B70D99AAA6F},
+    {0x9991A6F3D6BF1765, 0xACCA6DA1E0A8EF29}, {0xAA7EEBFB9DF9DE8D, 0xDDBB901B98FEEAB7},
+    {0xBD49D14AA79DBC82, 0x4B2D8644D8A74E18}, {0xD226FC195C6A2F8C, 0x73832EEC6FFF3111},
+    {0xE950DF20247C83FD, 0x47C6B82EF32A2069}, {0x81842F29F2CCE375, 0xE6A1158300D46640},
+};
+
+/* Writes what the loop at the end of format_number() would (n with the fewest of 15, 16 or 17 digits that read back as n,
+ * as %.*g shows it) and gives its length; or 0 when that can't be told from here: n is a denormal or a power of two
+ * (whose neighbours are not equally far), or lies within a hair of the middle between two answers.
+ * n = m 2^e is v 10^-q with v of 17 digits before its point; v and h, half the way to n's neighbours, are worked out
+ * with 64 bits after the point. The decimal nearest to v reads back as n if it is nearer than h. */
+static size_t shortest(char *out, double n) {
+    __extension__ typedef unsigned __int128 Wide;
+    static const uint64_t tens[] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000,
+                                    100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000};
+    uint64_t bits, m, whole;
+    memcpy(&bits, &n, sizeof bits);
+    int e = (int)(bits >> 52 & 2047) - 1075;
+    m = bits & ((UINT64_C(1) << 52) - 1);
+    if (e == -1075 || !m) return 0;
+    m |= UINT64_C(1) << 52;
+    Wide v, h;
+    int q = 16 - ((e + 52) * 78913 >> 18);  /* (16 less how many digits 2^(e + 52) has after its first) */
+    for (;; q--) {
+        int b = (q + 304) % 16, at = (q + 304) / 16, two = ((q - b) * 217706 >> 16) - 127;
+        uint64_t ten = tens[b], t1 = TENS16[at][0], t0 = TENS16[at][1];
+        int zeros = __builtin_clzll(ten);
+        ten <<= zeros;
+        Wide mt = (Wide)(m << 11) * ten;
+        uint64_t a1 = (uint64_t)(mt >> 64), a0 = (uint64_t)mt;
+        v = ((Wide)a1 * t1 + ((Wide)a1 * t0 >> 64) + ((Wide)a0 * t1 >> 64)) >> (zeros - 181 - e - two);
+        h = ((Wide)ten * t1 + ((Wide)ten * t0 >> 64)) >> (zeros - 127 - e - two);
+        whole = (uint64_t)(v >> 64);
+        if (whole < UINT64_C(100000000000000000)) break;
+    }
+    int digits = 15;
+    for (uint64_t unit = 100;; unit /= 10, digits++) {
+        uint64_t over = whole % unit;
+        Wide rest = (Wide)over << 64 | (uint64_t)v, middle = (Wide)unit << 63, away = rest;
+        if (rest - middle + 64 <= 128) return 0;
+        uint64_t near = whole - over;
+        if (rest > middle) near += unit, away = ((Wide)unit << 64) - rest;
+        if (away - h + 64 <= 128) return 0;
+        if (away > h) continue;
+        whole = near;
+        break;
+    }
+    if (whole == UINT64_C(100000000000000000)) whole /= 10, q--;
+    char d[17], *p = out;
+    int count = 17, power = 16 - q;  /* (the first digit's) */
+    for (int i = 16; i >= 0; i--, whole /= 10) d[i] = (char)('0' + whole % 10);
+    while (d[count - 1] == '0') count--;
+    if (bits >> 63) *p++ = '-';
+    if (power < -4 || power >= digits) {  /* 1.25e-07 */
+        *p++ = d[0];
+        if (count > 1) *p++ = '.';
+        for (int i = 1; i < count; i++) *p++ = d[i];
+        *p++ = 'e';
+        *p++ = power < 0 ? '-' : '+';
+        if (power < 0) power = -power;
+        if (power >= 100) *p++ = (char)('0' + power / 100);
+        *p++ = (char)('0' + power / 10 % 10);
+        *p++ = (char)('0' + power % 10);
+    } else {
+        if (power < 0) *p++ = '0', *p++ = '.';
+        for (int i = -1; i > power; i--) *p++ = '0';
+        for (int i = 0; i < count; i++) {
+            if (i == power + 1 && i) *p++ = '.';
+            *p++ = d[i];
+        }
+        for (int i = count; i <= power; i++) *p++ = '0';
+    }
+    *p = '\0';
+    return (size_t)(p - out);
+}
+#endif
+
 /* Integers print without a decimal point; other numbers use the shortest
  * representation that reads back as the same double. */
 void format_number(char *buf, size_t size, double n) {
@@ -1321,6 +1417,13 @@ void format_number(char *buf, size_t size, double n) {
             buf[i] = '\0';
             return;
         }
+#ifdef __SIZEOF_INT128__
+        char text[32];
+        if ((len = shortest(text, n)) != 0) {
+            snprintf(buf, size, "%s", text);
+            return;
+        }
+#endif
         for (int prec = 15; prec <= 17; prec++) {
             snprintf(buf, size, "%.*g", prec, n);
             if (strtod(buf, NULL) == n) break;
