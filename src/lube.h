@@ -1471,6 +1471,7 @@ struct Interp {
     const void *api_args;           /* (plugin.c) the arguments of the plugin's function being called: LubeValues, */
     int api_nargs;                  /* ...and how many: lube->str() finds a short str's bytes there */
     struct { const char *at; ObjString *s; } key_cache[64];  /* (plugins' keys, by their address: object_get's) */
+    int keys_kept;                  /* keys interned for plugins (plugin.c: plugin_key) */
 
     Value ret_val;                  /* the result of the frame execute() was entered for (see vm_step) */
     Obj *dead;                      /* (execute's loop) an object whose last owner let go, on its way to be freed */
